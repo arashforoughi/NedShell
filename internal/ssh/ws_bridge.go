@@ -1,0 +1,114 @@
+package ssh
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+
+	"github.com/coder/websocket"
+	gossh "golang.org/x/crypto/ssh"
+)
+
+type controlMsg struct {
+	Type string `json:"type"`
+	Cols int    `json:"cols"`
+	Rows int    `json:"rows"`
+}
+
+func ServeTerminalWS(w http.ResponseWriter, r *http.Request, hops []Hop) {
+	wsConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		InsecureSkipVerify: true,
+	})
+	if err != nil {
+		return
+	}
+	defer wsConn.CloseNow()
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	client, cleanup, err := DialChain(hops)
+	if err != nil {
+		_ = wsConn.Write(ctx, websocket.MessageBinary, []byte("\r\n\x1b[31mConnection failed: "+err.Error()+"\x1b[0m\r\n"))
+		return
+	}
+	defer cleanup()
+
+	session, err := client.NewSession()
+	if err != nil {
+		return
+	}
+	defer session.Close()
+
+	modes := gossh.TerminalModes{
+		gossh.ECHO:          1,
+		gossh.TTY_OP_ISPEED: 14400,
+		gossh.TTY_OP_OSPEED: 14400,
+	}
+
+	if err := session.RequestPty("xterm-256color", 24, 80, modes); err != nil {
+		return
+	}
+
+	stdin, err := session.StdinPipe()
+	if err != nil {
+		return
+	}
+	stdout, err := session.StdoutPipe()
+	if err != nil {
+		return
+	}
+	stderr, err := session.StderrPipe()
+	if err != nil {
+		return
+	}
+
+	if err := session.Shell(); err != nil {
+		return
+	}
+
+	pumpOutput := func(rd io.Reader) {
+		buf := make([]byte, 32*1024)
+		for {
+			n, readErr := rd.Read(buf)
+			if n > 0 {
+				if writeErr := wsConn.Write(ctx, websocket.MessageBinary, buf[:n]); writeErr != nil {
+					cancel()
+					return
+				}
+			}
+			if readErr != nil {
+				cancel()
+				return
+			}
+		}
+	}
+
+	go pumpOutput(stdout)
+	go pumpOutput(stderr)
+
+	go func() {
+		defer cancel()
+		for {
+			msgType, data, readErr := wsConn.Read(ctx)
+			if readErr != nil {
+				return
+			}
+			switch msgType {
+			case websocket.MessageBinary:
+				if _, err := stdin.Write(data); err != nil {
+					return
+				}
+			case websocket.MessageText:
+				var ctrl controlMsg
+				if json.Unmarshal(data, &ctrl) == nil && ctrl.Type == "resize" && ctrl.Cols > 0 && ctrl.Rows > 0 {
+					_ = session.WindowChange(ctrl.Rows, ctrl.Cols)
+				}
+			}
+		}
+	}()
+
+	_ = session.Wait()
+	_ = wsConn.Close(websocket.StatusNormalClosure, "session ended")
+}

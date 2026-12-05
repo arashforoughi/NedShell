@@ -1,0 +1,12 @@
+services:
+  nedshell:
+    build: .
+    container_name: nedshell
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./data:/data
+    environment:
+      - GITHUB_SYNC_REPO=https://github.com/arashforoughi/NedShell-Sync.git
+      - GITHUB_SYNC_TOKEN=${GITHUB_SYNC_TOKEN}
+    restart: unless-stopped

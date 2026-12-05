@@ -1,0 +1,25 @@
+# Stage 1: Build React + xterm.js UI
+FROM docker.devneeds.ir/node:22-alpine AS ui-builder
+WORKDIR /app/web
+COPY web/package*.json ./
+RUN npm ci
+COPY web/ ./
+RUN npm run build
+
+# Stage 2: Build static Go binary with embedded UI
+FROM docker.devneeds.ir/golang:1.23-alpine AS go-builder
+WORKDIR /app
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+COPY --from=ui-builder /app/web/dist ./cmd/server/dist
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /nedshell ./cmd/server
+
+# Stage 3: Minimal runtime image
+FROM docker.devneeds.ir/alpine:3.21
+RUN apk add --no-cache ca-certificates tzdata
+WORKDIR /data
+COPY --from=go-builder /nedshell /usr/local/bin/nedshell
+EXPOSE 8080
+VOLUME ["/data"]
+ENTRYPOINT ["nedshell", "--data-dir", "/data", "--listen", ":8080"]

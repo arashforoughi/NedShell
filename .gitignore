@@ -1,0 +1,13 @@
+# Local runtime vault & session data (synced separately to your private repo)
+data/
+
+# Go build outputs & embedded frontend bundle
+bin/
+nedshell
+cmd/server/dist/*
+!cmd/server/dist/.gitkeep
+
+# Frontend dependencies
+web/node_modules/
+web/dist/
+.env
