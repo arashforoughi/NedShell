@@ -1,0 +1,320 @@
+package ssh
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	gossh "golang.org/x/crypto/ssh"
+)
+
+type HostTelemetry struct {
+	Supported      bool      `json:"supported"`
+	Load1          float64   `json:"load_1"`
+	Load5          float64   `json:"load_5"`
+	Load15         float64   `json:"load_15"`
+	CPUCores       int       `json:"cpu_cores"`
+	CPUPercent     float64   `json:"cpu_percent"`
+	MemUsedBytes   uint64    `json:"mem_used_bytes"`
+	MemTotalBytes  uint64    `json:"mem_total_bytes"`
+	MemPercent     float64   `json:"mem_percent"`
+	DiskUsedBytes  uint64    `json:"disk_used_bytes"`
+	DiskTotalBytes uint64    `json:"disk_total_bytes"`
+	DiskPercent    float64   `json:"disk_percent"`
+	UptimeSeconds  uint64    `json:"uptime_seconds"`
+	CollectedAt    time.Time `json:"collected_at"`
+	Error          string    `json:"error,omitempty"`
+}
+
+type pooledTelemetryClient struct {
+	sshClient  *gossh.Client
+	cleanup    func()
+	lastUsed   time.Time
+	lastSample *HostTelemetry
+	sampledAt  time.Time
+}
+
+type TelemetryManager struct {
+	mu              sync.Mutex
+	conns           map[string]*pooledTelemetryClient
+	hostKeyCallback gossh.HostKeyCallback
+}
+
+func NewTelemetryManager(hostKeyCallback gossh.HostKeyCallback) *TelemetryManager {
+	m := &TelemetryManager{
+		conns:           make(map[string]*pooledTelemetryClient),
+		hostKeyCallback: hostKeyCallback,
+	}
+	go m.reaper()
+	return m
+}
+
+func (m *TelemetryManager) reaper() {
+	ticker := time.NewTicker(1 * time.Minute)
+	for range ticker.C {
+		m.mu.Lock()
+		for id, p := range m.conns {
+			if time.Since(p.lastUsed) > 4*time.Minute {
+				p.cleanup()
+				delete(m.conns, id)
+			}
+		}
+		m.mu.Unlock()
+	}
+}
+
+func (m *TelemetryManager) CloseAll() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, p := range m.conns {
+		p.cleanup()
+		delete(m.conns, id)
+	}
+}
+
+const telemetryProbeCmd = `LC_ALL=C sh -c '
+echo "===LOAD==="
+cat /proc/loadavg 2>/dev/null || true
+echo "===NPROC==="
+nproc 2>/dev/null || grep -c "^processor" /proc/cpuinfo 2>/dev/null || echo 1
+echo "===MEM==="
+cat /proc/meminfo 2>/dev/null || true
+echo "===UPTIME==="
+cat /proc/uptime 2>/dev/null || true
+echo "===DISK==="
+df -Pk / 2>/dev/null | tail -n 1 || true
+'`
+
+func (m *TelemetryManager) Collect(sessionID string, hops []Hop) HostTelemetry {
+	m.mu.Lock()
+	p, ok := m.conns[sessionID]
+	if ok && p.lastSample != nil && time.Since(p.sampledAt) < 3*time.Second {
+		cached := *p.lastSample
+		m.mu.Unlock()
+		return cached
+	}
+	m.mu.Unlock()
+
+	client, entry, err := m.getOrDial(sessionID, hops)
+	if err != nil {
+		return HostTelemetry{
+			Supported:   false,
+			CollectedAt: time.Now().UTC(),
+			Error:       err.Error(),
+		}
+	}
+
+	raw, err := runCommandWithTimeout(client, telemetryProbeCmd, 4*time.Second)
+	if err != nil {
+		// Drop stale pooled client and retry once on a fresh connection
+		m.drop(sessionID)
+		client, entry, err = m.getOrDial(sessionID, hops)
+		if err != nil {
+			return HostTelemetry{
+				Supported:   false,
+				CollectedAt: time.Now().UTC(),
+				Error:       err.Error(),
+			}
+		}
+		raw, err = runCommandWithTimeout(client, telemetryProbeCmd, 4*time.Second)
+		if err != nil {
+			m.drop(sessionID)
+			return HostTelemetry{
+				Supported:   false,
+				CollectedAt: time.Now().UTC(),
+				Error:       err.Error(),
+			}
+		}
+	}
+
+	sample := parseTelemetryOutput(raw)
+	m.mu.Lock()
+	if cur, exists := m.conns[sessionID]; exists && cur == entry {
+		cur.lastUsed = time.Now()
+		cur.lastSample = &sample
+		cur.sampledAt = time.Now()
+	}
+	m.mu.Unlock()
+
+	return sample
+}
+
+func (m *TelemetryManager) getOrDial(sessionID string, hops []Hop) (*gossh.Client, *pooledTelemetryClient, error) {
+	m.mu.Lock()
+	if p, ok := m.conns[sessionID]; ok {
+		p.lastUsed = time.Now()
+		m.mu.Unlock()
+		return p.sshClient, p, nil
+	}
+	m.mu.Unlock()
+
+	sshClient, cleanup, err := DialChain(hops, m.hostKeyCallback)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	entry := &pooledTelemetryClient{
+		sshClient: sshClient,
+		cleanup:   cleanup,
+		lastUsed:  time.Now(),
+	}
+
+	m.mu.Lock()
+	if existing, ok := m.conns[sessionID]; ok {
+		m.mu.Unlock()
+		cleanup()
+		return existing.sshClient, existing, nil
+	}
+	m.conns[sessionID] = entry
+	m.mu.Unlock()
+
+	return sshClient, entry, nil
+}
+
+func (m *TelemetryManager) drop(sessionID string) {
+	m.mu.Lock()
+	if p, ok := m.conns[sessionID]; ok {
+		p.cleanup()
+		delete(m.conns, sessionID)
+	}
+	m.mu.Unlock()
+}
+
+func runCommandWithTimeout(client *gossh.Client, cmd string, timeout time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	sess, err := client.NewSession()
+	if err != nil {
+		return "", err
+	}
+	defer sess.Close()
+
+	var stdout bytes.Buffer
+	sess.Stdout = &stdout
+
+	done := make(chan error, 1)
+	go func() {
+		done <- sess.Run(cmd)
+	}()
+
+	select {
+	case <-ctx.Done():
+		_ = sess.Signal(gossh.SIGKILL)
+		_ = sess.Close()
+		return "", fmt.Errorf("telemetry probe timed out")
+	case err := <-done:
+		if err != nil {
+			return "", err
+		}
+		return stdout.String(), nil
+	}
+}
+
+func parseTelemetryOutput(raw string) HostTelemetry {
+	out := HostTelemetry{
+		CPUCores:    1,
+		CollectedAt: time.Now().UTC(),
+	}
+
+	sections := make(map[string]string)
+	var currentKey string
+	var buf strings.Builder
+
+	for _, line := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "===") && strings.HasSuffix(trimmed, "===") && len(trimmed) > 6 {
+			if currentKey != "" {
+				sections[currentKey] = strings.TrimSpace(buf.String())
+			}
+			currentKey = strings.Trim(trimmed, "=")
+			buf.Reset()
+			continue
+		}
+		if currentKey != "" {
+			buf.WriteString(line)
+			buf.WriteByte('\n')
+		}
+	}
+	if currentKey != "" {
+		sections[currentKey] = strings.TrimSpace(buf.String())
+	}
+
+	// 1. CPU Cores
+	if coresStr := strings.TrimSpace(sections["NPROC"]); coresStr != "" {
+		if c, err := strconv.Atoi(coresStr); err == nil && c > 0 {
+			out.CPUCores = c
+		}
+	}
+
+	// 2. Load Average
+	if loadFields := strings.Fields(sections["LOAD"]); len(loadFields) >= 3 {
+		l1, err1 := strconv.ParseFloat(loadFields[0], 64)
+		l5, err5 := strconv.ParseFloat(loadFields[1], 64)
+		l15, err15 := strconv.ParseFloat(loadFields[2], 64)
+		if err1 == nil && err5 == nil && err15 == nil {
+			out.Load1 = l1
+			out.Load5 = l5
+			out.Load15 = l15
+			pct := (l1 / float64(out.CPUCores)) * 100
+			if pct > 100 {
+				pct = 100
+			}
+			out.CPUPercent = pct
+			out.Supported = true
+		}
+	}
+
+	// 3. Memory (/proc/meminfo)
+	if memRaw := sections["MEM"]; memRaw != "" {
+		memKV := make(map[string]uint64)
+		for _, line := range strings.Split(memRaw, "\n") {
+			parts := strings.Fields(line)
+			if len(parts) >= 2 {
+				key := strings.TrimSuffix(parts[0], ":")
+				if val, err := strconv.ParseUint(parts[1], 10, 64); err == nil {
+					memKV[key] = val * 1024 // /proc/meminfo values are in KiB
+				}
+			}
+		}
+		if total, ok := memKV["MemTotal"]; ok && total > 0 {
+			avail, hasAvail := memKV["MemAvailable"]
+			if !hasAvail {
+				avail = memKV["MemFree"] + memKV["Buffers"] + memKV["Cached"]
+			}
+			if avail > total {
+				avail = total
+			}
+			used := total - avail
+			out.MemTotalBytes = total
+			out.MemUsedBytes = used
+			out.MemPercent = (float64(used) / float64(total)) * 100
+			out.Supported = true
+		}
+	}
+
+	// 4. Uptime (/proc/uptime)
+	if upFields := strings.Fields(sections["UPTIME"]); len(upFields) >= 1 {
+		if secs, err := strconv.ParseFloat(upFields[0], 64); err == nil && secs >= 0 {
+			out.UptimeSeconds = uint64(secs)
+		}
+	}
+
+	// 5. Root Disk (df -Pk /)
+	if diskFields := strings.Fields(sections["DISK"]); len(diskFields) >= 5 {
+		totalKB, errT := strconv.ParseUint(diskFields[1], 10, 64)
+		usedKB, errU := strconv.ParseUint(diskFields[2], 10, 64)
+		if errT == nil && errU == nil && totalKB > 0 {
+			out.DiskTotalBytes = totalKB * 1024
+			out.DiskUsedBytes = usedKB * 1024
+			out.DiskPercent = (float64(usedKB) / float64(totalKB)) * 100
+			out.Supported = true
+		}
+	}
+
+	return out
+}

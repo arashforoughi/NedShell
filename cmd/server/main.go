@@ -100,10 +100,13 @@ func main() {
     tunnelBind := os.Getenv("TUNNEL_BIND_ADDR") // Defaults to 0.0.0.0 inside container
     tunnelMgr := ssh.NewTunnelManager(tunnelBind, knownHosts.Verify)
 
+    telemetryMgr := ssh.NewTelemetryManager(knownHosts.Verify)
+
 	closeAllSessions := func() {
 		termRegistry.CloseAll()
 		sftpMgr.CloseAll()
 		tunnelMgr.StopAll()
+		telemetryMgr.CloseAll()
 	}
 
 	if minsStr := os.Getenv("VAULT_AUTO_LOCK_MINUTES"); minsStr != "" {
@@ -476,6 +479,17 @@ func main() {
 		}
 		ssh.ServeTerminalWS(w, r, hops, knownHosts.Verify, allowedOrigins, termRegistry, store.Touch)
 	})
+
+    // --- Host Health Telemetry ---
+    mux.HandleFunc("GET /api/telemetry/{id}", func(w http.ResponseWriter, r *http.Request) {
+        sessionID := r.PathValue("id")
+		hops, err := store.ResolveHopsPassive(sessionID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+    	}
+		writeJSON(w, http.StatusOK, telemetryMgr.Collect(sessionID, hops))
+    })
 
 	// --- SFTP File Browser ---
 	mux.HandleFunc("GET /api/sftp/{id}/list", func(w http.ResponseWriter, r *http.Request) {

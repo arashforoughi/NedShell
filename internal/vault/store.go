@@ -440,3 +440,60 @@ func (s *Store) ResolveHops(sessionID string) ([]ssh.Hop, error) {
 	}
 	return hops, nil
 }
+
+// ResolveHopsPassive resolves the jump chain without resetting the vault idle auto-lock timer.
+func (s *Store) ResolveHopsPassive(sessionID string) ([]ssh.Hop, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if !s.unlocked {
+		return nil, ErrVaultLocked
+	}
+
+	sessMap := make(map[string]model.Session, len(s.sessions.Sessions))
+	for _, sess := range s.sessions.Sessions {
+		sessMap[sess.ID] = sess
+	}
+
+	visited := make(map[string]bool)
+	var hops []ssh.Hop
+
+	var visit func(id string) error
+	visit = func(id string) error {
+		if visited[id] {
+			return fmt.Errorf("circular jump_host_ids detected at %s", id)
+		}
+		visited[id] = true
+
+		sess, ok := sessMap[id]
+		if !ok {
+			return fmt.Errorf("%w: %s", ErrSessionNotFound, id)
+		}
+
+		for _, jumpID := range sess.JumpHostIDs {
+			if err := visit(jumpID); err != nil {
+				return err
+			}
+		}
+
+		cred, ok := s.vault.Credentials[sess.CredentialID]
+		if !ok {
+			return fmt.Errorf("%w: %s (for %s)", ErrCredentialMissing, sess.CredentialID, sess.Name)
+		}
+
+		hops = append(hops, ssh.Hop{
+			Host:       sess.Host,
+			Port:       sess.Port,
+			Username:   sess.Username,
+			Password:   cred.Password,
+			PrivateKey: []byte(cred.PrivateKey),
+			Passphrase: []byte(cred.Passphrase),
+		})
+		return nil
+	}
+
+	if err := visit(sessionID); err != nil {
+		return nil, err
+	}
+	return hops, nil
+}

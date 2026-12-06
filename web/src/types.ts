@@ -112,3 +112,21 @@ export interface FileEntry {
   mod_time: string;
   is_dir: boolean;
 }
+
+export interface HostTelemetry {
+  supported: boolean;
+  load_1: number;
+  load_5: number;
+  load_15: number;
+  cpu_cores: number;
+  cpu_percent: number;
+  mem_used_bytes: number;
+  mem_total_bytes: number;
+  mem_percent: number;
+  disk_used_bytes: number;
+  disk_total_bytes: number;
+  disk_percent: number;
+  uptime_seconds: number;
+  collected_at: string;
+  error?: string;
+}

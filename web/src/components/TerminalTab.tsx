@@ -1,18 +1,32 @@
 import {
   forwardRef,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useRef,
   useState,
   type CSSProperties,
 } from 'react';
-import { ChevronDown, ChevronUp, Maximize2, RotateCw, Search, X } from 'lucide-react';
+import {
+  Activity,
+  ChevronDown,
+  ChevronUp,
+  Cpu,
+  HardDrive,
+  Maximize2,
+  MemoryStick,
+  RotateCw,
+  Search,
+  X,
+} from 'lucide-react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
+import { api } from '../api';
 import { TERMINAL_THEMES, type TerminalSettings } from '../terminalConfig';
+import type { HostTelemetry } from '../types';
 
 export interface TerminalTabHandle {
   sendRaw: (data: string) => void;
@@ -29,11 +43,36 @@ interface TerminalTabProps {
   sessionLabel?: string;
   sessionSubtitle?: string;
   settings: TerminalSettings;
+  telemetryEnabled?: boolean;
   broadcastMode?: boolean;
   onBroadcastData?: (data: string) => void;
   onFocusPane?: () => void;
   onMaximizePane?: () => void;
   onRemovePane?: () => void;
+}
+
+function formatGiB(bytes: number): string {
+  if (!bytes) return '0 B';
+  if (bytes < 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(0)} MB`;
+  }
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+}
+
+function formatUptime(secs: number): string {
+  if (!secs || secs < 60) return '<1m';
+  const days = Math.floor(secs / 86400);
+  const hours = Math.floor((secs % 86400) / 3600);
+  const mins = Math.floor((secs % 3600) / 60);
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${mins}m`;
+  return `${mins}m`;
+}
+
+function metricColor(pct: number): string {
+  if (pct >= 90) return 'text-rose-400';
+  if (pct >= 70) return 'text-amber-400';
+  return 'text-emerald-400';
 }
 
 export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
@@ -47,6 +86,7 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
       sessionLabel,
       sessionSubtitle,
       settings,
+      telemetryEnabled = true,
       broadcastMode = false,
       onBroadcastData,
       onFocusPane,
@@ -69,8 +109,10 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
     const onBroadcastRef = useRef(onBroadcastData);
     onBroadcastRef.current = onBroadcastData;
 
+    const [connected, setConnected] = useState(false);
     const [disconnected, setDisconnected] = useState(false);
     const [attempt, setAttempt] = useState(0);
+    const [telemetry, setTelemetry] = useState<HostTelemetry | null>(null);
 
     const [searchOpen, setSearchOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
@@ -103,9 +145,28 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
       openSearch: openSearchBar,
     }));
 
+    const fetchTelemetry = useCallback(async () => {
+      try {
+        const res = await api.getTelemetry(sessionId);
+        setTelemetry(res);
+      } catch {
+        // Ignore transient polling errors
+      }
+    }, [sessionId]);
+
+    useEffect(() => {
+      if (!isVisible || !telemetryEnabled || !connected || disconnected) {
+        return;
+      }
+      fetchTelemetry();
+      const timer = setInterval(fetchTelemetry, 5000);
+      return () => clearInterval(timer);
+    }, [isVisible, telemetryEnabled, connected, disconnected, fetchTelemetry]);
+
     useEffect(() => {
       if (!containerRef.current) return;
       setDisconnected(false);
+      setConnected(false);
 
       const initCfg = initialSettingsRef.current;
       const preset = TERMINAL_THEMES[initCfg.theme] ?? TERMINAL_THEMES['deep-slate'];
@@ -159,6 +220,7 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
 
       ws.onopen = () => {
         setDisconnected(false);
+        setConnected(true);
         sendResize();
         term.focus();
       };
@@ -171,6 +233,7 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
 
       ws.onclose = () => {
         term.write('\r\n\x1b[33m[SSH connection closed]\x1b[0m\r\n');
+        setConnected(false);
         setDisconnected(true);
       };
 
@@ -218,7 +281,7 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
       }
     }, [settings]);
 
-    // Refit PTY dimensions whenever visibility changes
+    // Refit PTY dimensions whenever visibility or telemetry footer changes
     useEffect(() => {
       if (isVisible && fitRef.current && termRef.current) {
         requestAnimationFrame(() => {
@@ -235,7 +298,7 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
           }
         });
       }
-    }, [isVisible]);
+    }, [isVisible, telemetryEnabled]);
 
     // Focus xterm instance when this pane becomes the active focus
     useEffect(() => {
@@ -449,6 +512,73 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
         )}
 
         <div ref={containerRef} className="flex-1 min-h-0 min-w-0 p-2" />
+
+        {/* Live Host Health Footer Bar */}
+        {telemetryEnabled && (
+          <div
+            onClick={(e) => {
+              e.stopPropagation();
+              if (connected && !disconnected) fetchTelemetry();
+            }}
+            title="Live host telemetry (5s interval · click to refresh)"
+            className="flex h-6 shrink-0 items-center justify-between border-t border-slate-800/90 bg-slate-950/90 px-3 font-mono text-[11px] text-slate-400 select-none cursor-pointer hover:bg-slate-900/95"
+          >
+            {!connected || disconnected ? (
+              <span className="text-slate-500">Telemetry offline</span>
+            ) : !telemetry ? (
+              <span className="flex items-center gap-1.5 text-slate-500">
+                <Activity className="h-3 w-3 animate-pulse text-cyan-400" />
+                Probing host health...
+              </span>
+            ) : !telemetry.supported ? (
+              <span className="truncate text-slate-500">
+                Telemetry unavailable{telemetry.error ? `: ${telemetry.error}` : ''}
+              </span>
+            ) : (
+              <>
+                <div className="flex items-center gap-4 overflow-x-auto">
+                  <span className="flex items-center gap-1.5 shrink-0">
+                    <Cpu className="h-3 w-3 text-cyan-400" />
+                    <span className="text-slate-500">CPU</span>
+                    <span className={metricColor(telemetry.cpu_percent)}>
+                      {telemetry.load_1.toFixed(2)}
+                    </span>
+                    <span className="text-slate-500">
+                      ({Math.round(telemetry.cpu_percent)}% · {telemetry.cpu_cores}c)
+                    </span>
+                  </span>
+
+                  <span className="flex items-center gap-1.5 shrink-0">
+                    <MemoryStick className="h-3 w-3 text-indigo-400" />
+                    <span className="text-slate-500">RAM</span>
+                    <span className={metricColor(telemetry.mem_percent)}>
+                      {Math.round(telemetry.mem_percent)}%
+                    </span>
+                    <span className="text-slate-500">
+                      ({formatGiB(telemetry.mem_used_bytes)}/{formatGiB(telemetry.mem_total_bytes)})
+                    </span>
+                  </span>
+
+                  <span className="flex items-center gap-1.5 shrink-0">
+                    <HardDrive className="h-3 w-3 text-amber-400" />
+                    <span className="text-slate-500">/</span>
+                    <span className={metricColor(telemetry.disk_percent)}>
+                      {Math.round(telemetry.disk_percent)}%
+                    </span>
+                    <span className="text-slate-500">
+                      ({formatGiB(telemetry.disk_used_bytes)}/{formatGiB(telemetry.disk_total_bytes)})
+                    </span>
+                  </span>
+                </div>
+
+                <div className="hidden sm:flex items-center gap-2 shrink-0 text-slate-500">
+                  <span>up {formatUptime(telemetry.uptime_seconds)}</span>
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                </div>
+              </>
+            )}
+          </div>
+        )}
       </div>
     );
   }

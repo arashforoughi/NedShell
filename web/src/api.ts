@@ -2,6 +2,7 @@ import type {
   CredentialMeta,
   CredentialPayload,
   FileEntry,
+  HostTelemetry,
   KnownHost,
   Session,
   SessionsResponse,
@@ -181,4 +182,6 @@ export const api = {
       `/api/sftp/${sessionId}/entry?path=${encodeURIComponent(remotePath)}`,
       { method: 'DELETE' }
     ),
+  getTelemetry: (sessionId: string) =>
+    request<HostTelemetry>(`/api/telemetry/${sessionId}`),
 };

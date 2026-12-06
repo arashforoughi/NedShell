@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
+  Activity,
   ArrowLeftRight,
   ChevronDown,
   ChevronRight,
@@ -48,6 +49,7 @@ import {
 import type { CredentialMeta, OpenTab, Session, Snippet, TunnelItem, VaultStatus } from './types';
 
 const COLLAPSED_FOLDERS_KEY = 'nedshell_collapsed_folders';
+const TELEMETRY_ENABLED_KEY = 'nedshell_telemetry_enabled';
 
 type LayoutMode = 'single' | 'cols' | 'rows' | 'grid';
 
@@ -131,6 +133,15 @@ export default function App() {
   const [terminalSettings, setTerminalSettings] = useState<TerminalSettings>(loadTerminalSettings);
   const [showAppearanceModal, setShowAppearanceModal] = useState(false);
 
+  const [telemetryEnabled, setTelemetryEnabled] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem(TELEMETRY_ENABLED_KEY);
+      return raw === null ? true : raw === 'true';
+    } catch {
+      return true;
+    }
+  });
+
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>(() => {
     try {
       const raw = localStorage.getItem(COLLAPSED_FOLDERS_KEY);
@@ -167,6 +178,18 @@ export default function App() {
   const handleSettingsChange = (next: TerminalSettings) => {
     setTerminalSettings(next);
     saveTerminalSettings(next);
+  };
+
+  const toggleTelemetry = () => {
+    setTelemetryEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(TELEMETRY_ENABLED_KEY, String(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
   };
 
   const toggleFolder = (folder: string) => {
@@ -804,6 +827,18 @@ export default function App() {
             )}
 
             <button
+              onClick={toggleTelemetry}
+              className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border ${
+                telemetryEnabled
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:text-white'
+                  : 'border-slate-700 bg-slate-800/60 text-slate-400 hover:text-white'
+              }`}
+              title="Toggle Live Host Health Footer Bar"
+            >
+              <Activity className="h-3.5 w-3.5" /> Stats
+            </button>
+
+            <button
               onClick={() => setShowAppearanceModal(true)}
               className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/60 px-2.5 py-1 text-xs text-slate-300 hover:text-white"
               title="Terminal Themes, Font & Cursor Settings"
@@ -967,6 +1002,7 @@ export default function App() {
                       sessionLabel={t.session.name}
                       sessionSubtitle={`${t.session.username}@${t.session.host}`}
                       settings={terminalSettings}
+                      telemetryEnabled={telemetryEnabled}
                       broadcastMode={broadcastMode}
                       onBroadcastData={broadcastData}
                       onFocusPane={() => setActiveTabId(t.tabId)}
