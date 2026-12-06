@@ -206,15 +206,4 @@ NedShell/
 
 Released under the [MIT License](https://www.google.com/search?q=LICENSE).
 
-To add the repository assets and push `README.md` to `arashforoughi/NedShell`:
-
-```bash
-cd ~/Documents/NedShell
-mkdir -p docs
-cp /path/to/NedShell_Logo_Transparent.jpg docs/logo.png
-# Save your workspace screenshot as docs/screenshot.png
-
-git add README.md docs/
-git commit -m "docs: add README with Mermaid architecture diagram and quickstart"
-git push -u origin main
-```
+---
