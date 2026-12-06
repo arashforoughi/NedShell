@@ -165,6 +165,16 @@ Open **`http://127.0.0.1:8080`** in your browser, set a Master Password to initi
 
 ---
 
+## Highlights of version 0.3.0:
+
+**Split Terminal Panes**: Side-by-side (|), stacked (—), and 2×2 grid layouts with draggable dividers while keeping background tabs connected.
+
+**Terminal Themes & Buffer Search**: Live theme switching (Deep Slate, Tokyo Night, Dracula, Nord, Gruvbox Dark), font/cursor controls, and Ctrl+Shift+F regex search.
+
+**SFTP File Editor & Permissions**: Inline text/config editor (Ctrl+S), interactive octal chmod dialog, folder/file creation, rename, and recursive delete.
+
+---
+
 ## License
 
 Released under the [MIT License](https://www.google.com/search?q=LICENSE).
