@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/logo.png" alt="NedShell Logo" width="180" />
+  <img src="docs/logo.png" alt="NedShell Logo" width="360" />
   <h1>NedShell</h1>
   <p><strong>Self-Hosted Web SSH Workspace, Multi-Hop Jump Manager & Encrypted Credential Vault</strong></p>
 
