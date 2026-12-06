@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/coder/websocket"
 	gossh "golang.org/x/crypto/ssh"
@@ -34,6 +35,12 @@ func ServeTerminalWS(w http.ResponseWriter, r *http.Request, hops []Hop, hostKey
 		return
 	}
 	defer cleanup()
+
+	// Ensure closing the WebSocket immediately tears down the underlying SSH chain
+	go func() {
+		<-ctx.Done()
+		cleanup()
+	}()
 
 	session, err := client.NewSession()
 	if err != nil {
@@ -67,6 +74,31 @@ func ServeTerminalWS(w http.ResponseWriter, r *http.Request, hops []Hop, hostKey
 	if err := session.Shell(); err != nil {
 		return
 	}
+
+	// Periodic SSH keepalive to prevent idle firewall/NAT disconnects
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		missed := 0
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
+				if err != nil {
+					missed++
+					if missed >= 3 {
+						_ = wsConn.Write(ctx, websocket.MessageBinary, []byte("\r\n\x1b[31m[Keepalive timeout: remote host unresponsive]\x1b[0m\r\n"))
+						cancel()
+						return
+					}
+				} else {
+					missed = 0
+				}
+			}
+		}
+	}()
 
 	pumpOutput := func(rd io.Reader) {
 		buf := make([]byte, 32*1024)

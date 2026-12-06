@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { RotateCw } from 'lucide-react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
@@ -15,8 +16,12 @@ export function TerminalTab({ sessionId, isActive }: TerminalTabProps) {
   const wsRef = useRef<WebSocket | null>(null);
   const termRef = useRef<Terminal | null>(null);
 
+  const [disconnected, setDisconnected] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
   useEffect(() => {
     if (!containerRef.current) return;
+    setDisconnected(false);
 
     const term = new Terminal({
       cursorBlink: true,
@@ -54,6 +59,7 @@ export function TerminalTab({ sessionId, isActive }: TerminalTabProps) {
     };
 
     ws.onopen = () => {
+      setDisconnected(false);
       sendResize();
       term.focus();
     };
@@ -66,6 +72,7 @@ export function TerminalTab({ sessionId, isActive }: TerminalTabProps) {
 
     ws.onclose = () => {
       term.write('\r\n\x1b[33m[SSH connection closed]\x1b[0m\r\n');
+      setDisconnected(true);
     };
 
     const encoder = new TextEncoder();
@@ -84,7 +91,7 @@ export function TerminalTab({ sessionId, isActive }: TerminalTabProps) {
       ws.close();
       term.dispose();
     };
-  }, [sessionId]);
+  }, [sessionId, attempt]);
 
   useEffect(() => {
     if (isActive && fitRef.current && termRef.current) {
@@ -103,9 +110,20 @@ export function TerminalTab({ sessionId, isActive }: TerminalTabProps) {
   }, [isActive]);
 
   return (
-    <div
-      ref={containerRef}
-      className={isActive ? 'h-full w-full p-2' : 'hidden'}
-    />
+    <div className={isActive ? 'relative h-full w-full' : 'hidden'}>
+      {disconnected && (
+        <div className="absolute right-4 top-3 z-20 flex items-center gap-3 rounded-lg border border-amber-500/40 bg-slate-900/95 px-3.5 py-2 text-xs shadow-lg backdrop-blur">
+          <span className="text-amber-300">Session disconnected</span>
+          <button
+            type="button"
+            onClick={() => setAttempt((a) => a + 1)}
+            className="flex items-center gap-1.5 rounded-md bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-500"
+          >
+            <RotateCw className="h-3.5 w-3.5" /> Reconnect
+          </button>
+        </div>
+      )}
+      <div ref={containerRef} className="h-full w-full p-2" />
+    </div>
   );
 }
