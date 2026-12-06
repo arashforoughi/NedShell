@@ -544,6 +544,153 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]string{"uploaded": remoteFile})
 	})
 
+	mux.HandleFunc("GET /api/sftp/{id}/read", func(w http.ResponseWriter, r *http.Request) {
+		sessionID := r.PathValue("id")
+		remotePath := r.URL.Query().Get("path")
+		if remotePath == "" {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("path is required"))
+			return
+		}
+		hops, err := store.ResolveHops(sessionID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		content, octalMode, err := sftpMgr.ReadTextFile(sessionID, hops, remotePath)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{
+			"path":    remotePath,
+			"content": content,
+			"mode":    octalMode,
+		})
+	})
+
+	mux.HandleFunc("POST /api/sftp/{id}/write", func(w http.ResponseWriter, r *http.Request) {
+		sessionID := r.PathValue("id")
+		var req struct {
+			Path    string `json:"path"`
+			Content string `json:"content"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if strings.TrimSpace(req.Path) == "" {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("path is required"))
+			return
+		}
+		hops, err := store.ResolveHops(sessionID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := sftpMgr.WriteTextFile(sessionID, hops, req.Path, req.Content); err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"saved": req.Path})
+	})
+
+	mux.HandleFunc("POST /api/sftp/{id}/mkdir", func(w http.ResponseWriter, r *http.Request) {
+		sessionID := r.PathValue("id")
+		var req struct {
+			Path string `json:"path"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if strings.TrimSpace(req.Path) == "" {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("path is required"))
+			return
+		}
+		hops, err := store.ResolveHops(sessionID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := sftpMgr.Mkdir(sessionID, hops, req.Path); err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"created": req.Path})
+	})
+
+	mux.HandleFunc("POST /api/sftp/{id}/rename", func(w http.ResponseWriter, r *http.Request) {
+		sessionID := r.PathValue("id")
+		var req struct {
+			OldPath string `json:"old_path"`
+			NewPath string `json:"new_path"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if strings.TrimSpace(req.OldPath) == "" || strings.TrimSpace(req.NewPath) == "" {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("old_path and new_path are required"))
+			return
+		}
+		hops, err := store.ResolveHops(sessionID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := sftpMgr.Rename(sessionID, hops, req.OldPath, req.NewPath); err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"renamed": req.NewPath})
+	})
+
+	mux.HandleFunc("POST /api/sftp/{id}/chmod", func(w http.ResponseWriter, r *http.Request) {
+		sessionID := r.PathValue("id")
+		var req struct {
+			Path string `json:"path"`
+			Mode string `json:"mode"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		parsedMode, err := strconv.ParseUint(strings.TrimSpace(req.Mode), 8, 32)
+		if err != nil || parsedMode > 07777 {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid octal permissions mode %q", req.Mode))
+			return
+		}
+		hops, err := store.ResolveHops(sessionID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := sftpMgr.Chmod(sessionID, hops, req.Path, uint32(parsedMode)); err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"path": req.Path, "mode": fmt.Sprintf("%04o", parsedMode)})
+	})
+
+	mux.HandleFunc("DELETE /api/sftp/{id}/entry", func(w http.ResponseWriter, r *http.Request) {
+		sessionID := r.PathValue("id")
+		remotePath := r.URL.Query().Get("path")
+		if remotePath == "" {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("path is required"))
+			return
+		}
+		hops, err := store.ResolveHops(sessionID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := sftpMgr.Delete(sessionID, hops, remotePath); err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"deleted": remotePath})
+	})
+
 	distFS, err := fs.Sub(embeddedUI, "dist")
 	if err != nil {
 		log.Fatalf("embed dist: %v", err)

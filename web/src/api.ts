@@ -142,4 +142,43 @@ export const api = {
       { method: 'POST', body: form }
     );
   },
+
+  sftpRead: (sessionId: string, remotePath: string) =>
+    request<{ path: string; content: string; mode: string }>(
+      `/api/sftp/${sessionId}/read?path=${encodeURIComponent(remotePath)}`
+    ),
+
+  sftpWrite: (sessionId: string, remotePath: string, content: string) =>
+    request<{ saved: string }>(`/api/sftp/${sessionId}/write`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: remotePath, content }),
+    }),
+
+  sftpMkdir: (sessionId: string, remotePath: string) =>
+    request<{ created: string }>(`/api/sftp/${sessionId}/mkdir`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: remotePath }),
+    }),
+
+  sftpRename: (sessionId: string, oldPath: string, newPath: string) =>
+    request<{ renamed: string }>(`/api/sftp/${sessionId}/rename`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ old_path: oldPath, new_path: newPath }),
+    }),
+
+  sftpChmod: (sessionId: string, remotePath: string, mode: string) =>
+    request<{ path: string; mode: string }>(`/api/sftp/${sessionId}/chmod`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: remotePath, mode }),
+    }),
+
+  sftpDelete: (sessionId: string, remotePath: string) =>
+    request<{ deleted: string }>(
+      `/api/sftp/${sessionId}/entry?path=${encodeURIComponent(remotePath)}`,
+      { method: 'DELETE' }
+    ),
 };

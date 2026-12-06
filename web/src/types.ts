@@ -102,3 +102,13 @@ export interface TunnelItem extends TunnelRule {
   started_at?: string;
   error?: string;
 }
+
+export interface FileEntry {
+  name: string;
+  path: string;
+  size: number;
+  mode: string;
+  octal_mode?: string;
+  mod_time: string;
+  is_dir: boolean;
+}

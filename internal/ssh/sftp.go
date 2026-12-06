@@ -1,6 +1,8 @@
 package ssh
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,13 +15,16 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 )
 
+const maxInlineEditBytes = 2 * 1024 * 1024 // 2 MB limit for inline browser editor
+
 type FileEntry struct {
-	Name    string    `json:"name"`
-	Path    string    `json:"path"`
-	Size    int64     `json:"size"`
-	Mode    string    `json:"mode"`
-	ModTime time.Time `json:"mod_time"`
-	IsDir   bool      `json:"is_dir"`
+	Name      string    `json:"name"`
+	Path      string    `json:"path"`
+	Size      int64     `json:"size"`
+	Mode      string    `json:"mode"`
+	OctalMode string    `json:"octal_mode"`
+	ModTime   time.Time `json:"mod_time"`
+	IsDir     bool      `json:"is_dir"`
 }
 
 type pooledSFTP struct {
@@ -125,18 +130,21 @@ func (m *SFTPManager) ListDir(sessionID string, hops []Hop, dir string) (string,
 	entries := make([]FileEntry, 0, len(infos))
 	for _, info := range infos {
 		isDir := info.IsDir()
+		effectiveMode := info.Mode()
 		if info.Mode()&os.ModeSymlink != 0 {
 			if targetInfo, statErr := sc.Stat(path.Join(dir, info.Name())); statErr == nil {
 				isDir = targetInfo.IsDir()
+				effectiveMode = targetInfo.Mode()
 			}
 		}
 		entries = append(entries, FileEntry{
-			Name:    info.Name(),
-			Path:    path.Join(dir, info.Name()),
-			Size:    info.Size(),
-			Mode:    info.Mode().String(),
-			ModTime: info.ModTime(),
-			IsDir:   isDir,
+			Name:      info.Name(),
+			Path:      path.Join(dir, info.Name()),
+			Size:      info.Size(),
+			Mode:      info.Mode().String(),
+			OctalMode: fmt.Sprintf("%04o", effectiveMode.Perm()),
+			ModTime:   info.ModTime(),
+			IsDir:     isDir,
 		})
 	}
 
@@ -179,4 +187,134 @@ func (m *SFTPManager) Upload(sessionID string, hops []Hop, remotePath string, sr
 
 	_, err = io.Copy(dst, src)
 	return err
+}
+
+func (m *SFTPManager) ReadTextFile(sessionID string, hops []Hop, remotePath string) (string, string, error) {
+	sc, err := m.getClient(sessionID, hops)
+	if err != nil {
+		return "", "", err
+	}
+	info, err := sc.Stat(remotePath)
+	if err != nil {
+		return "", "", err
+	}
+	if info.IsDir() {
+		return "", "", errors.New("cannot open a directory in the text editor")
+	}
+	if info.Size() > maxInlineEditBytes {
+		return "", "", fmt.Errorf("file is %.1f MB (inline editor limit is 2 MB); download it instead", float64(info.Size())/(1024*1024))
+	}
+
+	f, err := sc.Open(remotePath)
+	if err != nil {
+		return "", "", err
+	}
+	defer f.Close()
+
+	data, err := io.ReadAll(io.LimitReader(f, maxInlineEditBytes+1))
+	if err != nil {
+		return "", "", err
+	}
+	if bytes.IndexByte(data, 0) != -1 {
+		return "", "", errors.New("binary file detected; inline editing is restricted to text files")
+	}
+
+	octal := fmt.Sprintf("%04o", info.Mode().Perm())
+	return string(data), octal, nil
+}
+
+func (m *SFTPManager) WriteTextFile(sessionID string, hops []Hop, remotePath, content string) error {
+	sc, err := m.getClient(sessionID, hops)
+	if err != nil {
+		return err
+	}
+
+	var existingPerm os.FileMode
+	hasExisting := false
+	if info, statErr := sc.Stat(remotePath); statErr == nil {
+		if info.IsDir() {
+			return errors.New("target path is a directory")
+		}
+		existingPerm = info.Mode().Perm()
+		hasExisting = true
+	}
+
+	f, err := sc.OpenFile(remotePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	if err != nil {
+		return err
+	}
+	if _, writeErr := io.WriteString(f, content); writeErr != nil {
+		_ = f.Close()
+		return writeErr
+	}
+	if closeErr := f.Close(); closeErr != nil {
+		return closeErr
+	}
+
+	if hasExisting {
+		_ = sc.Chmod(remotePath, existingPerm)
+	}
+	return nil
+}
+
+func (m *SFTPManager) Mkdir(sessionID string, hops []Hop, remotePath string) error {
+	sc, err := m.getClient(sessionID, hops)
+	if err != nil {
+		return err
+	}
+	return sc.MkdirAll(remotePath)
+}
+
+func (m *SFTPManager) Rename(sessionID string, hops []Hop, oldPath, newPath string) error {
+	sc, err := m.getClient(sessionID, hops)
+	if err != nil {
+		return err
+	}
+	return sc.Rename(oldPath, newPath)
+}
+
+func (m *SFTPManager) Chmod(sessionID string, hops []Hop, remotePath string, mode uint32) error {
+	sc, err := m.getClient(sessionID, hops)
+	if err != nil {
+		return err
+	}
+	return sc.Chmod(remotePath, os.FileMode(mode))
+}
+
+func (m *SFTPManager) Delete(sessionID string, hops []Hop, remotePath string) error {
+	if remotePath == "" || remotePath == "/" {
+		return errors.New("refusing to delete root directory")
+	}
+	sc, err := m.getClient(sessionID, hops)
+	if err != nil {
+		return err
+	}
+	info, err := sc.Lstat(remotePath)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return sc.Remove(remotePath)
+	}
+	return removeDirRecursive(sc, remotePath)
+}
+
+func removeDirRecursive(sc *sftp.Client, dir string) error {
+	entries, err := sc.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		full := path.Join(dir, entry.Name())
+		if entry.IsDir() && entry.Mode()&os.ModeSymlink == 0 {
+			if err := removeDirRecursive(sc, full); err != nil {
+				return err
+			}
+		} else {
+			if err := sc.Remove(full); err != nil {
+				return err
+			}
+		}
+	}
+	return sc.RemoveDirectory(dir)
 }
