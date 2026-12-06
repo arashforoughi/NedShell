@@ -1,20 +1,21 @@
+
 <div align="center">
-  <img src="docs/logo.png" alt="NedShell Logo" width="25%" />
+  <img src="docs/logo.png" alt="NedShell Logo" width="180" />
   <h1>NedShell</h1>
-  <p><strong>Self-Hosted Web SSH Workspace, Multi-Hop Jump Manager & Encrypted Credential Vault</strong></p>
+  <p><strong>Self-Hosted Web SSH Workspace, Multi-Hop Jump Manager, Tunnel Proxy & Encrypted Vault</strong></p>
 
   <p>
     <img src="https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go Version" />
     <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React" />
     <img src="https://img.shields.io/badge/Terminal-xterm.js-0F172A?style=flat-square" alt="xterm.js" />
-    <img src="https://img.shields.io/badge/Docker-~25MB_Image-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker" />
+    <img src="https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker" />
     <img src="https://img.shields.io/badge/License-MIT-10B981?style=flat-square" alt="License" />
   </p>
 </div>
 
 ---
 
-**NedShell** brings a Tabby and MobaXterm-inspired SSH workspace into a lightweight, self-hosted web application. Compiled into a single Go binary with an embedded React frontend, it runs inside a ~25 MB Docker container with no external database, system `git` binary, or `ssh-agent` required.
+**NedShell** brings a Tabby and MobaXterm-inspired SSH workspace into a self-hosted web application. Compiled into a single Go binary with an embedded React frontend, it runs inside a ~25 MB container image with no external database, system `git` binary, or `ssh-agent` required.
 
 <div align="center">
   <img src="docs/screenshot.png" alt="NedShell Workspace Screenshot" width="100%" />
@@ -24,11 +25,14 @@
 
 ## Key Features
 
-* **Multi-Tab Browser Terminal:** Full PTY emulation powered by `@xterm/xterm` over binary WebSocket frames with automatic window resizing (`SIGWINCH`) and clickable web links.
+* **Multi-Tab Browser Terminal:** Full PTY emulation powered by `@xterm/xterm` over binary WebSocket frames with automatic window resizing (`SIGWINCH`), periodic `keepalive@openssh.com` probes, and one-click tab reconnect.
 * **In-Memory Multi-Hop `ProxyJump`:** Chain `0..N` bastion jump servers per session. NedShell dials nested TCP channels directly inside Go's SSH client—no `netcat` (`nc`) or agent forwarding required on intermediate bastion hosts.
-* **Encrypted Credential Vault:** Stores SSH private keys (with optional passphrases) and passwords encrypted with **Argon2id** + **AES-256-GCM**. Secrets are decrypted in RAM only while the vault is unlocked.
-* **MobaXterm-Style SFTP Drawer:** Slide-out file browser over the active SSH tunnel (including multi-hop bastion chains) with connection pooling, directory navigation, file downloads, and drag-and-drop uploads.
-* **Trust-On-First-Use (`known_hosts`) Verification:** Automatically records SHA-256 host key fingerprints on initial connection, validates every hop in a jump chain, blocks mismatched keys, and provides a UI modal to revoke rebuilt servers.
+* **Local (`-L`) & SOCKS5 (`-D`) Port Forwarding:** Spin up local TCP port forwards or RFC 1928 SOCKS5 dynamic proxies (with remote DNS resolution) over any single-hop or multi-hop bastion session, complete with live connection and byte counters.
+* **Encrypted Credential Vault:** Stores SSH private keys (with optional passphrases) and passwords encrypted with **Argon2id** + **AES-256-GCM**. Secrets remain decrypted in RAM only while unlocked and wipe automatically on idle timeout.
+* **MobaXterm-Style SFTP Drawer:** Connection-pooled SFTP file browser over active SSH tunnels with directory navigation, file downloads, and uploads.
+* **OpenSSH `~/.ssh/config` Importer:** Paste or upload an OpenSSH config file to parse hosts, `IdentityFile` mappings, and multi-hop `ProxyJump` chains in one step.
+* **Command Snippets & Broadcast Input:** Store reusable command snippets and toggle Broadcast mode to mirror keystrokes across all open SSH tabs simultaneously.
+* **Trust-On-First-Use (`known_hosts`) Verification:** Records SHA-256 host key fingerprints on initial connection, validates every hop in a jump chain, blocks mismatched keys, and lets you revoke rebuilt servers from the UI.
 * **Private GitHub Cloud Sync:** Uses an embedded pure-Go Git client (`go-git`) to pull and push `sessions.json`, `vault.enc`, and `known_hosts.json` to a private GitHub repository.
 
 ---
@@ -39,17 +43,18 @@
 flowchart TB
     subgraph Browser["Web Browser (Client)"]
         UI["React + Tailwind Workspace"]
-        XTerm["@xterm/xterm Tabs"]
-        SFTP_UI["SFTP File Drawer"]
+        XTerm["@xterm/xterm Tabs + Broadcast"]
+        Drawers["SFTP | Snippets | Tunnels Drawers"]
     end
 
     subgraph Container["NedShell Container (Single Go Binary)"]
-        HTTP["HTTP & WebSocket Router"]
+        Auth["Optional Login Gate & Origin Check"]
         Vault["In-Memory Vault<br/>(Argon2id + AES-256-GCM)"]
         TOFU["TOFU Host Verifier<br/>(known_hosts.json)"]
         Dialer["Multi-Hop SSH Dialer"]
         Bridge["WS-to-PTY Stream Bridge"]
         SFTPMgr["Pooled SFTP Manager"]
+        TunMgr["Local (-L) & SOCKS5 (-D) Manager"]
         GitSync["Pure-Go Git Syncer<br/>(go-git)"]
     end
 
@@ -63,14 +68,16 @@ flowchart TB
         Target["Target Linux / Unix Server"]
     end
 
-    UI --> HTTP
+    UI --> Auth
     XTerm <-->|"Binary PTY + JSON Resize (WS)"| Bridge
-    SFTP_UI <-->|"REST Upload / Download"| SFTPMgr
+    Drawers <-->|"REST Control & Transfers"| Auth
 
-    HTTP --> Vault
-    HTTP --> SFTPMgr
+    Auth --> Vault
+    Auth --> SFTPMgr
+    Auth --> TunMgr
     Bridge --> Dialer
     SFTPMgr --> Dialer
+    TunMgr --> Dialer
 
     Dialer -->|"Lookup Decrypted Keys"| Vault
     Dialer -->|"Verify SHA-256 Fingerprint"| TOFU
@@ -81,129 +88,83 @@ flowchart TB
     TOFU <--> Volume
     GitSync <--> Volume
     GitSync <-->|"HTTPS + PAT Push/Pull"| GitHub
-````
 
-## Security & Encryption Design
+```
 
-NedShell is built so your session inventory and credentials can safely sync through a private Git repository without exposing secrets in plaintext:
+---
 
-1. **Master Password Derivation:** On unlock, NedShell derives a 256-bit symmetric key in memory using **Argon2id** (`time=3`, `memory=64 MB`, `threads=4`) with a random 16-byte salt. The Master Password is never written to disk or committed to Git.
-    
-2. **Authenticated Encryption (`vault.enc`):** All credentials are serialized and sealed with **AES-256-GCM** using a unique 12-byte nonce on every save:
-    
-    ```plaintext
-    [ 16-byte random salt ][ 12-byte random nonce ][ AES-256-GCM ciphertext + auth tag ]
-    ```
-    
-3. **Clean Repository Separation:**
-    
-    - `sessions.json` — Non-sensitive session labels, folder paths, hostnames, ports, usernames, `credential_id` references, and ordered `jump_host_ids`.
-        
-    - `vault.enc` — Encrypted credential store.
-        
-    - `known_hosts.json` — Trusted server public keys and SHA-256 fingerprints.
-        
-4. **Localhost Binding by Default:** The default `docker-compose.yml` binds strictly to `127.0.0.1:8080`. If exposing NedShell on a network or domain, place it behind a reverse proxy (such as Nginx, Caddy, or Cloudflare Access) with TLS and an authentication layer.
-    
 ## Quick Start (Docker Compose)
 
-### 1. Clone the Repository
+### 1. Create a `docker-compose.yml`
 
-```bash
-git clone [https://github.com/arashforoughi/NedShell.git](https://github.com/arashforoughi/NedShell.git)
-cd NedShell
-```
-
-### 2. Configure Private GitHub Sync (Optional)
-
-1. Create an empty **private** repository on GitHub (for example, `NedShell-Sync`).
-    
-2. Generate a GitHub **Fine-Grained Personal Access Token** with **Contents: Read and write** permission scoped exclusively to `NedShell-Sync`.
-    
-3. Export your token in your shell or place it in a `.env` file alongside `docker-compose.yml`:
-    
-
-```bash
-export GITHUB_SYNC_TOKEN="github_pat_your_token_here"
-```
-
-### 3. Start NedShell
+Use the prebuilt multi-arch image (`linux/amd64` and `linux/arm64`) from GitHub Container Registry, or build locally from source:
 
 ```yaml
-# docker-compose.yml
 services:
   nedshell:
-    build: .
+    image: ghcr.io/arashforoughi/nedshell:latest
+    # build: . # Uncomment to build locally from source
     container_name: nedshell
     ports:
       - "127.0.0.1:8080:8080"
+      - "127.0.0.1:10000-10019:10000-10019" # Local (-L) & SOCKS5 (-D) tunnel range
     volumes:
       - ./data:/data
     environment:
-      - GITHUB_SYNC_REPO=[https://github.com/arashforoughi/NedShell-Sync.git](https://github.com/arashforoughi/NedShell-Sync.git)
+      # Optional: Sync sessions, encrypted vault, and known_hosts to a private GitHub repo
+      - GITHUB_SYNC_REPO=[https://github.com/YOUR_USERNAME/NedShell-Sync.git](https://github.com/YOUR_USERNAME/NedShell-Sync.git)
       - GITHUB_SYNC_TOKEN=${GITHUB_SYNC_TOKEN}
+      # Optional: Auto-lock vault after N minutes of inactivity
+      - VAULT_AUTO_LOCK_MINUTES=30
+      # Optional: Built-in login screen & reverse-proxy origin allowlist
+      # - NEDSHELL_AUTH_USER=admin
+      # - NEDSHELL_AUTH_PASS=change-me-strong-password
+      # - ALLOWED_ORIGINS=[https://ssh.example.com](https://ssh.example.com)
     restart: unless-stopped
+
 ```
 
-Build and launch the container:
+### 2. Start NedShell
 
 ```bash
-docker compose up -d --build
+docker compose up -d
 ```
 
-Open **`http://127.0.0.1:8080`** in your browser, create your Master Password to initialize `vault.enc`, add your SSH keys or passwords in the Vault modal, and create your first server or bastion session.
+Open **`http://127.0.0.1:8080`** in your browser, set a Master Password to initialize `vault.enc`, add your SSH keys or passwords in the Vault modal (or click **Import** to load `~/.ssh/config`), and connect to your servers.
 
-## Configuration
+---
 
-| **Variable / Flag** | **Default**                  | **Description**                                                                              |
-| ------------------- | ---------------------------- | -------------------------------------------------------------------------------------------- |
-| `GITHUB_SYNC_REPO`  | _(empty)_                    | HTTPS URL of your private GitHub sync repository. Leave unset to run purely locally.         |
-| `GITHUB_SYNC_TOKEN` | _(empty)_                    | GitHub Personal Access Token with read/write contents access to `GITHUB_SYNC_REPO`.          |
-| `--data-dir`        | `./data` (`/data` in Docker) | Directory storing `sessions.json`, `vault.enc`, `known_hosts.json`, and the local Git clone. |
-| `--listen`          | `:8080`                      | TCP address and port the HTTP/WebSocket server binds to inside the container.                |
+## Security & Encryption Design
 
-## Local Development
-
-Run the Go backend and Vite frontend concurrently with hot-module replacement:
-
-```bash
-# Terminal 1: Start the Go API & WebSocket server
-go run ./cmd/server --data-dir ./data --listen :8080
-
-# Terminal 2: Start the Vite + React dev server (proxies /api to :8080)
-cd web
-npm install
-npm run dev
+1. **Master Password Derivation:** On unlock, NedShell derives a 256-bit key in RAM using **Argon2id** (`time=3`, `memory=64 MB`, `threads=4`) with a random 16-byte salt. The Master Password is never written to disk or committed to Git.
+2. **Authenticated Encryption (`vault.enc`):** Every credential is serialized and sealed with **AES-256-GCM** using a fresh 12-byte nonce on every write:
+```text
+[ 16-byte random salt ][ 12-byte random nonce ][ AES-256-GCM ciphertext + auth tag ]
 ```
 
-Visit `http://localhost:5173` while developing; changes to React components hot-reload immediately while SSH WebSockets and SFTP calls route to the Go backend.
+3. **Clean Repository Separation:**
+* `sessions.json` — Non-sensitive session metadata, folder tree, command snippets, and tunnel rules.
+* `vault.enc` — Encrypted credential store.
+* `known_hosts.json` — Trusted server public keys and SHA-256 fingerprints.
 
-## Project Structure
+---
 
-```plaintext
-NedShell/
-├── cmd/server/
-│   ├── main.go                 # HTTP/WS endpoints, go:embed UI, graceful shutdown
-│   └── dist/                   # Production Vite frontend bundle
-├── internal/
-│   ├── model/models.go         # Folder, Session, and Credential data schemas
-│   ├── vault/
-│   │   ├── crypto.go           # Argon2id key derivation & AES-256-GCM encryption
-│   │   └── store.go            # In-memory vault lifecycle & ProxyJump hop resolver
-│   ├── ssh/
-│   │   ├── dialer.go           # Multi-hop nested SSH connection dialer
-│   │   ├── ws_bridge.go        # Bidirectional WebSocket <-> SSH PTY bridge
-│   │   ├── sftp.go             # Connection-pooled SFTP directory & transfer manager
-│   │   └── known_hosts.go      # Trust-On-First-Use (TOFU) host key verifier
-│   └── sync/github.go          # Pure-Go Git clone/pull/commit/push syncer
-├── web/                        # React + TypeScript + Tailwind + @xterm/xterm UI
-├── docs/                       # README logo and workspace screenshots
-├── Dockerfile                  # Multi-stage Node + Go + Alpine static build
-└── docker-compose.yml
-```
+## Configuration Reference
+
+| Variable / Flag | Default | Description |
+| --- | --- | --- |
+| `GITHUB_SYNC_REPO` | *(empty)* | HTTPS URL of your private GitHub sync repository. Leave unset for local-only mode. |
+| `GITHUB_SYNC_TOKEN` | *(empty)* | Fine-grained GitHub PAT with `Contents: Read and write` scoped to `NedShell-Sync`. |
+| `VAULT_AUTO_LOCK_MINUTES` | `0` *(disabled)* | Automatically wipes decrypted keys from memory and closes active SSH/tunnel sessions after N idle minutes. |
+| `NEDSHELL_AUTH_USER` | *(empty)* | Enables the built-in login gate when set alongside `NEDSHELL_AUTH_PASS`. |
+| `NEDSHELL_AUTH_PASS` | *(empty)* | Password for the built-in login screen (rate-limited after 5 failed attempts). |
+| `ALLOWED_ORIGINS` | *(same-origin)* | Comma-separated hostnames or URLs permitted for WebSocket connections behind a reverse proxy. |
+| `TUNNEL_BIND_ADDR` | `0.0.0.0` | Listen address inside the container for `-L` and `-D` tunnel ports. |
+| `--data-dir` | `./data` (`/data` in Docker) | Directory storing `sessions.json`, `vault.enc`, `known_hosts.json`, and the local Git clone. |
+| `--listen` | `:8080` | HTTP/WebSocket listen address inside the container. |
+
+---
 
 ## License
 
 Released under the [MIT License](https://www.google.com/search?q=LICENSE).
-
----
