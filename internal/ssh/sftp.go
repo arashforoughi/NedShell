@@ -58,6 +58,16 @@ func (m *SFTPManager) reaper() {
 	}
 }
 
+func (m *SFTPManager) CloseAll() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, p := range m.conns {
+		_ = p.sftpClient.Close()
+		p.cleanup()
+		delete(m.conns, id)
+	}
+}
+
 func (m *SFTPManager) getClient(sessionID string, hops []Hop) (*sftp.Client, error) {
 	m.mu.Lock()
 	if p, ok := m.conns[sessionID]; ok {

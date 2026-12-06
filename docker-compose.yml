@@ -4,9 +4,15 @@ services:
     container_name: nedshell
     ports:
       - "127.0.0.1:8080:8080"
+      - "127.0.0.1:10000-10019:10000-10019"
     volumes:
       - ./data:/data
     environment:
       - GITHUB_SYNC_REPO=https://github.com/arashforoughi/NedShell-Sync.git
       - GITHUB_SYNC_TOKEN=${GITHUB_SYNC_TOKEN}
+      - VAULT_AUTO_LOCK_MINUTES=30
+      # Optional built-in login gate & reverse-proxy origin allowlist:
+      # - NEDSHELL_AUTH_USER=admin
+      # - NEDSHELL_AUTH_PASS=change-me-strong-password
+      # - ALLOWED_ORIGINS=https://ssh.example.com
     restart: unless-stopped

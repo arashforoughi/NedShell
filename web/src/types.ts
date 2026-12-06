@@ -53,12 +53,52 @@ export interface KnownHost {
 }
 
 export interface VaultStatus {
+  auth_enabled: boolean;
+  authenticated: boolean;
   initialized: boolean;
   unlocked: boolean;
   sync_enabled: boolean;
+  auto_lock_minutes: number;
 }
 
 export interface OpenTab {
   tabId: string;
   session: Session;
+}
+
+export interface ImportedSessionDraft extends Session {
+  identity_file?: string;
+}
+
+export interface SSHConfigPreview {
+  sessions: ImportedSessionDraft[];
+  identity_files: string[];
+  warnings?: string[];
+}
+
+export interface Snippet {
+  id: string;
+  name: string;
+  category?: string;
+  command: string;
+  auto_enter: boolean;
+}
+
+export interface TunnelRule {
+  id: string;
+  name: string;
+  session_id: string;
+  type: 'local' | 'socks5';
+  local_port: number;
+  remote_host?: string;
+  remote_port?: number;
+}
+
+export interface TunnelItem extends TunnelRule {
+  running: boolean;
+  active_conns: number;
+  bytes_tx: number;
+  bytes_rx: number;
+  started_at?: string;
+  error?: string;
 }

@@ -5,7 +5,11 @@ import type {
   KnownHost,
   Session,
   SessionsResponse,
+  Snippet,
   VaultStatus,
+  TunnelItem,
+  TunnelRule,
+  SSHConfigPreview,
 } from './types';
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -28,6 +32,67 @@ export const api = {
     }),
 
   lockVault: () => request<{ unlocked: boolean }>('/api/vault/lock', { method: 'POST' }),
+
+  getTunnels: () => request<TunnelItem[]>('/api/tunnels'),
+
+  saveTunnel: (rule: TunnelRule) =>
+    request<TunnelRule>('/api/tunnels', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(rule),
+    }),
+
+  deleteTunnel: (id: string) =>
+    request<{ deleted: string }>(`/api/tunnels/${id}`, { method: 'DELETE' }),
+
+  startTunnel: (id: string) =>
+    request<TunnelItem>(`/api/tunnels/${id}/start`, { method: 'POST' }),
+
+  stopTunnel: (id: string) =>
+    request<TunnelItem>(`/api/tunnels/${id}/stop`, { method: 'POST' }),
+
+  getSnippets: () => request<Snippet[]>('/api/snippets'),
+
+  saveSnippet: (snippet: Snippet) =>
+    request<Snippet>('/api/snippets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(snippet),
+    }),
+
+  deleteSnippet: (id: string) =>
+    request<{ deleted: string }>(`/api/snippets/${id}`, { method: 'DELETE' }),
+
+  login: (username: string, password: string) =>
+    request<{ authenticated: boolean }>('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    }),
+
+  logout: () => request<{ authenticated: boolean }>('/api/auth/logout', { method: 'POST' }),
+
+  previewSSHConfig: (payload: {
+    config_text: string;
+    default_folder: string;
+    default_user: string;
+    default_credential_id: string;
+  }) =>
+    request<SSHConfigPreview>('/api/import/ssh-config/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  commitSSHConfig: (payload: {
+    sessions: Session[];
+    new_credentials: CredentialPayload[];
+  }) =>
+    request<{ imported: number }>('/api/import/ssh-config/commit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
 
   getSessions: () => request<SessionsResponse>('/api/sessions'),
 

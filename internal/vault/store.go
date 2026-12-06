@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/arashforoughi/NedShell/internal/model"
 	"github.com/arashforoughi/NedShell/internal/ssh"
@@ -19,12 +20,15 @@ var (
 )
 
 type Store struct {
-	mu             sync.RWMutex
-	dataDir        string
-	masterPassword string
-	unlocked       bool
-	sessions       model.SessionsFile
-	vault          model.VaultData
+	mu              sync.RWMutex
+	dataDir         string
+	masterPassword  string
+	unlocked        bool
+	lastActivity    time.Time
+	autoLockTimeout time.Duration
+	onAutoLock      func()
+	sessions        model.SessionsFile
+	vault           model.VaultData
 }
 
 func NewStore(dataDir string) (*Store, error) {
@@ -43,6 +47,52 @@ func NewStore(dataDir string) (*Store, error) {
 	}
 	_ = s.ReloadSessions()
 	return s, nil
+}
+
+// EnableAutoLock starts a background watcher that locks the vault after d of inactivity.
+func (s *Store) EnableAutoLock(d time.Duration, onAutoLock func()) {
+	if d <= 0 {
+		return
+	}
+	s.mu.Lock()
+	s.autoLockTimeout = d
+	s.onAutoLock = onAutoLock
+	s.mu.Unlock()
+
+	go func() {
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			s.mu.Lock()
+			expired := s.unlocked && s.autoLockTimeout > 0 && time.Since(s.lastActivity) > s.autoLockTimeout
+			if expired {
+				s.masterPassword = ""
+				s.vault = model.VaultData{Credentials: make(map[string]model.Credential)}
+				s.unlocked = false
+			}
+			cb := s.onAutoLock
+			s.mu.Unlock()
+
+			if expired && cb != nil {
+				cb()
+			}
+		}
+	}()
+}
+
+func (s *Store) AutoLockMinutes() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return int(s.autoLockTimeout.Minutes())
+}
+
+// Touch resets the idle auto-lock timer while the user is actively interacting with SSH or SFTP.
+func (s *Store) Touch() {
+	s.mu.Lock()
+	if s.unlocked {
+		s.lastActivity = time.Now()
+	}
+	s.mu.Unlock()
 }
 
 func (s *Store) sessionsPath() string { return filepath.Join(s.dataDir, "sessions.json") }
@@ -71,6 +121,7 @@ func (s *Store) Unlock(password string) error {
 		s.masterPassword = password
 		s.vault = model.VaultData{Credentials: make(map[string]model.Credential)}
 		s.unlocked = true
+		s.lastActivity = time.Now()
 		return s.saveVaultLocked()
 	}
 
@@ -95,6 +146,7 @@ func (s *Store) Unlock(password string) error {
 	s.masterPassword = password
 	s.vault = data
 	s.unlocked = true
+	s.lastActivity = time.Now()
 	return nil
 }
 
@@ -170,6 +222,29 @@ func (s *Store) UpsertSession(sess model.Session) error {
 	return s.saveSessionsLocked()
 }
 
+func (s *Store) UpsertSessionsBulk(items []model.Session) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	indexByID := make(map[string]int, len(s.sessions.Sessions))
+	for i, existing := range s.sessions.Sessions {
+		indexByID[existing.ID] = i
+	}
+
+	for _, sess := range items {
+		if sess.Port == 0 {
+			sess.Port = 22
+		}
+		if idx, exists := indexByID[sess.ID]; exists {
+			s.sessions.Sessions[idx] = sess
+		} else {
+			indexByID[sess.ID] = len(s.sessions.Sessions)
+			s.sessions.Sessions = append(s.sessions.Sessions, sess)
+		}
+	}
+	return s.saveSessionsLocked()
+}
+
 func (s *Store) DeleteSession(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -184,13 +259,96 @@ func (s *Store) DeleteSession(id string) error {
 	return s.saveSessionsLocked()
 }
 
-func (s *Store) ListCredentials() ([]model.Credential, error) {
+func (s *Store) GetSnippets() []model.Snippet {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	if s.sessions.Snippets == nil {
+		return []model.Snippet{}
+	}
+	return s.sessions.Snippets
+}
+
+func (s *Store) UpsertSnippet(snip model.Snippet) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	updated := false
+	for i, existing := range s.sessions.Snippets {
+		if existing.ID == snip.ID {
+			s.sessions.Snippets[i] = snip
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		s.sessions.Snippets = append(s.sessions.Snippets, snip)
+	}
+	return s.saveSessionsLocked()
+}
+
+func (s *Store) DeleteSnippet(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	filtered := make([]model.Snippet, 0, len(s.sessions.Snippets))
+	for _, snip := range s.sessions.Snippets {
+		if snip.ID != id {
+			filtered = append(filtered, snip)
+		}
+	}
+	s.sessions.Snippets = filtered
+	return s.saveSessionsLocked()
+}
+
+func (s *Store) GetTunnels() []model.TunnelRule {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.sessions.Tunnels == nil {
+		return []model.TunnelRule{}
+	}
+	return s.sessions.Tunnels
+}
+
+func (s *Store) UpsertTunnel(rule model.TunnelRule) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	updated := false
+	for i, existing := range s.sessions.Tunnels {
+		if existing.ID == rule.ID {
+			s.sessions.Tunnels[i] = rule
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		s.sessions.Tunnels = append(s.sessions.Tunnels, rule)
+	}
+	return s.saveSessionsLocked()
+}
+
+func (s *Store) DeleteTunnel(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	filtered := make([]model.TunnelRule, 0, len(s.sessions.Tunnels))
+	for _, rule := range s.sessions.Tunnels {
+		if rule.ID != id {
+			filtered = append(filtered, rule)
+		}
+	}
+	s.sessions.Tunnels = filtered
+	return s.saveSessionsLocked()
+}
+
+func (s *Store) ListCredentials() ([]model.Credential, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	if !s.unlocked {
 		return nil, ErrVaultLocked
 	}
+	s.lastActivity = time.Now()
 	out := make([]model.Credential, 0, len(s.vault.Credentials))
 	for _, c := range s.vault.Credentials {
 		out = append(out, model.Credential{
@@ -209,6 +367,7 @@ func (s *Store) UpsertCredential(cred model.Credential) error {
 	if !s.unlocked {
 		return ErrVaultLocked
 	}
+	s.lastActivity = time.Now()
 	s.vault.Credentials[cred.ID] = cred
 	return s.saveVaultLocked()
 }
@@ -220,17 +379,19 @@ func (s *Store) DeleteCredential(id string) error {
 	if !s.unlocked {
 		return ErrVaultLocked
 	}
+	s.lastActivity = time.Now()
 	delete(s.vault.Credentials, id)
 	return s.saveVaultLocked()
 }
 
 func (s *Store) ResolveHops(sessionID string) ([]ssh.Hop, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	if !s.unlocked {
 		return nil, ErrVaultLocked
 	}
+	s.lastActivity = time.Now()
 
 	sessMap := make(map[string]model.Session, len(s.sessions.Sessions))
 	for _, sess := range s.sessions.Sessions {

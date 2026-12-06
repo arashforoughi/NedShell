@@ -18,9 +18,29 @@ type Session struct {
 	Tags         []string `json:"tags,omitempty"`
 }
 
+type Snippet struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Category  string `json:"category,omitempty"`
+	Command   string `json:"command"`
+	AutoEnter bool   `json:"auto_enter"`
+}
+
+type TunnelRule struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	SessionID  string `json:"session_id"`
+	Type       string `json:"type"` // "local" (-L) or "socks5" (-D)
+	LocalPort  int    `json:"local_port"`
+	RemoteHost string `json:"remote_host,omitempty"`
+	RemotePort int    `json:"remote_port,omitempty"`
+}
+
 type SessionsFile struct {
-	Folders  []Folder  `json:"folders"`
-	Sessions []Session `json:"sessions"`
+	Folders  []Folder     `json:"folders"`
+	Sessions []Session    `json:"sessions"`
+	Snippets []Snippet    `json:"snippets,omitempty"`
+	Tunnels  []TunnelRule `json:"tunnels,omitempty"`
 }
 
 type Credential struct {

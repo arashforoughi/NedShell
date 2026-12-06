@@ -13,10 +13,12 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/arashforoughi/NedShell/internal/auth"
 	"github.com/arashforoughi/NedShell/internal/model"
 	"github.com/arashforoughi/NedShell/internal/ssh"
 	gitSync "github.com/arashforoughi/NedShell/internal/sync"
@@ -40,6 +42,19 @@ func main() {
 	dataDir := flag.String("data-dir", "./data", "Directory for sessions.json, vault.enc, known_hosts.json, and Git repo")
 	listenAddr := flag.String("listen", ":8080", "HTTP listen address")
 	flag.Parse()
+
+	authMgr, err := auth.NewManager(os.Getenv("NEDSHELL_AUTH_USER"), os.Getenv("NEDSHELL_AUTH_PASS"))
+	if err != nil {
+		log.Fatalf("init auth: %v", err)
+	}
+	if authMgr.Enabled() {
+		log.Println("built-in login authentication is enabled")
+	}
+
+	var allowedOrigins []string
+	if rawOrigins := os.Getenv("ALLOWED_ORIGINS"); rawOrigins != "" {
+		allowedOrigins = strings.Split(rawOrigins, ",")
+	}
 
 	store, err := vault.NewStore(*dataDir)
 	if err != nil {
@@ -80,16 +95,71 @@ func main() {
 	}
 
 	sftpMgr := ssh.NewSFTPManager(knownHosts.Verify)
+	termRegistry := ssh.NewTerminalRegistry()
+
+    tunnelBind := os.Getenv("TUNNEL_BIND_ADDR") // Defaults to 0.0.0.0 inside container
+    tunnelMgr := ssh.NewTunnelManager(tunnelBind, knownHosts.Verify)
+
+	closeAllSessions := func() {
+		termRegistry.CloseAll()
+		sftpMgr.CloseAll()
+		tunnelMgr.StopAll()
+	}
+
+	if minsStr := os.Getenv("VAULT_AUTO_LOCK_MINUTES"); minsStr != "" {
+		if mins, err := strconv.Atoi(minsStr); err == nil && mins > 0 {
+			store.EnableAutoLock(time.Duration(mins)*time.Minute, func() {
+				log.Printf("vault auto-locked after %d minutes of inactivity", mins)
+				closeAllSessions()
+			})
+			log.Printf("vault auto-lock enabled (%d minutes)", mins)
+		}
+	}
+
 	mux := http.NewServeMux()
 
+	// --- Status & Optional Built-In Auth ---
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
+		authed := authMgr.IsAuthenticated(r)
+		unlocked := false
+		if authed {
+			unlocked = store.IsUnlocked()
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"initialized":  store.IsInitialized(),
-			"unlocked":     store.IsUnlocked(),
-			"sync_enabled": syncer != nil,
+			"auth_enabled":      authMgr.Enabled(),
+			"authenticated":     authed,
+			"initialized":       store.IsInitialized(),
+			"unlocked":          unlocked,
+			"sync_enabled":      syncer != nil,
+			"auto_lock_minutes": store.AutoLockMinutes(),
 		})
 	})
 
+	mux.HandleFunc("POST /api/auth/login", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		ok, errMsg := authMgr.Login(w, r, req.Username, req.Password)
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": errMsg})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"authenticated": true})
+	})
+
+	mux.HandleFunc("POST /api/auth/logout", func(w http.ResponseWriter, r *http.Request) {
+		authMgr.Logout(w)
+		store.Lock()
+		closeAllSessions()
+		writeJSON(w, http.StatusOK, map[string]bool{"authenticated": false})
+	})
+
+	// --- Vault Lifecycle ---
 	mux.HandleFunc("POST /api/vault/unlock", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			MasterPassword string `json:"master_password"`
@@ -111,9 +181,11 @@ func main() {
 
 	mux.HandleFunc("POST /api/vault/lock", func(w http.ResponseWriter, r *http.Request) {
 		store.Lock()
+		closeAllSessions()
 		writeJSON(w, http.StatusOK, map[string]bool{"unlocked": false})
 	})
 
+	// --- Sessions CRUD ---
 	mux.HandleFunc("GET /api/sessions", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, store.GetSessions())
 	})
@@ -145,6 +217,176 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
 	})
 
+// --- Command Snippets CRUD ---
+	mux.HandleFunc("GET /api/snippets", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, store.GetSnippets())
+	})
+
+	mux.HandleFunc("POST /api/snippets", func(w http.ResponseWriter, r *http.Request) {
+		var snip model.Snippet
+		if err := json.NewDecoder(r.Body).Decode(&snip); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if strings.TrimSpace(snip.Name) == "" || strings.TrimSpace(snip.Command) == "" {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("snippet name and command are required"))
+			return
+		}
+		if snip.ID == "" {
+			snip.ID = fmt.Sprintf("snip_%d", time.Now().UnixNano())
+		}
+		if err := store.UpsertSnippet(snip); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		autoPush("chore(snippets): update " + snip.Name)
+		writeJSON(w, http.StatusOK, snip)
+	})
+
+	mux.HandleFunc("DELETE /api/snippets/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if err := store.DeleteSnippet(id); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		autoPush("chore(snippets): delete " + id)
+		writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
+	})
+
+// --- SSH Port Forwarding (-L) & SOCKS5 (-D) Tunnels ---
+	mux.HandleFunc("GET /api/tunnels", func(w http.ResponseWriter, r *http.Request) {
+		rules := store.GetTunnels()
+		type tunnelResponse struct {
+			model.TunnelRule
+			ssh.TunnelRuntime
+		}
+		out := make([]tunnelResponse, 0, len(rules))
+		for _, rule := range rules {
+			out = append(out, tunnelResponse{
+				TunnelRule:    rule,
+				TunnelRuntime: tunnelMgr.Status(rule.ID),
+			})
+		}
+		writeJSON(w, http.StatusOK, out)
+	})
+
+	mux.HandleFunc("POST /api/tunnels", func(w http.ResponseWriter, r *http.Request) {
+		var rule model.TunnelRule
+		if err := json.NewDecoder(r.Body).Decode(&rule); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if strings.TrimSpace(rule.Name) == "" || rule.SessionID == "" || rule.LocalPort < 1 || rule.LocalPort > 65535 {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("name, session_id, and valid local_port are required"))
+			return
+		}
+		if rule.Type != "local" && rule.Type != "socks5" {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("type must be 'local' or 'socks5'"))
+			return
+		}
+		if rule.Type == "local" && (strings.TrimSpace(rule.RemoteHost) == "" || rule.RemotePort < 1 || rule.RemotePort > 65535) {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("remote_host and valid remote_port are required for local tunnels"))
+			return
+		}
+		if rule.ID == "" {
+			rule.ID = fmt.Sprintf("tun_%d", time.Now().UnixNano())
+		}
+		tunnelMgr.Stop(rule.ID)
+		if err := store.UpsertTunnel(rule); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		autoPush("chore(tunnels): update " + rule.Name)
+		writeJSON(w, http.StatusOK, rule)
+	})
+
+	mux.HandleFunc("DELETE /api/tunnels/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		tunnelMgr.Stop(id)
+		if err := store.DeleteTunnel(id); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		autoPush("chore(tunnels): delete " + id)
+		writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
+	})
+
+	mux.HandleFunc("POST /api/tunnels/{id}/start", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		var targetRule *model.TunnelRule
+		for _, rule := range store.GetTunnels() {
+			if rule.ID == id {
+				rCopy := rule
+				targetRule = &rCopy
+				break
+			}
+		}
+		if targetRule == nil {
+			writeErr(w, http.StatusNotFound, fmt.Errorf("tunnel rule not found"))
+			return
+		}
+		hops, err := store.ResolveHops(targetRule.SessionID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := tunnelMgr.Start(*targetRule, hops); err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, tunnelMgr.Status(id))
+	})
+
+	mux.HandleFunc("POST /api/tunnels/{id}/stop", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		tunnelMgr.Stop(id)
+		writeJSON(w, http.StatusOK, tunnelMgr.Status(id))
+	})
+
+// --- OpenSSH ~/.ssh/config Importer ---
+	mux.HandleFunc("POST /api/import/ssh-config/preview", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ConfigText          string `json:"config_text"`
+			DefaultFolder       string `json:"default_folder"`
+			DefaultUser         string `json:"default_user"`
+			DefaultCredentialID string `json:"default_credential_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if strings.TrimSpace(req.ConfigText) == "" {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("SSH config content is empty"))
+			return
+		}
+		preview := ssh.ParseSSHConfig(req.ConfigText, req.DefaultFolder, req.DefaultUser, req.DefaultCredentialID)
+		writeJSON(w, http.StatusOK, preview)
+	})
+
+	mux.HandleFunc("POST /api/import/ssh-config/commit", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Sessions       []model.Session    `json:"sessions"`
+			NewCredentials []model.Credential `json:"new_credentials"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		for _, cred := range req.NewCredentials {
+			if err := store.UpsertCredential(cred); err != nil {
+				writeErr(w, http.StatusLocked, err)
+				return
+			}
+		}
+		if err := store.UpsertSessionsBulk(req.Sessions); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		autoPush(fmt.Sprintf("chore(import): import %d SSH sessions", len(req.Sessions)))
+		writeJSON(w, http.StatusOK, map[string]int{"imported": len(req.Sessions)})
+	})
+
+	// --- Vault Credentials CRUD ---
 	mux.HandleFunc("GET /api/credentials", func(w http.ResponseWriter, r *http.Request) {
 		creds, err := store.ListCredentials()
 		if err != nil {
@@ -181,7 +423,7 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
 	})
 
-	// --- Trusted SSH Host Keys (TOFU / known_hosts) ---
+	// --- Trusted SSH Host Keys ---
 	mux.HandleFunc("GET /api/known-hosts", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, knownHosts.List())
 	})
@@ -196,6 +438,7 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
 	})
 
+	// --- GitHub Cloud Sync ---
 	mux.HandleFunc("POST /api/sync/pull", func(w http.ResponseWriter, r *http.Request) {
 		if syncer == nil {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("GITHUB_SYNC_REPO not configured"))
@@ -208,6 +451,7 @@ func main() {
 		_ = store.ReloadSessions()
 		_ = knownHosts.Reload()
 		store.Lock()
+		closeAllSessions()
 		writeJSON(w, http.StatusOK, map[string]string{"status": "pulled"})
 	})
 
@@ -223,15 +467,17 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "pushed"})
 	})
 
+	// --- Interactive WebSocket SSH Terminal ---
 	mux.HandleFunc("GET /api/ws/ssh/{id}", func(w http.ResponseWriter, r *http.Request) {
 		hops, err := store.ResolveHops(r.PathValue("id"))
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		ssh.ServeTerminalWS(w, r, hops, knownHosts.Verify)
+		ssh.ServeTerminalWS(w, r, hops, knownHosts.Verify, allowedOrigins, termRegistry, store.Touch)
 	})
 
+	// --- SFTP File Browser ---
 	mux.HandleFunc("GET /api/sftp/{id}/list", func(w http.ResponseWriter, r *http.Request) {
 		sessionID := r.PathValue("id")
 		hops, err := store.ResolveHops(sessionID)
@@ -317,7 +563,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              *listenAddr,
-		Handler:           mux,
+		Handler:           authMgr.Middleware(mux),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -332,6 +578,7 @@ func main() {
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	<-stop
 
+	closeAllSessions()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(ctx)

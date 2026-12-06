@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -17,9 +20,89 @@ type controlMsg struct {
 	Rows int    `json:"rows"`
 }
 
-func ServeTerminalWS(w http.ResponseWriter, r *http.Request, hops []Hop, hostKeyCallback gossh.HostKeyCallback) {
+// TerminalRegistry tracks active WebSocket SSH sessions so they can be closed when the vault locks.
+type TerminalRegistry struct {
+	mu      sync.Mutex
+	cancels map[uint64]context.CancelFunc
+	nextID  uint64
+}
+
+func NewTerminalRegistry() *TerminalRegistry {
+	return &TerminalRegistry{
+		cancels: make(map[uint64]context.CancelFunc),
+	}
+}
+
+func (tr *TerminalRegistry) register(cancel context.CancelFunc) uint64 {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	tr.nextID++
+	id := tr.nextID
+	tr.cancels[id] = cancel
+	return id
+}
+
+func (tr *TerminalRegistry) unregister(id uint64) {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	delete(tr.cancels, id)
+}
+
+func (tr *TerminalRegistry) CloseAll() {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	for id, cancel := range tr.cancels {
+		cancel()
+		delete(tr.cancels, id)
+	}
+}
+
+func buildOriginPatterns(r *http.Request, allowedOrigins []string) []string {
+	var patterns []string
+	addHost := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		raw = strings.TrimPrefix(raw, "https://")
+		raw = strings.TrimPrefix(raw, "http://")
+		raw = strings.TrimSuffix(raw, "/")
+		if raw != "" {
+			patterns = append(patterns, raw)
+		}
+	}
+
+	if r.Host != "" {
+		addHost(r.Host)
+		h, _, err := net.SplitHostPort(r.Host)
+		if err != nil {
+			h = r.Host
+		}
+		if h == "localhost" || h == "127.0.0.1" {
+			patterns = append(patterns, "localhost:*", "127.0.0.1:*")
+		}
+	}
+
+	if xfh := r.Header.Get("X-Forwarded-Host"); xfh != "" {
+		for _, part := range strings.Split(xfh, ",") {
+			addHost(part)
+		}
+	}
+
+	for _, o := range allowedOrigins {
+		addHost(o)
+	}
+	return patterns
+}
+
+func ServeTerminalWS(
+	w http.ResponseWriter,
+	r *http.Request,
+	hops []Hop,
+	hostKeyCallback gossh.HostKeyCallback,
+	allowedOrigins []string,
+	registry *TerminalRegistry,
+	onActivity func(),
+) {
 	wsConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
+		OriginPatterns: buildOriginPatterns(r, allowedOrigins),
 	})
 	if err != nil {
 		return
@@ -29,6 +112,11 @@ func ServeTerminalWS(w http.ResponseWriter, r *http.Request, hops []Hop, hostKey
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
+	if registry != nil {
+		regID := registry.register(cancel)
+		defer registry.unregister(regID)
+	}
+
 	client, cleanup, err := DialChain(hops, hostKeyCallback)
 	if err != nil {
 		_ = wsConn.Write(ctx, websocket.MessageBinary, []byte("\r\n\x1b[31mConnection failed: "+err.Error()+"\x1b[0m\r\n"))
@@ -36,7 +124,6 @@ func ServeTerminalWS(w http.ResponseWriter, r *http.Request, hops []Hop, hostKey
 	}
 	defer cleanup()
 
-	// Ensure closing the WebSocket immediately tears down the underlying SSH chain
 	go func() {
 		<-ctx.Done()
 		cleanup()
@@ -75,7 +162,6 @@ func ServeTerminalWS(w http.ResponseWriter, r *http.Request, hops []Hop, hostKey
 		return
 	}
 
-	// Periodic SSH keepalive to prevent idle firewall/NAT disconnects
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
@@ -126,6 +212,9 @@ func ServeTerminalWS(w http.ResponseWriter, r *http.Request, hops []Hop, hostKey
 			msgType, data, readErr := wsConn.Read(ctx)
 			if readErr != nil {
 				return
+			}
+			if onActivity != nil {
+				onActivity()
 			}
 			switch msgType {
 			case websocket.MessageBinary:
