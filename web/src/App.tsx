@@ -10,12 +10,14 @@ import {
   Plus,
   Search,
   Server,
+  ShieldCheck,
   Terminal as TerminalIcon,
   Trash2,
   X,
 } from 'lucide-react';
 import { api } from './api';
 import { BrandLogo } from './components/BrandLogo';
+import { KnownHostsModal } from './components/KnownHostsModal';
 import { SessionModal } from './components/SessionModal';
 import { SftpDrawer } from './components/SftpDrawer';
 import { TerminalTab } from './components/TerminalTab';
@@ -37,6 +39,7 @@ export default function App() {
   const [sftpOpen, setSftpOpen] = useState(false);
 
   const [showVaultModal, setShowVaultModal] = useState(false);
+  const [showKnownHosts, setShowKnownHosts] = useState(false);
   const [editingSession, setEditingSession] = useState<Session | null | undefined>(undefined);
   const [toast, setToast] = useState('');
 
@@ -149,6 +152,13 @@ export default function App() {
                 </button>
               </>
             )}
+            <button
+              onClick={() => setShowKnownHosts(true)}
+              className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-cyan-400"
+              title="Trusted SSH Hosts (known_hosts)"
+            >
+              <ShieldCheck className="h-4 w-4" />
+            </button>
             <button
               onClick={() => setShowVaultModal(true)}
               className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-indigo-400"
@@ -328,6 +338,8 @@ export default function App() {
           onClose={status.unlocked ? () => setShowVaultModal(false) : undefined}
         />
       )}
+
+      {showKnownHosts && <KnownHostsModal onClose={() => setShowKnownHosts(false)} />}
 
       {editingSession !== undefined && (
         <SessionModal

@@ -7,8 +7,9 @@ COPY web/ ./
 RUN npm run build
 
 # Stage 2: Build static Go binary with embedded UI
-FROM docker.devneeds.ir/golang:1.23-alpine AS go-builder
+FROM docker.devneeds.ir/golang:1.26-alpine AS go-builder
 WORKDIR /app
+ENV GOPROXY=https://mirror-go.runflare.com,https://goproxy.cn,direct
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .

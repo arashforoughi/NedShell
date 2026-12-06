@@ -42,6 +42,16 @@ export interface FileEntry {
   is_dir: boolean;
 }
 
+export interface KnownHost {
+  id: string;
+  host: string;
+  key_type: string;
+  public_key: string;
+  fingerprint: string;
+  first_seen: string;
+  last_seen: string;
+}
+
 export interface VaultStatus {
   initialized: boolean;
   unlocked: boolean;

@@ -1,6 +1,7 @@
 package ssh
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"time"
@@ -17,7 +18,11 @@ type Hop struct {
 	Passphrase []byte
 }
 
-func buildClientConfig(h Hop) (*gossh.ClientConfig, error) {
+func buildClientConfig(h Hop, hostKeyCallback gossh.HostKeyCallback) (*gossh.ClientConfig, error) {
+	if hostKeyCallback == nil {
+		return nil, errors.New("host key verification callback is required")
+	}
+
 	var authMethods []gossh.AuthMethod
 
 	if len(h.PrivateKey) > 0 {
@@ -41,12 +46,13 @@ func buildClientConfig(h Hop) (*gossh.ClientConfig, error) {
 	return &gossh.ClientConfig{
 		User:            h.Username,
 		Auth:            authMethods,
-		HostKeyCallback: gossh.InsecureIgnoreHostKey(),
+		HostKeyCallback: hostKeyCallback,
 		Timeout:         15 * time.Second,
 	}, nil
 }
 
-func DialChain(hops []Hop) (*gossh.Client, func(), error) {
+// DialChain connects through 0..N jump hosts, verifying every hop's host key via hostKeyCallback.
+func DialChain(hops []Hop, hostKeyCallback gossh.HostKeyCallback) (*gossh.Client, func(), error) {
 	if len(hops) == 0 {
 		return nil, nil, fmt.Errorf("at least one target host is required")
 	}
@@ -59,7 +65,7 @@ func DialChain(hops []Hop) (*gossh.Client, func(), error) {
 	}
 
 	for i, hop := range hops {
-		cfg, err := buildClientConfig(hop)
+		cfg, err := buildClientConfig(hop, hostKeyCallback)
 		if err != nil {
 			cleanup()
 			return nil, nil, err

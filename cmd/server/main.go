@@ -37,7 +37,7 @@ func writeErr(w http.ResponseWriter, status int, err error) {
 }
 
 func main() {
-	dataDir := flag.String("data-dir", "./data", "Directory for sessions.json, vault.enc, and Git repo")
+	dataDir := flag.String("data-dir", "./data", "Directory for sessions.json, vault.enc, known_hosts.json, and Git repo")
 	listenAddr := flag.String("listen", ":8080", "HTTP listen address")
 	flag.Parse()
 
@@ -72,7 +72,14 @@ func main() {
 		}()
 	}
 
-	sftpMgr := ssh.NewSFTPManager()
+	knownHosts, err := ssh.NewKnownHostsStore(*dataDir, func(host string) {
+		autoPush("chore(ssh): trust host key for " + host)
+	})
+	if err != nil {
+		log.Fatalf("init known_hosts store: %v", err)
+	}
+
+	sftpMgr := ssh.NewSFTPManager(knownHosts.Verify)
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
@@ -174,6 +181,21 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
 	})
 
+	// --- Trusted SSH Host Keys (TOFU / known_hosts) ---
+	mux.HandleFunc("GET /api/known-hosts", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, knownHosts.List())
+	})
+
+	mux.HandleFunc("DELETE /api/known-hosts/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if err := knownHosts.Delete(id); err != nil {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		autoPush("chore(ssh): revoke host key " + id)
+		writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
+	})
+
 	mux.HandleFunc("POST /api/sync/pull", func(w http.ResponseWriter, r *http.Request) {
 		if syncer == nil {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("GITHUB_SYNC_REPO not configured"))
@@ -184,6 +206,7 @@ func main() {
 			return
 		}
 		_ = store.ReloadSessions()
+		_ = knownHosts.Reload()
 		store.Lock()
 		writeJSON(w, http.StatusOK, map[string]string{"status": "pulled"})
 	})
@@ -206,7 +229,7 @@ func main() {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		ssh.ServeTerminalWS(w, r, hops)
+		ssh.ServeTerminalWS(w, r, hops, knownHosts.Verify)
 	})
 
 	mux.HandleFunc("GET /api/sftp/{id}/list", func(w http.ResponseWriter, r *http.Request) {

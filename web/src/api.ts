@@ -2,6 +2,7 @@ import type {
   CredentialMeta,
   CredentialPayload,
   FileEntry,
+  KnownHost,
   Session,
   SessionsResponse,
   VaultStatus,
@@ -51,6 +52,11 @@ export const api = {
 
   deleteCredential: (id: string) =>
     request<{ deleted: string }>(`/api/credentials/${id}`, { method: 'DELETE' }),
+
+  getKnownHosts: () => request<KnownHost[]>('/api/known-hosts'),
+
+  deleteKnownHost: (id: string) =>
+    request<{ deleted: string }>(`/api/known-hosts/${id}`, { method: 'DELETE' }),
 
   syncPull: () => request<{ status: string }>('/api/sync/pull', { method: 'POST' }),
   syncPush: () => request<{ status: string }>('/api/sync/push', { method: 'POST' }),

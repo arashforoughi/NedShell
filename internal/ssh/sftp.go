@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pkg/sftp"
+	gossh "golang.org/x/crypto/ssh"
 )
 
 type FileEntry struct {
@@ -28,13 +29,15 @@ type pooledSFTP struct {
 }
 
 type SFTPManager struct {
-	mu    sync.Mutex
-	conns map[string]*pooledSFTP
+	mu              sync.Mutex
+	conns           map[string]*pooledSFTP
+	hostKeyCallback gossh.HostKeyCallback
 }
 
-func NewSFTPManager() *SFTPManager {
+func NewSFTPManager(hostKeyCallback gossh.HostKeyCallback) *SFTPManager {
 	m := &SFTPManager{
-		conns: make(map[string]*pooledSFTP),
+		conns:           make(map[string]*pooledSFTP),
+		hostKeyCallback: hostKeyCallback,
 	}
 	go m.reaper()
 	return m
@@ -69,7 +72,7 @@ func (m *SFTPManager) getClient(sessionID string, hops []Hop) (*sftp.Client, err
 	}
 	m.mu.Unlock()
 
-	sshClient, cleanup, err := DialChain(hops)
+	sshClient, cleanup, err := DialChain(hops, m.hostKeyCallback)
 	if err != nil {
 		return nil, err
 	}

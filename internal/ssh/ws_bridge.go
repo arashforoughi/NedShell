@@ -16,7 +16,7 @@ type controlMsg struct {
 	Rows int    `json:"rows"`
 }
 
-func ServeTerminalWS(w http.ResponseWriter, r *http.Request, hops []Hop) {
+func ServeTerminalWS(w http.ResponseWriter, r *http.Request, hops []Hop, hostKeyCallback gossh.HostKeyCallback) {
 	wsConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		InsecureSkipVerify: true,
 	})
@@ -28,7 +28,7 @@ func ServeTerminalWS(w http.ResponseWriter, r *http.Request, hops []Hop) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	client, cleanup, err := DialChain(hops)
+	client, cleanup, err := DialChain(hops, hostKeyCallback)
 	if err != nil {
 		_ = wsConn.Write(ctx, websocket.MessageBinary, []byte("\r\n\x1b[31mConnection failed: "+err.Error()+"\x1b[0m\r\n"))
 		return
