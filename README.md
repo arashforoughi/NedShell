@@ -1,4 +1,3 @@
-```markdown
 # NedShell
 
 [![Version](https://img.shields.io/badge/version-v0.4.0-6366f1?style=flat-square)](https://github.com/arashforoughi/NedShell/releases/tag/v0.4.0)
