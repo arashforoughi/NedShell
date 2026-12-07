@@ -4,8 +4,10 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	storagesync "github.com/arashforoughi/NedShell/internal/sync"
 	"io"
 	"io/fs"
 	"log"
@@ -97,16 +99,29 @@ func main() {
 	sftpMgr := ssh.NewSFTPManager(knownHosts.Verify)
 	termRegistry := ssh.NewTerminalRegistry()
 
-    tunnelBind := os.Getenv("TUNNEL_BIND_ADDR") // Defaults to 0.0.0.0 inside container
-    tunnelMgr := ssh.NewTunnelManager(tunnelBind, knownHosts.Verify)
+	tunnelBind := os.Getenv("TUNNEL_BIND_ADDR") // Defaults to 0.0.0.0 inside container
+	tunnelMgr := ssh.NewTunnelManager(tunnelBind, knownHosts.Verify)
 
-    telemetryMgr := ssh.NewTelemetryManager(knownHosts.Verify)
+	telemetryMgr := ssh.NewTelemetryManager(knownHosts.Verify)
 
 	closeAllSessions := func() {
 		termRegistry.CloseAll()
 		sftpMgr.CloseAll()
 		tunnelMgr.StopAll()
 		telemetryMgr.CloseAll()
+	}
+
+	autoStartTunnels := func() {
+		for _, rule := range store.GetTunnels() {
+			if !rule.AutoStart || tunnelMgr.IsRunning(rule.ID) {
+				continue
+			}
+			hops, err := store.ResolveHopsPassive(rule.SessionID)
+			if err != nil {
+				continue
+			}
+			_ = tunnelMgr.Start(rule, hops)
+		}
 	}
 
 	if minsStr := os.Getenv("VAULT_AUTO_LOCK_MINUTES"); minsStr != "" {
@@ -119,23 +134,89 @@ func main() {
 		}
 	}
 
+	storageMgr := storagesync.NewStorageManager(*dataDir)
+
+	proxyAuth := auth.LoadProxyAuthFromEnv()
+
 	mux := http.NewServeMux()
 
 	// --- Status & Optional Built-In Auth ---
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
-		authed := authMgr.IsAuthenticated(r)
+		proxyUser, proxyOK := proxyAuth.AuthenticateRequest(r)
+		authMode := "password"
+		if proxyOK {
+			authMode = "proxy"
+		}
+
+		_, proxyAuthed := proxyAuth.AuthenticateRequest(r)
+		authed := proxyAuthed || (authMgr.IsAuthenticated(r))
 		unlocked := false
 		if authed {
 			unlocked = store.IsUnlocked()
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"auth_enabled":      authMgr.Enabled(),
-			"authenticated":     authed,
+			"auth_enabled":      proxyOK || proxyAuth.Enabled() || (authMgr.Enabled()),
+			"authenticated":     proxyOK || (authed),
+			"auth_mode":         authMode,
+			"auth_user":         proxyUser,
+			"proxy_logout_url":  proxyAuth.LogoutURL(),
 			"initialized":       store.IsInitialized(),
 			"unlocked":          unlocked,
-			"sync_enabled":      syncer != nil,
+			"sync_enabled":      storageMgr.IsSyncEnabled(),
+			"sync_provider":     storageMgr.GetPublicConfig().Provider,
 			"auto_lock_minutes": store.AutoLockMinutes(),
 		})
+	})
+
+	// --- Storage & Sync Backend Configuration ---
+	mux.HandleFunc("GET /api/storage/config", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, storageMgr.GetPublicConfig())
+	})
+
+	mux.HandleFunc("POST /api/storage/config", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		var req storagesync.StorageConfig
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		pub, err := storageMgr.SaveConfig(req)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, pub)
+	})
+
+	mux.HandleFunc("POST /api/storage/test", func(w http.ResponseWriter, r *http.Request) {
+		var req storagesync.StorageConfig
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := storageMgr.TestConfig(req); err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/sync/pull", func(w http.ResponseWriter, r *http.Request) {
+		if err := storageMgr.Pull(); err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		_ = store.Reload()
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/sync/push", func(w http.ResponseWriter, r *http.Request) {
+		if err := storageMgr.Push(); err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
 	mux.HandleFunc("POST /api/auth/login", func(w http.ResponseWriter, r *http.Request) {
@@ -179,6 +260,7 @@ func main() {
 		if !wasInit {
 			autoPush("chore: initialize encrypted vault")
 		}
+		go autoStartTunnels()
 		writeJSON(w, http.StatusOK, map[string]bool{"unlocked": true})
 	})
 
@@ -220,7 +302,67 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
 	})
 
-// --- Command Snippets CRUD ---
+	// --- Ephemeral Quick Connect (RAM-only, never persisted or synced) ---
+	mux.HandleFunc("POST /api/sessions/quick", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Host         string   `json:"host"`
+			Port         int      `json:"port"`
+			Username     string   `json:"username"`
+			CredentialID string   `json:"credential_id"`
+			Password     string   `json:"password"`
+			PrivateKey   string   `json:"private_key"`
+			Passphrase   string   `json:"passphrase"`
+			JumpHostIDs  []string `json:"jump_host_ids"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if strings.TrimSpace(req.Host) == "" {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("host is required"))
+			return
+		}
+
+		var tempCred *model.Credential
+		if req.CredentialID == "" {
+			if strings.TrimSpace(req.PrivateKey) != "" {
+				tempCred = &model.Credential{
+					Name:       "Quick Key",
+					Type:       "key",
+					PrivateKey: req.PrivateKey,
+					Passphrase: req.Passphrase,
+				}
+			} else if req.Password != "" {
+				tempCred = &model.Credential{
+					Name:     "Quick Password",
+					Type:     "password",
+					Password: req.Password,
+				}
+			} else {
+				writeErr(w, http.StatusBadRequest, fmt.Errorf("select a vault credential or enter a password/key"))
+				return
+			}
+		}
+
+		sess, err := store.CreateQuickSession(model.Session{
+			Host:         strings.TrimSpace(req.Host),
+			Port:         req.Port,
+			Username:     strings.TrimSpace(req.Username),
+			CredentialID: req.CredentialID,
+			JumpHostIDs:  req.JumpHostIDs,
+		}, tempCred)
+		if err != nil {
+			status := http.StatusBadRequest
+			if errors.Is(err, vault.ErrVaultLocked) {
+				status = http.StatusLocked
+			}
+			writeErr(w, status, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, sess)
+	})
+
+	// --- Command Snippets CRUD ---
 	mux.HandleFunc("GET /api/snippets", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, store.GetSnippets())
 	})
@@ -256,7 +398,7 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
 	})
 
-// --- SSH Port Forwarding (-L) & SOCKS5 (-D) Tunnels ---
+	// --- SSH Port Forwarding (-L) & SOCKS5 (-D) Tunnels ---
 	mux.HandleFunc("GET /api/tunnels", func(w http.ResponseWriter, r *http.Request) {
 		rules := store.GetTunnels()
 		type tunnelResponse struct {
@@ -346,7 +488,7 @@ func main() {
 		writeJSON(w, http.StatusOK, tunnelMgr.Status(id))
 	})
 
-// --- OpenSSH ~/.ssh/config Importer ---
+	// --- OpenSSH ~/.ssh/config Importer ---
 	mux.HandleFunc("POST /api/import/ssh-config/preview", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			ConfigText          string `json:"config_text"`
@@ -442,33 +584,6 @@ func main() {
 	})
 
 	// --- GitHub Cloud Sync ---
-	mux.HandleFunc("POST /api/sync/pull", func(w http.ResponseWriter, r *http.Request) {
-		if syncer == nil {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("GITHUB_SYNC_REPO not configured"))
-			return
-		}
-		if err := syncer.Pull(); err != nil {
-			writeErr(w, http.StatusBadGateway, err)
-			return
-		}
-		_ = store.ReloadSessions()
-		_ = knownHosts.Reload()
-		store.Lock()
-		closeAllSessions()
-		writeJSON(w, http.StatusOK, map[string]string{"status": "pulled"})
-	})
-
-	mux.HandleFunc("POST /api/sync/push", func(w http.ResponseWriter, r *http.Request) {
-		if syncer == nil {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("GITHUB_SYNC_REPO not configured"))
-			return
-		}
-		if err := syncer.Push("chore: manual sync from NedShell UI"); err != nil {
-			writeErr(w, http.StatusBadGateway, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]string{"status": "pushed"})
-	})
 
 	// --- Interactive WebSocket SSH Terminal ---
 	mux.HandleFunc("GET /api/ws/ssh/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -480,16 +595,18 @@ func main() {
 		ssh.ServeTerminalWS(w, r, hops, knownHosts.Verify, allowedOrigins, termRegistry, store.Touch)
 	})
 
-    // --- Host Health Telemetry ---
-    mux.HandleFunc("GET /api/telemetry/{id}", func(w http.ResponseWriter, r *http.Request) {
-        sessionID := r.PathValue("id")
+	// --- Host Health Telemetry ---
+	mux.HandleFunc("GET /api/telemetry/{id}", func(w http.ResponseWriter, r *http.Request) {
+		sessionID := r.PathValue("id")
 		hops, err := store.ResolveHopsPassive(sessionID)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
-    	}
+		}
 		writeJSON(w, http.StatusOK, telemetryMgr.Collect(sessionID, hops))
-    })
+	})
+
+	// --- Cloud Storage & Sync Configuration (Local / Git / S3 / Google Drive) ---
 
 	// --- SFTP File Browser ---
 	mux.HandleFunc("GET /api/sftp/{id}/list", func(w http.ResponseWriter, r *http.Request) {

@@ -4,11 +4,16 @@ import {
   ArrowLeftRight,
   ChevronDown,
   ChevronRight,
+  Circle,
+  CloudCog,
   CloudDownload,
   CloudUpload,
   Code2,
   Columns,
+  Command,
+  Download,
   Edit2,
+  FileText,
   FileUp,
   Folder,
   FolderOpen,
@@ -18,6 +23,7 @@ import {
   Lock,
   LogOut,
   Palette,
+  Play,
   Plus,
   Radio,
   Rows,
@@ -28,19 +34,25 @@ import {
   Terminal as TerminalIcon,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
 import { api } from './api';
 import { BrandLogo } from './components/BrandLogo';
+import { CommandPaletteModal, type PaletteAction } from './components/CommandPaletteModal';
 import { ImportConfigModal } from './components/ImportConfigModal';
 import { KnownHostsModal } from './components/KnownHostsModal';
 import { LoginModal } from './components/LoginModal';
+import { QuickConnectModal } from './components/QuickConnectModal';
 import { SessionModal } from './components/SessionModal';
+import { SessionReplayModal } from './components/SessionReplayModal';
 import { SftpDrawer } from './components/SftpDrawer';
 import { SnippetsDrawer } from './components/SnippetsDrawer';
+import { StorageSettingsModal } from './components/StorageSettingsModal';
 import { TerminalAppearancePopover } from './components/TerminalAppearancePopover';
 import { TerminalTab, type TerminalTabHandle } from './components/TerminalTab';
 import { TunnelsDrawer } from './components/TunnelsDrawer';
 import { VaultModal } from './components/VaultModal';
+import { formatDuration } from './sessionRecorder';
 import {
   loadTerminalSettings,
   saveTerminalSettings,
@@ -52,6 +64,12 @@ const COLLAPSED_FOLDERS_KEY = 'nedshell_collapsed_folders';
 const TELEMETRY_ENABLED_KEY = 'nedshell_telemetry_enabled';
 
 type LayoutMode = 'single' | 'cols' | 'rows' | 'grid';
+
+interface TabRecordingState {
+  isRecording: boolean;
+  hasRecording: boolean;
+  startedAtMs: number | null;
+}
 
 function maxPanesForLayout(mode: LayoutMode): number {
   if (mode === 'single') return 1;
@@ -103,7 +121,6 @@ function getSlotStyle(
         };
   }
 
-  // 2x2 Grid
   const isLeft = slotIndex === 0 || slotIndex === 2;
   const isTop = slotIndex === 0 || slotIndex === 1;
   return {
@@ -158,12 +175,19 @@ export default function App() {
   const [colSplitPct, setColSplitPct] = useState(50);
   const [rowSplitPct, setRowSplitPct] = useState(50);
 
+  const [recordingByTab, setRecordingByTab] = useState<Record<string, TabRecordingState>>({});
+  const [nowMs, setNowMs] = useState<number>(() => performance.now());
+  const [replayModal, setReplayModal] = useState<{ castData: string | null; title: string } | null>(null);
+
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<Record<string, TerminalTabHandle | null>>({});
 
   const [rightDrawer, setRightDrawer] = useState<'none' | 'sftp' | 'snippets' | 'tunnels'>('none');
   const [broadcastMode, setBroadcastMode] = useState(false);
 
+  const [showPalette, setShowPalette] = useState(false);
+  const [quickConnectPrefill, setQuickConnectPrefill] = useState<string | null>(null);
+  const [showStorageModal, setShowStorageModal] = useState(false);
   const [showVaultModal, setShowVaultModal] = useState(false);
   const [showKnownHosts, setShowKnownHosts] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
@@ -174,6 +198,32 @@ export default function App() {
     setToast(msg);
     setTimeout(() => setToast(''), 3000);
   };
+
+  // Tick 1-second timer only while at least one tab is actively recording
+  const anyTabRecording = useMemo(
+    () => Object.values(recordingByTab).some((r) => r.isRecording),
+    [recordingByTab]
+  );
+
+  useEffect(() => {
+    if (!anyTabRecording) return;
+    setNowMs(performance.now());
+    const id = setInterval(() => setNowMs(performance.now()), 1000);
+    return () => clearInterval(id);
+  }, [anyTabRecording]);
+
+  useEffect(() => {
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
+        if (!status.authenticated || !status.unlocked) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setShowPalette((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKeyDown, true);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown, true);
+  }, [status.authenticated, status.unlocked]);
 
   const handleSettingsChange = (next: TerminalSettings) => {
     setTerminalSettings(next);
@@ -213,6 +263,7 @@ export default function App() {
       setTunnels([]);
       setCredentials([]);
       setTabs([]);
+      setRecordingByTab({});
       setActiveTabId(null);
       setPaneTabIds([]);
       setLayoutMode('single');
@@ -232,6 +283,7 @@ export default function App() {
     } else {
       setCredentials([]);
       setTabs([]);
+      setRecordingByTab({});
       setActiveTabId(null);
       setPaneTabIds([]);
       setLayoutMode('single');
@@ -360,6 +412,11 @@ export default function App() {
 
   const closeTab = (tabId: string) => {
     delete tabRefs.current[tabId];
+    setRecordingByTab((prev) => {
+      const next = { ...prev };
+      delete next[tabId];
+      return next;
+    });
     setTabs((prev) => {
       const next = prev.filter((t) => t.tabId !== tabId);
       if (activeTabId === tabId) {
@@ -430,9 +487,25 @@ export default function App() {
     }
   };
 
+  const handleToggleTunnel = async (tun: TunnelItem) => {
+    try {
+      if (tun.running) {
+        await api.stopTunnel(tun.id);
+        notify(`Stopped tunnel "${tun.name}"`);
+      } else {
+        await api.startTunnel(tun.id);
+        notify(`Started tunnel "${tun.name}"`);
+      }
+      await refreshAll();
+    } catch (err) {
+      notify((err as Error).message);
+    }
+  };
+
   const handleLock = async () => {
     await api.lockVault();
     setTabs([]);
+    setRecordingByTab({});
     setActiveTabId(null);
     setPaneTabIds([]);
     setLayoutMode('single');
@@ -441,12 +514,19 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    const redirectTarget =
+      status.auth_mode === 'proxy' && status.proxy_logout_url ? status.proxy_logout_url : '';
     await api.logout();
     setTabs([]);
+    setRecordingByTab({});
     setActiveTabId(null);
     setPaneTabIds([]);
     setLayoutMode('single');
     setBroadcastMode(false);
+    if (redirectTarget) {
+      window.location.href = redirectTarget;
+      return;
+    }
     await refreshAll();
   };
 
@@ -454,7 +534,7 @@ export default function App() {
     try {
       await api.syncPull();
       await refreshAll();
-      notify('Pulled latest state from GitHub');
+      notify('Pulled latest state from remote storage');
     } catch (err) {
       notify((err as Error).message);
     }
@@ -463,11 +543,199 @@ export default function App() {
   const handlePush = async () => {
     try {
       await api.syncPush();
-      notify('Pushed encrypted vault & sessions to GitHub');
+      notify('Pushed encrypted vault & sessions to remote storage');
     } catch (err) {
       notify((err as Error).message);
     }
   };
+
+  const activeTab = tabs.find((t) => t.tabId === activeTabId) || null;
+  const activeRec = activeTab ? recordingByTab[activeTab.tabId] : undefined;
+
+  const paletteActions = useMemo<PaletteAction[]>(() => {
+    const list: PaletteAction[] = [
+      {
+        id: 'open-replay-modal',
+        label: 'Open Session Replay Player (.cast)',
+        subtitle: 'Replay a downloaded Asciinema .cast recording file in browser',
+        keywords: 'asciinema play video cast replay',
+        onSelect: () => setReplayModal({ castData: null, title: 'Session Replay' }),
+      },
+      {
+        id: 'new-server',
+        label: 'New Server Session',
+        subtitle: 'Add a permanent server to sessions.json',
+        keywords: 'create host add',
+        onSelect: () => setEditingSession(null),
+      },
+      {
+        id: 'storage-settings',
+        label: 'Storage & Sync Location (Git / S3 / WebDAV)',
+        subtitle: 'Configure where sessions and encrypted vault are synced',
+        keywords: 'github s3 bucket google drive webdav backup',
+        onSelect: () => setShowStorageModal(true),
+      },
+      {
+        id: 'import-ssh',
+        label: 'Import OpenSSH ~/.ssh/config',
+        subtitle: 'Parse hosts, IdentityFiles, and ProxyJump chains',
+        keywords: 'ssh config upload',
+        onSelect: () => setShowImportModal(true),
+      },
+      {
+        id: 'appearance',
+        label: 'Terminal Themes & Font Settings',
+        subtitle: 'Switch Deep Slate, Tokyo Night, Dracula, Nord, or Gruvbox',
+        keywords: 'theme color font cursor',
+        onSelect: () => setShowAppearanceModal(true),
+      },
+      {
+        id: 'toggle-stats',
+        label: telemetryEnabled ? 'Hide Host Telemetry Footer' : 'Show Host Telemetry Footer',
+        subtitle: 'Toggle 5-second CPU, RAM, disk, and uptime bar',
+        keywords: 'stats cpu memory',
+        onSelect: toggleTelemetry,
+      },
+      {
+        id: 'vault-modal',
+        label: 'Manage Vault Keys & Passwords',
+        subtitle: 'Add or remove encrypted SSH keys and passwords',
+        keywords: 'credentials secrets',
+        onSelect: () => setShowVaultModal(true),
+      },
+      {
+        id: 'known-hosts',
+        label: 'Trusted SSH Hosts (known_hosts)',
+        subtitle: 'Inspect or revoke SHA-256 host key fingerprints',
+        keywords: 'fingerprint tofu security',
+        onSelect: () => setShowKnownHosts(true),
+      },
+      {
+        id: 'lock-vault',
+        label: 'Lock Vault Now',
+        subtitle: 'Wipe decrypted keys from RAM and close active sessions',
+        keywords: 'security sleep',
+        onSelect: handleLock,
+      },
+    ];
+
+    if (activeTab) {
+      list.unshift({
+        id: 'toggle-recording',
+        label: activeRec?.isRecording
+          ? `Stop Recording (${activeTab.session.name})`
+          : `Start Session Recording (${activeTab.session.name})`,
+        subtitle: 'Record terminal output for Asciinema .cast or plain-text .log export',
+        keywords: 'record asciinema cast log capture',
+        onSelect: () => {
+          tabRefs.current[activeTab.tabId]?.toggleRecording();
+          tabRefs.current[activeTab.tabId]?.focus();
+        },
+      });
+
+      if (activeRec?.hasRecording) {
+        list.unshift(
+          {
+            id: 'replay-current-recording',
+            label: `Replay Current Recording (${activeTab.session.name})`,
+            subtitle: 'Watch captured session recording in built-in Asciinema player',
+            keywords: 'play watch asciinema cast replay',
+            onSelect: () =>
+              setReplayModal({
+                castData: tabRefs.current[activeTab.tabId]?.getCastData() ?? null,
+                title: activeTab.session.name,
+              }),
+          },
+          {
+            id: 'download-cast',
+            label: 'Download Session Recording (.cast)',
+            subtitle: 'Export Asciinema v2 replay file',
+            keywords: 'export asciinema cast replay',
+            onSelect: () => tabRefs.current[activeTab.tabId]?.downloadCast(),
+          },
+          {
+            id: 'download-log',
+            label: 'Download Session Transcript (.log)',
+            subtitle: 'Export ANSI-stripped plain-text log file',
+            keywords: 'export text log transcript',
+            onSelect: () => tabRefs.current[activeTab.tabId]?.downloadLog(),
+          }
+        );
+      }
+    }
+
+    if (tabs.length > 0) {
+      list.push(
+        {
+          id: 'layout-single',
+          label: 'Layout: Single Pane',
+          subtitle: 'Focus active terminal fullscreen',
+          keywords: 'maximize split',
+          onSelect: () => changeLayoutMode('single'),
+        },
+        {
+          id: 'layout-cols',
+          label: 'Layout: Split Side-by-Side (Columns)',
+          subtitle: 'View two terminals side-by-side',
+          keywords: 'split vertical',
+          onSelect: () => changeLayoutMode('cols'),
+        },
+        {
+          id: 'layout-rows',
+          label: 'Layout: Split Stacked (Rows)',
+          subtitle: 'View two terminals stacked vertically',
+          keywords: 'split horizontal',
+          onSelect: () => changeLayoutMode('rows'),
+        },
+        {
+          id: 'layout-grid',
+          label: 'Layout: 2×2 Grid',
+          subtitle: 'View up to four terminals simultaneously',
+          keywords: 'split quad',
+          onSelect: () => changeLayoutMode('grid'),
+        }
+      );
+    }
+
+    if (tabs.length >= 2) {
+      list.push({
+        id: 'toggle-broadcast',
+        label: broadcastMode ? 'Disable Broadcast Input' : 'Enable Broadcast Input',
+        subtitle: `Mirror keystrokes across all ${tabs.length} open tabs`,
+        keywords: 'multicast cluster',
+        onSelect: () => setBroadcastMode((v) => !v),
+      });
+    }
+
+    if (status.sync_enabled) {
+      list.push(
+        {
+          id: 'sync-pull',
+          label: 'Remote Storage: Pull',
+          subtitle: 'Fetch latest sessions and encrypted vault from configured storage',
+          keywords: 'sync download git s3',
+          onSelect: handlePull,
+        },
+        {
+          id: 'sync-push',
+          label: 'Remote Storage: Push',
+          subtitle: 'Push sessions and encrypted vault to configured storage',
+          keywords: 'sync upload git s3',
+          onSelect: handlePush,
+        }
+      );
+    }
+
+    return list;
+  }, [
+    telemetryEnabled,
+    tabs.length,
+    broadcastMode,
+    status.sync_enabled,
+    activeTab,
+    activeRec?.isRecording,
+    activeRec?.hasRecording,
+  ]);
 
   const groupedSessions = useMemo(() => {
     const q = search.toLowerCase();
@@ -485,7 +753,6 @@ export default function App() {
     return groups;
   }, [sessions, search]);
 
-  const activeTab = tabs.find((t) => t.tabId === activeTabId) || null;
   const activeTunnelCount = tunnels.filter((t) => t.running).length;
   const isSearching = search.trim().length > 0;
   const isSplit = layoutMode !== 'single';
@@ -517,7 +784,6 @@ export default function App() {
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[#090d16] text-slate-200">
       <aside className="flex w-72 shrink-0 flex-col border-r border-slate-800 bg-slate-900/70">
-        {/* Top Brand Header */}
         <div className="border-b border-slate-800 bg-gradient-to-b from-slate-900 to-slate-900/40 px-4 pt-3.5 pb-2.5">
           <div className="flex items-center gap-3">
             <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-indigo-500/30 bg-slate-950/90 shadow-lg shadow-indigo-950/50">
@@ -536,26 +802,32 @@ export default function App() {
             </div>
           </div>
 
-          {/* Utility Toolbar */}
           <div className="mt-3 flex items-center justify-between rounded-lg border border-slate-800/90 bg-slate-950/70 px-1.5 py-1">
             {status.sync_enabled && (
               <>
                 <button
                   onClick={handlePull}
                   className="flex flex-1 items-center justify-center rounded-md py-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
-                  title="Git Pull"
+                  title="Pull from Remote Storage"
                 >
                   <CloudDownload className="h-4 w-4" />
                 </button>
                 <button
                   onClick={handlePush}
                   className="flex flex-1 items-center justify-center rounded-md py-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
-                  title="Git Push"
+                  title="Push to Remote Storage"
                 >
                   <CloudUpload className="h-4 w-4" />
                 </button>
               </>
             )}
+            <button
+              onClick={() => setShowStorageModal(true)}
+              className="flex flex-1 items-center justify-center rounded-md py-1.5 text-slate-400 hover:bg-slate-800 hover:text-emerald-400"
+              title="Configure Vault & Sessions Storage (Git / S3 / WebDAV)"
+            >
+              <CloudCog className="h-4 w-4" />
+            </button>
             <button
               onClick={() => setShowKnownHosts(true)}
               className="flex flex-1 items-center justify-center rounded-md py-1.5 text-slate-400 hover:bg-slate-800 hover:text-cyan-400"
@@ -589,7 +861,6 @@ export default function App() {
           </div>
         </div>
 
-        {/* Search & Create/Import Row */}
         <div className="p-3 space-y-2 border-b border-slate-800/80">
           <div className="relative">
             <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-500" />
@@ -600,16 +871,23 @@ export default function App() {
               className="w-full rounded-lg border border-slate-800 bg-slate-950 pl-8 pr-3 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
             />
           </div>
-          <div className="flex gap-2">
+          <div className="flex gap-1.5">
             <button
               onClick={() => setEditingSession(null)}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+              className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-indigo-600 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
             >
               <Plus className="h-3.5 w-3.5" /> New Server
             </button>
             <button
+              onClick={() => setQuickConnectPrefill('')}
+              className="flex items-center justify-center rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/20"
+              title="Quick Connect (Ad-hoc SSH session)"
+            >
+              <Zap className="h-3.5 w-3.5" />
+            </button>
+            <button
               onClick={() => setShowImportModal(true)}
-              className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+              className="flex items-center justify-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
               title="Import OpenSSH ~/.ssh/config"
             >
               <FileUp className="h-3.5 w-3.5" /> Import
@@ -617,7 +895,6 @@ export default function App() {
           </div>
         </div>
 
-        {/* Collapsible Folders & Session Tree */}
         <div className="flex-1 overflow-y-auto p-2 space-y-2">
           {Object.entries(groupedSessions).map(([folder, items]) => {
             const isCollapsed = !isSearching && !!collapsedFolders[folder];
@@ -713,6 +990,7 @@ export default function App() {
             {tabs.map((t) => {
               const focused = t.tabId === activeTabId;
               const inSplit = isSplit && visiblePaneIds.includes(t.tabId);
+              const isRec = !!recordingByTab[t.tabId]?.isRecording;
               return (
                 <div
                   key={t.tabId}
@@ -739,6 +1017,12 @@ export default function App() {
                     }`}
                   />
                   <span className="font-medium">{t.session.name}</span>
+                  {isRec && (
+                    <span
+                      className="h-2 w-2 rounded-full bg-rose-500 animate-pulse"
+                      title="Recording active"
+                    />
+                  )}
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
@@ -754,7 +1038,18 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {/* Split Pane Layout Switcher */}
+            <button
+              onClick={() => setShowPalette(true)}
+              className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/60 px-2.5 py-1 text-xs text-slate-300 hover:border-indigo-500/50 hover:text-white"
+              title="Command Palette & Quick Connect (Ctrl+K)"
+            >
+              <Command className="h-3.5 w-3.5 text-indigo-400" />
+              <span className="hidden md:inline">Palette</span>
+              <kbd className="rounded bg-slate-900 px-1 py-0.2 font-mono text-[10px] text-slate-400">
+                Ctrl+K
+              </kbd>
+            </button>
+
             {activeTab && (
               <div
                 className="flex items-center rounded-md border border-slate-700 bg-slate-800/60 p-0.5"
@@ -825,6 +1120,74 @@ export default function App() {
                 {broadcastMode ? `Broadcast (${tabs.length})` : 'Broadcast'}
               </button>
             )}
+
+            {/* Session Recording Controls */}
+            {activeTab && (
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => {
+                    tabRefs.current[activeTab.tabId]?.toggleRecording();
+                    tabRefs.current[activeTab.tabId]?.focus();
+                  }}
+                  className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border ${
+                    activeRec?.isRecording
+                      ? 'border-rose-500 bg-rose-500/20 text-rose-200'
+                      : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:text-white'
+                  }`}
+                  title={
+                    activeRec?.isRecording
+                      ? 'Stop Session Recording'
+                      : 'Record Terminal Session (.cast / .log)'
+                  }
+                >
+                  <Circle
+                    className={`h-3 w-3 ${
+                      activeRec?.isRecording
+                        ? 'fill-rose-500 text-rose-500 animate-pulse'
+                        : 'fill-rose-500/80 text-rose-500/80'
+                    }`}
+                  />
+                  {activeRec?.isRecording && activeRec.startedAtMs !== null
+                    ? `Stop ${formatDuration((nowMs - activeRec.startedAtMs) / 1000)}`
+                    : 'Rec'}
+                </button>
+
+                {activeRec?.hasRecording && (
+                  <>
+                    <button
+                      onClick={() => tabRefs.current[activeTab.tabId]?.downloadCast()}
+                      className="flex items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2 py-1 font-mono text-[11px] text-cyan-300 hover:bg-cyan-500/25"
+                      title="Download Asciinema v2 Recording (.cast)"
+                    >
+                      <Download className="h-3 w-3" /> .cast
+                    </button>
+                    <button
+                      onClick={() => tabRefs.current[activeTab.tabId]?.downloadLog()}
+                      className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800/80 px-2 py-1 font-mono text-[11px] text-slate-200 hover:bg-slate-700"
+                      title="Download Plain-Text Session Log (.log)"
+                    >
+                      <FileText className="h-3 w-3" /> .log
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+
+            <button
+              onClick={() =>
+                setReplayModal({
+                  castData:
+                    activeTab && activeRec?.hasRecording
+                      ? tabRefs.current[activeTab.tabId]?.getCastData() ?? null
+                      : null,
+                  title: activeTab ? activeTab.session.name : 'Session Replay',
+                })
+              }
+              className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/60 px-2.5 py-1 text-xs text-slate-300 hover:text-white"
+              title="Open Session Replay Player (.cast)"
+            >
+              <Play className="h-3.5 w-3.5 text-cyan-400" /> Replay
+            </button>
 
             <button
               onClick={toggleTelemetry}
@@ -922,13 +1285,16 @@ export default function App() {
                 <div className="text-center space-y-1">
                   <p className="text-base font-medium text-slate-300">No Active Terminal Sessions</p>
                   <p className="text-xs text-slate-500">
-                    Select a server from the sidebar to open an SSH tab.
+                    Select a server from the sidebar or press{' '}
+                    <kbd className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-300">
+                      Ctrl+K
+                    </kbd>{' '}
+                    to search &amp; quick-connect.
                   </p>
                 </div>
               </div>
             ) : (
               <>
-                {/* Empty split-pane slots */}
                 {emptySlots.map((slotIndex) => (
                   <div
                     key={`empty-slot-${slotIndex}`}
@@ -958,7 +1324,6 @@ export default function App() {
                   </div>
                 ))}
 
-                {/* Vertical column resize divider */}
                 {(layoutMode === 'cols' || layoutMode === 'grid') && (
                   <div
                     onMouseDown={(e) => startResizeDrag('col', e)}
@@ -969,7 +1334,6 @@ export default function App() {
                   />
                 )}
 
-                {/* Horizontal row resize divider */}
                 {(layoutMode === 'rows' || layoutMode === 'grid') && (
                   <div
                     onMouseDown={(e) => startResizeDrag('row', e)}
@@ -980,7 +1344,6 @@ export default function App() {
                   />
                 )}
 
-                {/* Single flat list of all tabs so switching tabs or layouts never unmounts a session */}
                 {tabs.map((t) => {
                   const paneIndex = visiblePaneIds.indexOf(t.tabId);
                   const isVisible = paneIndex !== -1;
@@ -1008,6 +1371,9 @@ export default function App() {
                       onFocusPane={() => setActiveTabId(t.tabId)}
                       onMaximizePane={() => maximizePane(t.tabId)}
                       onRemovePane={() => removePaneFromSplit(t.tabId)}
+                      onRecordingStateChange={(recState) =>
+                        setRecordingByTab((prev) => ({ ...prev, [t.tabId]: recState }))
+                      }
                     />
                   );
                 })}
@@ -1040,6 +1406,49 @@ export default function App() {
           )}
         </div>
       </main>
+
+      {status.authenticated && status.unlocked && showPalette && (
+        <CommandPaletteModal
+          sessions={sessions}
+          snippets={snippets}
+          tunnels={tunnels}
+          hasActiveTab={!!activeTab}
+          actions={paletteActions}
+          onOpenSession={openSessionTab}
+          onRunSnippet={(snip) => handleRunSnippet(snip.command, snip.auto_enter, snip.name)}
+          onToggleTunnel={handleToggleTunnel}
+          onOpenQuickConnect={(prefill) => setQuickConnectPrefill(prefill)}
+          onClose={() => setShowPalette(false)}
+        />
+      )}
+
+      {status.authenticated && status.unlocked && quickConnectPrefill !== null && (
+        <QuickConnectModal
+          initialTarget={quickConnectPrefill}
+          allSessions={sessions}
+          credentials={credentials}
+          onConnected={openSessionTab}
+          onClose={() => setQuickConnectPrefill(null)}
+        />
+      )}
+
+      {replayModal !== null && (
+        <SessionReplayModal
+          initialCastData={replayModal.castData}
+          initialTitle={replayModal.title}
+          onClose={() => setReplayModal(null)}
+        />
+      )}
+
+      {status.authenticated && showStorageModal && (
+        <StorageSettingsModal
+          onSaved={() => {
+            refreshAll();
+            notify('Storage & sync settings updated');
+          }}
+          onClose={() => setShowStorageModal(false)}
+        />
+      )}
 
       {showAppearanceModal && (
         <TerminalAppearancePopover

@@ -1,3 +1,4 @@
+import { SessionRecorder } from "../sessionRecorder";
 import {
   forwardRef,
   useCallback,
@@ -32,6 +33,13 @@ export interface TerminalTabHandle {
   sendRaw: (data: string) => void;
   focus: () => void;
   openSearch: () => void;
+
+  startRecording: () => void;
+  stopRecording: () => void;
+  toggleRecording: () => void;
+  downloadCast: () => void;
+  downloadLog: () => void;
+  getCastData: () => string | null;
 }
 
 interface TerminalTabProps {
@@ -49,6 +57,12 @@ interface TerminalTabProps {
   onFocusPane?: () => void;
   onMaximizePane?: () => void;
   onRemovePane?: () => void;
+
+  onRecordingStateChange?: (state: {
+    isRecording: boolean;
+    hasRecording: boolean;
+    startedAtMs: number | null;
+  }) => void;
 }
 
 function formatGiB(bytes: number): string {
@@ -78,6 +92,7 @@ function metricColor(pct: number): string {
 export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
   function TerminalTab(
     {
+    onRecordingStateChange,
       sessionId,
       isVisible,
       isFocused,
@@ -95,6 +110,16 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
     },
     ref
   ) {
+  const recorderRef = useRef<SessionRecorder>(new SessionRecorder());
+  const termInstanceRef = useRef<Terminal | null>(null);
+  const emitRecordingState = () => {
+    onRecordingStateChange?.({
+      isRecording: recorderRef.current.isRecording,
+      hasRecording: recorderRef.current.hasData(),
+      startedAtMs: recorderRef.current.startedAtMs,
+    });
+  };
+
     const containerRef = useRef<HTMLDivElement | null>(null);
     const fitRef = useRef<FitAddon | null>(null);
     const searchAddonRef = useRef<SearchAddon | null>(null);
@@ -143,7 +168,44 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
         termRef.current?.focus();
       },
       openSearch: openSearchBar,
-    }));
+    startRecording: () => {
+      const t = termInstanceRef.current;
+      recorderRef.current.start(
+        t?.cols ?? 80,
+        t?.rows ?? 24,
+        (sessionLabel || 'NedShell Session'),
+        sessionSubtitle || ''
+      );
+      emitRecordingState();
+    },
+    stopRecording: () => {
+      recorderRef.current.stop();
+      emitRecordingState();
+    },
+    toggleRecording: () => {
+      if (recorderRef.current.isRecording) {
+        recorderRef.current.stop();
+      } else {
+        const t = termInstanceRef.current;
+        recorderRef.current.start(
+          t?.cols ?? 80,
+          t?.rows ?? 24,
+          (sessionLabel || 'NedShell Session'),
+          sessionSubtitle || ''
+        );
+      }
+      emitRecordingState();
+    },
+    downloadCast: () => {
+      recorderRef.current.downloadCast();
+    },
+    downloadLog: () => {
+      recorderRef.current.downloadLog();
+    },
+    getCastData: () => {
+      return recorderRef.current.hasData() ? recorderRef.current.toCast() : null;
+    },
+  }));
 
     const fetchTelemetry = useCallback(async () => {
       try {
@@ -179,6 +241,19 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
         lineHeight: 1.2,
         theme: preset.theme,
       });
+    termInstanceRef.current = term;
+    const origWrite = term.write.bind(term);
+    term.write = ((data: string | Uint8Array, callback?: () => void) => {
+      if (recorderRef.current.isRecording) {
+        if (typeof data === 'string') {
+          recorderRef.current.recordOutput(data);
+        } else if (data instanceof Uint8Array) {
+          recorderRef.current.recordOutput(new TextDecoder().decode(data));
+        }
+      }
+      return origWrite(data, callback);
+    }) as typeof term.write;
+
 
       const fitAddon = new FitAddon();
       const searchAddon = new SearchAddon();

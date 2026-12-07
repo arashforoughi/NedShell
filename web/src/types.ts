@@ -58,7 +58,11 @@ export interface VaultStatus {
   initialized: boolean;
   unlocked: boolean;
   sync_enabled: boolean;
+  sync_provider?: 'local' | 'git' | 's3' | 'gdrive';
   auto_lock_minutes: number;
+  auth_mode?: 'password' | 'proxy';
+  auth_user?: string;
+  proxy_logout_url?: string;
 }
 
 export interface OpenTab {
@@ -88,10 +92,12 @@ export interface TunnelRule {
   id: string;
   name: string;
   session_id: string;
-  type: 'local' | 'socks5';
+  type: 'local' | 'socks5' | 'remote' | 'remote';
+  local_host?: string;
   local_port: number;
   remote_host?: string;
   remote_port?: number;
+  auto_start?: boolean;
 }
 
 export interface TunnelItem extends TunnelRule {
@@ -129,4 +135,84 @@ export interface HostTelemetry {
   uptime_seconds: number;
   collected_at: string;
   error?: string;
+}
+
+export type SyncProviderType = 'local' | 'git' | 's3' | 'gdrive';
+
+export interface SyncStatusResponse {
+  provider: SyncProviderType;
+  enabled: boolean;
+  from_env: boolean;
+  last_sync_at?: string;
+  last_sync_direction?: string;
+  last_error?: string;
+  git_address: string;
+  git_branch: string;
+  has_git_token: boolean;
+  s3_endpoint: string;
+  s3_region: string;
+  s3_bucket: string;
+  s3_prefix: string;
+  s3_access_key: string;
+  has_s3_secret_key: boolean;
+  s3_path_style: boolean;
+  gdrive_folder_id: string;
+  gdrive_auth_type: 'service_account' | 'oauth2';
+  gdrive_client_id: string;
+  has_gdrive_secret: boolean;
+}
+
+export interface SyncConfigPayload {
+  provider: SyncProviderType;
+  git_address?: string;
+  git_branch?: string;
+  git_token?: string;
+  s3_endpoint?: string;
+  s3_region?: string;
+  s3_bucket?: string;
+  s3_prefix?: string;
+  s3_access_key?: string;
+  s3_secret_key?: string;
+  s3_path_style?: boolean;
+  gdrive_folder_id?: string;
+  gdrive_auth_type?: 'service_account' | 'oauth2';
+  gdrive_service_json?: string;
+  gdrive_client_id?: string;
+  gdrive_client_secret?: string;
+  gdrive_refresh_token?: string;
+}
+
+export type StorageProviderType = 'local' | 'git' | 's3' | 'webdav';
+
+export interface StorageConfig {
+  provider: StorageProviderType;
+  enabled: boolean;
+  repo_url: string;
+  branch: string;
+  has_git_token: boolean;
+  s3_endpoint: string;
+  s3_bucket: string;
+  s3_region: string;
+  s3_prefix: string;
+  s3_access_key: string;
+  has_s3_secret: boolean;
+  webdav_url: string;
+  webdav_username: string;
+  has_webdav_password: boolean;
+}
+
+export interface StorageConfigPayload {
+  provider: StorageProviderType;
+  repo_url?: string;
+  branch?: string;
+  git_token?: string;
+  s3_endpoint?: string;
+  s3_bucket?: string;
+  s3_region?: string;
+  s3_prefix?: string;
+  s3_access_key?: string;
+  s3_secret_key?: string;
+  webdav_url?: string;
+  webdav_username?: string;
+  webdav_password?: string;
 }

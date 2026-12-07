@@ -34,6 +34,8 @@ type TunnelRule struct {
 	LocalPort  int    `json:"local_port"`
 	RemoteHost string `json:"remote_host,omitempty"`
 	RemotePort int    `json:"remote_port,omitempty"`
+	LocalHost  string `json:"local_host,omitempty"`
+	AutoStart  bool   `json:"auto_start"`
 }
 
 type SessionsFile struct {

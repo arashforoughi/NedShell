@@ -156,6 +156,7 @@ func (s *Store) Lock() {
 	s.masterPassword = ""
 	s.vault = model.VaultData{Credentials: make(map[string]model.Credential)}
 	s.unlocked = false
+	clearEphemeral()
 }
 
 func (s *Store) ReloadSessions() error {
@@ -410,7 +411,10 @@ func (s *Store) ResolveHops(sessionID string) ([]ssh.Hop, error) {
 
 		sess, ok := sessMap[id]
 		if !ok {
-			return fmt.Errorf("%w: %s", ErrSessionNotFound, id)
+			sess, ok = lookupEphemeralSession(id)
+			if !ok {
+				return fmt.Errorf("%w: %s", ErrSessionNotFound, id)
+			}
 		}
 
 		for _, jumpID := range sess.JumpHostIDs {
@@ -421,7 +425,10 @@ func (s *Store) ResolveHops(sessionID string) ([]ssh.Hop, error) {
 
 		cred, ok := s.vault.Credentials[sess.CredentialID]
 		if !ok {
-			return fmt.Errorf("%w: %s (for %s)", ErrCredentialMissing, sess.CredentialID, sess.Name)
+			cred, ok = lookupEphemeralCred(sess.CredentialID)
+			if !ok {
+				return fmt.Errorf("%w: %s (for %s)", ErrCredentialMissing, sess.CredentialID, sess.Name)
+			}
 		}
 
 		hops = append(hops, ssh.Hop{
@@ -467,7 +474,10 @@ func (s *Store) ResolveHopsPassive(sessionID string) ([]ssh.Hop, error) {
 
 		sess, ok := sessMap[id]
 		if !ok {
-			return fmt.Errorf("%w: %s", ErrSessionNotFound, id)
+			sess, ok = lookupEphemeralSession(id)
+			if !ok {
+				return fmt.Errorf("%w: %s", ErrSessionNotFound, id)
+			}
 		}
 
 		for _, jumpID := range sess.JumpHostIDs {
@@ -478,7 +488,10 @@ func (s *Store) ResolveHopsPassive(sessionID string) ([]ssh.Hop, error) {
 
 		cred, ok := s.vault.Credentials[sess.CredentialID]
 		if !ok {
-			return fmt.Errorf("%w: %s (for %s)", ErrCredentialMissing, sess.CredentialID, sess.Name)
+			cred, ok = lookupEphemeralCred(sess.CredentialID)
+			if !ok {
+				return fmt.Errorf("%w: %s (for %s)", ErrCredentialMissing, sess.CredentialID, sess.Name)
+			}
 		}
 
 		hops = append(hops, ssh.Hop{
@@ -496,4 +509,20 @@ func (s *Store) ResolveHopsPassive(sessionID string) ([]ssh.Hop, error) {
 		return nil, err
 	}
 	return hops, nil
+}
+
+// ReloadFromDisk reloads metadata files (sessions, snippets, tunnels) and updates initialization state after a remote pull.
+func (s *Store) Reload() error {
+	s.Lock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	data, err := os.ReadFile(filepath.Join(s.dataDir, "sessions.json"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	return json.Unmarshal(data, &s.sessions)
 }

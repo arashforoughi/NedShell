@@ -1,3 +1,4 @@
+import type { StorageConfig, StorageConfigPayload } from "./types";
 import type {
   CredentialMeta,
   CredentialPayload,
@@ -11,6 +12,8 @@ import type {
   TunnelItem,
   TunnelRule,
   SSHConfigPreview,
+  SyncConfigPayload,
+  SyncStatusResponse,
 } from './types';
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -23,6 +26,30 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  createTunnel: (rule: Omit<TunnelRule, 'id'>) =>
+    request<TunnelRule>('/api/tunnels', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(rule),
+    }),
+
+  getStorageConfig: () =>
+    request<StorageConfig>('/api/storage/config', { cache: 'no-store' }),
+
+  saveStorageConfig: (payload: StorageConfigPayload) =>
+    request<StorageConfig>('/api/storage/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  testStorageConfig: (payload: StorageConfigPayload) =>
+    request<{ ok: boolean }>('/api/storage/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
   getStatus: () => request<VaultStatus>('/api/status'),
 
   unlockVault: (masterPassword: string) =>
@@ -184,4 +211,36 @@ export const api = {
     ),
   getTelemetry: (sessionId: string) =>
     request<HostTelemetry>(`/api/telemetry/${sessionId}`),
+  quickConnect: (payload: {
+    host: string;
+    port: number;
+    username: string;
+    credential_id?: string;
+    password?: string;
+    private_key?: string;
+    passphrase?: string;
+    jump_host_ids?: string[];
+  }) =>
+    request<Session>('/api/sessions/quick', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  getSyncConfig: () => request<SyncStatusResponse>('/api/sync/config'),
+
+  saveSyncConfig: (payload: SyncConfigPayload) =>
+    request<SyncStatusResponse>('/api/sync/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  testSyncConfig: (payload: SyncConfigPayload) =>
+    request<{ ok: boolean }>('/api/sync/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
 };
