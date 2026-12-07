@@ -6,3 +6,18 @@ html, body, #root {
   background-color: #090d16;
   color: #e2e8f0;
 }
+
+.nedshell-tabs-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, 0.35) transparent;
+}
+.nedshell-tabs-scroll::-webkit-scrollbar {
+  height: 3px;
+}
+.nedshell-tabs-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.nedshell-tabs-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(100, 116, 139, 0.35);
+  border-radius: 9999px;
+}

@@ -1,3 +1,5 @@
+export type EnvironmentTag = 'prod' | 'staging' | 'dev' | 'infra' | '';
+
 export interface Folder {
   id: string;
   name: string;
@@ -8,6 +10,7 @@ export interface Session {
   id: string;
   name: string;
   folder_id?: string;
+  environment?: EnvironmentTag;
   host: string;
   port: number;
   username: string;
@@ -68,6 +71,7 @@ export interface VaultStatus {
 export interface OpenTab {
   tabId: string;
   session: Session;
+  customTitle?: string;
 }
 
 export interface ImportedSessionDraft extends Session {

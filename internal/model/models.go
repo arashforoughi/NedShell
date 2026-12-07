@@ -16,6 +16,7 @@ type Session struct {
 	CredentialID string   `json:"credential_id"`
 	JumpHostIDs  []string `json:"jump_host_ids,omitempty"`
 	Tags         []string `json:"tags,omitempty"`
+	Environment  string   `json:"environment,omitempty"`
 }
 
 type Snippet struct {

@@ -1,13 +1,7 @@
+import type { EnvironmentTag } from "../types";
+import { resolveEnvironment } from "../envTheme";
 import { SessionRecorder } from "../sessionRecorder";
-import {
-  forwardRef,
-  useCallback,
-  useEffect,
-  useImperativeHandle,
-  useRef,
-  useState,
-  type CSSProperties,
-} from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type CSSProperties } from "react";
 import {
   Activity,
   ChevronDown,
@@ -19,7 +13,7 @@ import {
   RotateCw,
   Search,
   X,
-} from 'lucide-react';
+  RefreshCw } from "lucide-react";
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
@@ -30,6 +24,7 @@ import { TERMINAL_THEMES, type TerminalSettings } from '../terminalConfig';
 import type { HostTelemetry } from '../types';
 
 export interface TerminalTabHandle {
+  reconnect: () => void;
   sendRaw: (data: string) => void;
   focus: () => void;
   openSearch: () => void;
@@ -43,6 +38,7 @@ export interface TerminalTabHandle {
 }
 
 interface TerminalTabProps {
+  environment?: EnvironmentTag;
   sessionId: string;
   isVisible: boolean;
   isFocused: boolean;
@@ -100,6 +96,7 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
       splitMode = false,
       sessionLabel,
       sessionSubtitle,
+    environment,
       settings,
       telemetryEnabled = true,
       broadcastMode = false,
@@ -111,6 +108,25 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
     ref
   ) {
   const recorderRef = useRef<SessionRecorder>(new SessionRecorder());
+  const [connectSeq, setConnectSeq] = useState(0);
+  const [disconnectedMsg, setDisconnectedMsg] = useState<string | null>(null);
+
+  const triggerReconnect = useCallback(() => {
+    setDisconnectedMsg(null);
+    setConnectSeq((n) => n + 1);
+  }, []);
+
+  useEffect(() => {
+    if (!disconnectedMsg || !isFocused) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        triggerReconnect();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+return () => window.removeEventListener("keydown", onKey);
+  }, [disconnectedMsg, isFocused, triggerReconnect]);
   const termInstanceRef = useRef<Terminal | null>(null);
   const emitRecordingState = () => {
     onRecordingStateChange?.({
@@ -202,6 +218,7 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
     downloadLog: () => {
       recorderRef.current.downloadLog();
     },
+    reconnect: triggerReconnect,
     getCastData: () => {
       return recorderRef.current.hasData() ? recorderRef.current.toCast() : null;
     },
@@ -294,6 +311,7 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
       };
 
       ws.onopen = () => {
+      setDisconnectedMsg(null);
         setDisconnected(false);
         setConnected(true);
         sendResize();
@@ -307,6 +325,7 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
       };
 
       ws.onclose = () => {
+      setDisconnectedMsg('SSH session disconnected');
         term.write('\r\n\x1b[33m[SSH connection closed]\x1b[0m\r\n');
         setConnected(false);
         setDisconnected(true);
@@ -331,7 +350,7 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
         ws.close();
         term.dispose();
       };
-    }, [sessionId, attempt]);
+    }, [sessionId, attempt, connectSeq]);
 
     // Apply live theme, font, and cursor updates without reconnecting
     useEffect(() => {
@@ -407,6 +426,12 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
     };
 
     const themeBg = (TERMINAL_THEMES[settings.theme] ?? TERMINAL_THEMES['deep-slate']).theme.background;
+
+    const envMeta = resolveEnvironment({
+      environment,
+      name: sessionLabel || '',
+      folder_id: '',
+    });
 
     return (
       <div
@@ -654,7 +679,38 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
             )}
           </div>
         )}
-      </div>
+      
+      {envMeta && (
+        <div
+          className={`pointer-events-none absolute top-0 left-0 right-0 z-10 h-0.5 ${envMeta.terminalTopBarClass}`}
+        />
+      )}
+
+      {disconnectedMsg && (
+        <div className="absolute inset-x-0 bottom-10 z-30 flex justify-center px-4 pointer-events-none">
+          <div className="pointer-events-auto flex items-center gap-3 rounded-xl border border-amber-500/40 bg-slate-900/95 px-4 py-2.5 shadow-2xl shadow-black/80 backdrop-blur-md">
+            <span className="h-2 w-2 rounded-full bg-amber-400 animate-pulse" />
+            <div className="text-xs">
+              <div className="font-semibold text-white">{disconnectedMsg}</div>
+              <div className="text-[11px] text-slate-400">
+                {sessionLabel || "Remote host"} closed the connection
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={triggerReconnect}
+              className="ml-2 flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Reconnect
+              <kbd className="rounded bg-indigo-800/80 px-1 py-0.2 font-mono text-[10px]">
+                Enter
+              </kbd>
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
     );
   }
 );

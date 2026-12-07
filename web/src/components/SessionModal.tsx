@@ -1,3 +1,4 @@
+import type { EnvironmentTag } from '../types';
 import { useMemo, useState } from 'react';
 import { FolderPlus, List, Plus, X } from 'lucide-react';
 import { api } from '../api';
@@ -41,6 +42,7 @@ export function SessionModal({
       : initial.folder_id.trim();
 
   const [name, setName] = useState(initial?.name ?? '');
+  const [environment, setEnvironment] = useState<EnvironmentTag>(initial?.environment ?? '');
   const [folderId, setFolderId] = useState(normalizedInitialFolder);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [host, setHost] = useState(initial?.host ?? '');
@@ -81,6 +83,7 @@ export function SessionModal({
         id: initial?.id ?? '',
         name: name.trim(),
         folder_id: folderId.trim() || 'General',
+      environment,
         host: host.trim(),
         port: Number(port) || 22,
         username: username.trim() || 'root',
@@ -302,6 +305,36 @@ export function SessionModal({
           </div>
 
           {error && <p className="text-xs text-rose-400">{error}</p>}
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-slate-300 mb-1.5">
+            Environment Accent
+          </label>
+          <div className="grid grid-cols-5 gap-1.5 text-xs">
+            {(
+              [
+                { id: '', label: 'Auto', cls: 'border-slate-700 bg-slate-950 text-slate-300' },
+                { id: 'prod', label: 'Prod', cls: 'border-rose-500/60 bg-rose-500/20 text-rose-200' },
+                { id: 'staging', label: 'Staging', cls: 'border-amber-500/60 bg-amber-500/20 text-amber-200' },
+                { id: 'dev', label: 'Dev', cls: 'border-emerald-500/60 bg-emerald-500/20 text-emerald-200' },
+                { id: 'infra', label: 'Infra', cls: 'border-cyan-500/60 bg-cyan-500/20 text-cyan-200' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id || 'auto'}
+                type="button"
+                onClick={() => setEnvironment(opt.id)}
+                className={`rounded-lg border py-1.5 font-medium transition-colors ${
+                  environment === opt.id
+                    ? opt.cls
+                    : 'border-slate-800 bg-slate-950/60 text-slate-500 hover:text-slate-300'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="flex items-center justify-end gap-2 border-t border-slate-800 bg-slate-950/50 px-5 py-3">
