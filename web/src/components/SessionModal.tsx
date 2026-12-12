@@ -1,26 +1,75 @@
-import type { EnvironmentTag } from '../types';
 import { useMemo, useState } from 'react';
-import { FolderPlus, List, Plus, X } from 'lucide-react';
+import { useEscapeKey } from '../hooks/usePanelDismiss';
+import {
+  ArrowDown,
+  ArrowUp,
+  FolderPlus,
+  KeyRound,
+  List,
+  Plus,
+  Route,
+  Tag,
+  X,
+} from 'lucide-react';
 import { api } from '../api';
+import {
+  parseSessionTags,
+  serializeSessionTag,
+  TAG_COLOR_PALETTE,
+  type TagColorId,
+} from '../envTheme';
 import type { CredentialMeta, Session } from '../types';
 
 interface SessionModalProps {
   initial: Session | null;
   allSessions: Session[];
   credentials: CredentialMeta[];
+  onCredentialsChanged?: () => void;
   onSaved: () => void;
   onClose: () => void;
 }
 
 const NEW_FOLDER_SENTINEL = '__NEW_FOLDER__';
 
+function expandEffectiveHops(
+  jumpIds: string[],
+  allSessions: Session[],
+  excludeSessionId?: string
+): Array<{ id: string; label: string; inherited: boolean }> {
+  const sessMap = new Map(allSessions.map((s) => [s.id, s]));
+  const visited = new Set<string>();
+  if (excludeSessionId) visited.add(excludeSessionId);
+  const out: Array<{ id: string; label: string; inherited: boolean }> = [];
+
+  const visit = (id: string, inherited: boolean) => {
+    if (visited.has(id)) return;
+    visited.add(id);
+    const s = sessMap.get(id);
+    if (!s) {
+      out.push({ id, label: id, inherited });
+      return;
+    }
+    for (const parentJumpId of s.jump_host_ids ?? []) {
+      visit(parentJumpId, true);
+    }
+    out.push({ id: s.id, label: `${s.name} (${s.host})`, inherited });
+  };
+
+  for (const jid of jumpIds) {
+    visit(jid, false);
+  }
+  return out;
+}
+
 export function SessionModal({
   initial,
   allSessions,
   credentials,
+  onCredentialsChanged,
   onSaved,
   onClose,
 }: SessionModalProps) {
+  useEscapeKey(onClose);
   const existingFolders = useMemo(() => {
     const set = new Set<string>();
     for (const s of allSessions) {
@@ -42,16 +91,46 @@ export function SessionModal({
       : initial.folder_id.trim();
 
   const [name, setName] = useState(initial?.name ?? '');
-  const [environment, setEnvironment] = useState<EnvironmentTag>(initial?.environment ?? '');
   const [agentForward, setAgentForward] = useState<boolean>(!!initial?.agent_forward);
   const [folderId, setFolderId] = useState(normalizedInitialFolder);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [host, setHost] = useState(initial?.host ?? '');
   const [port, setPort] = useState(initial?.port ?? 22);
   const [username, setUsername] = useState(initial?.username ?? 'root');
+
+  // Credentials + inline "Add to Vault" state
+  const [localAddedCreds, setLocalAddedCreds] = useState<CredentialMeta[]>([]);
+  const availableCredentials = useMemo(() => {
+    const seen = new Set<string>();
+    const out: CredentialMeta[] = [];
+    for (const c of [...credentials, ...localAddedCreds]) {
+      if (!seen.has(c.id)) {
+        seen.add(c.id);
+        out.push(c);
+      }
+    }
+    return out;
+  }, [credentials, localAddedCreds]);
+
   const [credentialId, setCredentialId] = useState(
     initial?.credential_id ?? credentials[0]?.id ?? ''
   );
+  const [showAddVault, setShowAddVault] = useState(credentials.length === 0);
+  const [vaultCredName, setVaultCredName] = useState('');
+  const [vaultCredType, setVaultCredType] = useState<'key' | 'password'>('key');
+  const [vaultPassword, setVaultPassword] = useState('');
+  const [vaultPrivateKey, setVaultPrivateKey] = useState('');
+  const [vaultPassphrase, setVaultPassphrase] = useState('');
+  const [vaultSaving, setVaultSaving] = useState(false);
+  const [vaultError, setVaultError] = useState('');
+
+  // Custom user-defined colored tags
+  const [customTags, setCustomTags] = useState<Array<{ label: string; color: TagColorId }>>(() =>
+    parseSessionTags(initial?.tags).map((t) => ({ label: t.label, color: t.color }))
+  );
+  const [tagDraft, setTagDraft] = useState('');
+  const [tagColor, setTagColor] = useState<TagColorId>('indigo');
+
   const [jumpHostIds, setJumpHostIds] = useState<string[]>(initial?.jump_host_ids ?? []);
   const [selectedJump, setSelectedJump] = useState('');
   const [error, setError] = useState('');
@@ -65,10 +144,91 @@ export function SessionModal({
     [allSessions, initial?.id, jumpHostIds]
   );
 
+  const effectiveChain = useMemo(
+    () => expandEffectiveHops(jumpHostIds, allSessions, initial?.id),
+    [jumpHostIds, allSessions, initial?.id]
+  );
+
+  const handleAddTag = () => {
+    const clean = tagDraft.trim();
+    if (!clean) return;
+    setCustomTags((prev) => {
+      const existsIdx = prev.findIndex(
+        (item) => item.label.toLowerCase() === clean.toLowerCase()
+      );
+      if (existsIdx !== -1) {
+        const next = [...prev];
+        next[existsIdx] = { label: clean, color: tagColor };
+        return next;
+      }
+      return [...prev, { label: clean, color: tagColor }];
+    });
+    setTagDraft('');
+  };
+
+  const handleRemoveTag = (labelToRemove: string) => {
+    setCustomTags((prev) => prev.filter((t) => t.label !== labelToRemove));
+  };
+
+  const handleQuickSaveVaultCredential = async () => {
+    setVaultError('');
+    const effectiveLabel =
+      vaultCredName.trim() ||
+      (host.trim() ? `${username.trim() || 'root'}@${host.trim()}` : '');
+    if (!effectiveLabel) {
+      setVaultError('Enter a credential label first');
+      return;
+    }
+    if (vaultCredType === 'key' && !vaultPrivateKey.trim()) {
+      setVaultError('Paste your SSH private key');
+      return;
+    }
+    if (vaultCredType === 'password' && !vaultPassword) {
+      setVaultError('Enter the SSH password');
+      return;
+    }
+
+    setVaultSaving(true);
+    try {
+      const created = await api.saveCredential({
+        id: '',
+        name: effectiveLabel,
+        type: vaultCredType,
+        password: vaultCredType === 'password' ? vaultPassword : undefined,
+        private_key: vaultCredType === 'key' ? vaultPrivateKey : undefined,
+        passphrase:
+          vaultCredType === 'key' && vaultPassphrase ? vaultPassphrase : undefined,
+      });
+      setLocalAddedCreds((prev) => [...prev, created]);
+      setCredentialId(created.id);
+      setVaultCredName('');
+      setVaultPassword('');
+      setVaultPrivateKey('');
+      setVaultPassphrase('');
+      setShowAddVault(false);
+      onCredentialsChanged?.();
+    } catch (err) {
+      setVaultError((err as Error).message);
+    } finally {
+      setVaultSaving(false);
+    }
+  };
+
   const handleAddHop = () => {
     if (!selectedJump) return;
     setJumpHostIds((prev) => [...prev, selectedJump]);
     setSelectedJump('');
+  };
+
+  const handleMoveHop = (index: number, delta: -1 | 1) => {
+    const targetIdx = index + delta;
+    if (targetIdx < 0 || targetIdx >= jumpHostIds.length) return;
+    setJumpHostIds((prev) => {
+      const next = [...prev];
+      const [item] = next.splice(index, 1);
+      next.splice(targetIdx, 0, item);
+      return next;
+    });
   };
 
   const handleRemoveHop = (id: string) => {
@@ -80,12 +240,23 @@ export function SessionModal({
     setError('');
     setSaving(true);
     try {
+      const pendingTag = tagDraft.trim();
+      const finalTagList = pendingTag
+        ? [
+            ...customTags.filter(
+              (t) => t.label.toLowerCase() !== pendingTag.toLowerCase()
+            ),
+            { label: pendingTag, color: tagColor },
+          ]
+        : customTags;
+
       await api.saveSession({
         id: initial?.id ?? '',
         name: name.trim(),
         folder_id: folderId.trim() || 'General',
-      environment,
-      agent_forward: agentForward,
+        environment: '',
+        tags: finalTagList.map((t) => serializeSessionTag(t.label, t.color)),
+        agent_forward: agentForward,
         host: host.trim(),
         port: Number(port) || 22,
         username: username.trim() || 'root',
@@ -102,15 +273,17 @@ export function SessionModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4" data-modal-backdrop="true" onMouseDown={onClose}>
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-lg rounded-xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden"
-      >
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
-          <h2 className="font-semibold text-white">
-            {initial ? 'Edit SSH Session' : 'New SSH Session'}
-          </h2>
+        className="w-full max-w-lg rounded-xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+       onMouseDown={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5 shrink-0">
+          <div className="flex items-center gap-2.5">
+            <h2 className="font-semibold text-white">
+              {initial ? 'Edit SSH Session' : 'New SSH Session'}
+            </h2>
+          </div>
           <button
             type="button"
             onClick={onClose}
@@ -120,13 +293,13 @@ export function SessionModal({
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
+        <div className="p-5 space-y-4 overflow-y-auto">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs text-slate-400 mb-1">Session Name</label>
               <input
                 required
-                placeholder="prod-k8s-master-01"
+                placeholder="k8s-master-01"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
@@ -231,8 +404,23 @@ export function SessionModal({
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">Vault Credential</label>
+          {/* Vault Credential Selector + Inline Add to Vault */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="block text-xs text-slate-400">Vault Credential</label>
+              <button
+                type="button"
+                onClick={() => {
+                  setVaultError('');
+                  setShowAddVault((v) => !v);
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20 transition-colors"
+              >
+                <KeyRound className="h-3 w-3" />
+                <span>{showAddVault ? 'Hide Add to Vault' : '+ Add to Vault'}</span>
+              </button>
+            </div>
+
             <select
               required
               value={credentialId}
@@ -242,40 +430,246 @@ export function SessionModal({
               <option value="" disabled>
                 Select a credential from Vault...
               </option>
-              {credentials.map((c) => (
+              {availableCredentials.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name} ({c.type})
                 </option>
               ))}
             </select>
+
+            {showAddVault && (
+              <div className="rounded-lg border border-emerald-500/30 bg-slate-950/90 p-3 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
+                    Add Key or Password to Encrypted Vault
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddVault(false)}
+                    className="text-slate-400 hover:text-white"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <input
+                  type="text"
+                  placeholder={
+                    host.trim()
+                      ? `Label (default: ${username.trim() || 'root'}@${host.trim()})`
+                      : 'Credential label (e.g., Bastion Ed25519 Key)'
+                  }
+                  value={vaultCredName}
+                  onChange={(e) => setVaultCredName(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                />
+
+                <div className="flex gap-2">
+                  {(['key', 'password'] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setVaultCredType(t)}
+                      className={`flex-1 rounded-lg py-1.5 text-xs font-medium border transition-colors ${
+                        vaultCredType === t
+                          ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-200'
+                          : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {t === 'key' ? 'SSH Private Key' : 'Password'}
+                    </button>
+                  ))}
+                </div>
+
+                {vaultCredType === 'key' ? (
+                  <>
+                    <textarea
+                      rows={4}
+                      placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                      value={vaultPrivateKey}
+                      onChange={(e) => setVaultPrivateKey(e.target.value)}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 p-2 font-mono text-[11px] text-slate-200 focus:border-emerald-500 focus:outline-none"
+                    />
+                    <input
+                      type="password"
+                      placeholder="Key passphrase (optional)"
+                      value={vaultPassphrase}
+                      onChange={(e) => setVaultPassphrase(e.target.value)}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                    />
+                  </>
+                ) : (
+                  <input
+                    type="password"
+                    placeholder="SSH Password"
+                    value={vaultPassword}
+                    onChange={(e) => setVaultPassword(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                  />
+                )}
+
+                {vaultError && <p className="text-[11px] text-rose-400">{vaultError}</p>}
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowAddVault(false)}
+                    className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1 text-xs text-slate-300 hover:text-white"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={vaultSaving}
+                    onClick={() => void handleQuickSaveVaultCredential()}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    {vaultSaving ? 'Saving...' : 'Encrypt & Select'}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
+          {/* Custom User-Defined Tags with Color Selector */}
           <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-2.5">
-            <label className="block text-xs text-slate-400">
-              Jump Servers (Ordered ProxyJump Chain)
-            </label>
+            <div className="flex items-center justify-between">
+              <label className="flex items-center gap-1.5 text-xs font-medium text-slate-300">
+                <Tag className="h-3.5 w-3.5 text-indigo-400" />
+                Custom Tags (Optional)
+              </label>
+              <span className="text-[10px] text-slate-500">Pick a color &amp; add any tag</span>
+            </div>
+
+            {customTags.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {customTags.map((t) => {
+                  const colorOpt =
+                    TAG_COLOR_PALETTE.find((c) => c.id === t.color) ?? TAG_COLOR_PALETTE[0];
+                  return (
+                    <span
+                      key={t.label}
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium ${colorOpt.badgeClass}`}
+                    >
+                      <span>{t.label}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveTag(t.label)}
+                        className="opacity-75 hover:opacity-100"
+                        title={`Remove ${t.label}`}
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={tagDraft}
+                onChange={(e) => setTagDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddTag();
+                  }
+                }}
+                placeholder="Type tag name (e.g. k8s, db, edge)..."
+                className="min-w-[150px] flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
+              />
+
+              <div className="flex items-center gap-1" title="Select tag color">
+                {TAG_COLOR_PALETTE.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => setTagColor(c.id)}
+                    title={c.label}
+                    className={`h-4 w-4 rounded-full transition-transform ${c.swatchClass} ${
+                      tagColor === c.id
+                        ? 'scale-110 ring-2 ring-white ring-offset-1 ring-offset-slate-950'
+                        : 'opacity-70 hover:opacity-100'
+                    }`}
+                  />
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleAddTag}
+                disabled={!tagDraft.trim()}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+              >
+                <Plus className="h-3.5 w-3.5" /> Add
+              </button>
+            </div>
+          </div>
+
+          {/* Multi-Hop Jump Chain Builder */}
+          <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <label className="flex items-center gap-1.5 text-xs font-medium text-slate-300">
+                <Route className="h-3.5 w-3.5 text-indigo-400" />
+                Jump Servers (Ordered Multi-Hop Chain)
+              </label>
+              {effectiveChain.length > 0 && (
+                <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-300">
+                  {effectiveChain.length} {effectiveChain.length === 1 ? 'hop' : 'hops'}
+                </span>
+              )}
+            </div>
 
             {jumpHostIds.length > 0 && (
               <ol className="space-y-1.5">
                 {jumpHostIds.map((jid, idx) => {
                   const target = allSessions.find((s) => s.id === jid);
+                  const upstreamCount = target?.jump_host_ids?.length ?? 0;
                   return (
                     <li
                       key={jid}
-                      className="flex items-center justify-between rounded-md border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs"
+                      className="flex items-center justify-between gap-2 rounded-md border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs"
                     >
-                      <span className="font-mono text-slate-200">
-                        <span className="text-indigo-400 mr-1.5">{idx + 1}.</span>
-                        {target ? `${target.name} (${target.host})` : jid}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveHop(jid)}
-                        className="text-slate-400 hover:text-rose-400"
-                        title="Remove hop"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
+                      <div className="min-w-0 flex-1 font-mono text-slate-200 truncate">
+                        <span className="text-indigo-400 mr-1.5">#{idx + 1}</span>
+                        {target ? `${target.name} (${target.username}@${target.host})` : jid}
+                        {upstreamCount > 0 && (
+                          <span className="ml-1.5 rounded bg-cyan-500/15 px-1 py-0.2 text-[9px] text-cyan-300">
+                            +{upstreamCount} upstream
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => handleMoveHop(idx, -1)}
+                          className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white disabled:opacity-30"
+                          title="Move earlier in chain"
+                        >
+                          <ArrowUp className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === jumpHostIds.length - 1}
+                          onClick={() => handleMoveHop(idx, 1)}
+                          className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white disabled:opacity-30"
+                          title="Move later in chain"
+                        >
+                          <ArrowDown className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveHop(jid)}
+                          className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-rose-400"
+                          title="Remove hop"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </li>
                   );
                 })}
@@ -286,9 +680,9 @@ export function SessionModal({
               <select
                 value={selectedJump}
                 onChange={(e) => setSelectedJump(e.target.value)}
-                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
               >
-                <option value="">Add bastion / jump host...</option>
+                <option value="">Select bastion / jump host to append...</option>
                 {availableJumpTargets.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name} ({s.username}@{s.host})
@@ -299,45 +693,29 @@ export function SessionModal({
                 type="button"
                 onClick={handleAddHop}
                 disabled={!selectedJump}
-                className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                className="flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
               >
                 <Plus className="h-3.5 w-3.5" /> Add Hop
               </button>
             </div>
-          </div>
 
-          {error && <p className="text-xs text-rose-400">{error}</p>}
-        </div>
-
-        <div>
-          <label className="block text-xs font-medium text-slate-300 mb-1.5">
-            Environment Accent
-          </label>
-          <div className="grid grid-cols-5 gap-1.5 text-xs">
-            {(
-              [
-                { id: '', label: 'Auto', cls: 'border-slate-700 bg-slate-950 text-slate-300' },
-                { id: 'prod', label: 'Prod', cls: 'border-rose-500/60 bg-rose-500/20 text-rose-200' },
-                { id: 'staging', label: 'Staging', cls: 'border-amber-500/60 bg-amber-500/20 text-amber-200' },
-                { id: 'dev', label: 'Dev', cls: 'border-emerald-500/60 bg-emerald-500/20 text-emerald-200' },
-                { id: 'infra', label: 'Infra', cls: 'border-cyan-500/60 bg-cyan-500/20 text-cyan-200' },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id || 'auto'}
-                type="button"
-                onClick={() => setEnvironment(opt.id)}
-                className={`rounded-lg border py-1.5 font-medium transition-colors ${
-                  environment === opt.id
-                    ? opt.cls
-                    : 'border-slate-800 bg-slate-950/60 text-slate-500 hover:text-slate-300'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
+            {effectiveChain.length > 0 && (
+              <div className="rounded border border-slate-800/80 bg-slate-900/70 px-2.5 py-1.5 font-mono text-[10px] text-slate-400 break-all">
+                <span className="text-slate-500">Route: </span>
+                <span className="text-slate-300">NedShell</span>
+                {effectiveChain.map((step) => (
+                  <span key={`${step.id}-${step.inherited}`}>
+                    <span className="text-indigo-400"> → </span>
+                    <span className={step.inherited ? 'text-cyan-300' : 'text-slate-200'}>
+                      {step.label}
+                    </span>
+                  </span>
+                ))}
+                <span className="text-indigo-400"> → </span>
+                <span className="text-emerald-300">{host.trim() || name.trim() || 'Target'}</span>
+              </div>
+            )}
           </div>
-        </div>
 
           <label className="flex items-start justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2.5 cursor-pointer">
             <div>
@@ -356,7 +734,10 @@ export function SessionModal({
             />
           </label>
 
-        <div className="flex items-center justify-end gap-2 border-t border-slate-800 bg-slate-950/50 px-5 py-3">
+          {error && <p className="text-xs text-rose-400">{error}</p>}
+        </div>
+
+        <div className="flex items-center justify-end gap-2 border-t border-slate-800 bg-slate-950/50 px-5 py-3 shrink-0">
           <button
             type="button"
             onClick={onClose}

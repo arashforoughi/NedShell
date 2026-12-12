@@ -1,5 +1,6 @@
 import { extractSnippetVars } from "../snippetVars";
-import { useMemo, useState } from 'react';
+import { useEscapeKey, useOutsideClick } from '../hooks/usePanelDismiss';
+import { useRef, useMemo, useState } from 'react';
 import { Code2, CornerDownLeft, Play, Plus, Search, Trash2, X } from 'lucide-react';
 import { api } from '../api';
 import type { Snippet } from '../types';
@@ -21,6 +22,9 @@ export function SnippetsDrawer({
   onChanged,
   onClose,
 }: SnippetsDrawerProps) {
+  const drawerRef = useRef<HTMLElement | null>(null);
+  useEscapeKey(onClose, true);
+  useOutsideClick(drawerRef, onClose, true);
   const [search, setSearch] = useState('');
   const [showForm, setShowForm] = useState(false);
 
@@ -70,7 +74,7 @@ export function SnippetsDrawer({
   }, [snippets, search]);
 
   return (
-    <aside className="flex w-80 shrink-0 flex-col border-l border-slate-800 bg-slate-900/95">
+    <aside ref={drawerRef} className="flex w-80 shrink-0 flex-col border-l border-slate-800 bg-slate-900/95">
       <div className="flex items-center justify-between border-b border-slate-800 px-3 py-2.5">
         <div className="flex items-center gap-1.5">
           <Code2 className="h-4 w-4 text-indigo-400" />

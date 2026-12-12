@@ -600,16 +600,52 @@ func main() {
 		}
 		targetHop := hops[len(hops)-1]
 		targetLabel := fmt.Sprintf("%s@%s:%d", targetHop.Username, targetHop.Host, targetHop.Port)
-		detail := fmt.Sprintf("hops=%d, agent_forward=%v", len(hops), targetHop.AgentForward)
+		var hopNames []string
+		for _, h := range hops[:len(hops)-1] {
+			if h.Name != "" {
+				hopNames = append(hopNames, h.Name)
+			} else {
+				hopNames = append(hopNames, fmt.Sprintf("%s:%d", h.Host, h.Port))
+			}
+		}
+		hopTrail := "direct"
+		if len(hopNames) > 0 {
+			hopTrail = strings.Join(hopNames, " -> ")
+		}
+		detail := fmt.Sprintf("hops=%d (%s), agent_forward=%v", len(hops), hopTrail, targetHop.AgentForward)
 		auditLog.Record("ssh", "session.connect", targetLabel, detail, "ok")
 		startedAt := time.Now()
 		ssh.ServeTerminalWS(w, r, hops, knownHosts.Verify, allowedOrigins, termRegistry, store.Touch)
 		auditLog.Record("ssh", "session.disconnect", targetLabel, fmt.Sprintf("duration=%s", time.Since(startedAt).Round(time.Second)), "ok")
 	})
 
+	// --- Interactive Localhost PTY Terminal ---
+	mux.HandleFunc("GET /api/ws/local", func(w http.ResponseWriter, r *http.Request) {
+		shellPath := ssh.ResolveLocalShell()
+		auditLog.Record("local", "session.connect", shellPath, "local-pty", "ok")
+		startedAt := time.Now()
+		ssh.ServeLocalTerminalWS(w, r, allowedOrigins, termRegistry, store.Touch)
+		auditLog.Record("local", "session.disconnect", shellPath, fmt.Sprintf("duration=%s", time.Since(startedAt).Round(time.Second)), "ok")
+	})
+
+	// --- Direct Host Machine (Laptop) Terminal ---
+	mux.HandleFunc("GET /api/ws/host", func(w http.ResponseWriter, r *http.Request) {
+		host, port, username := ssh.HostTargetConfig()
+		targetLabel := fmt.Sprintf("%s@%s:%d", username, host, port)
+		candidates, buildErr := store.BuildHostMachineHops("Localhost", host, port, username)
+		auditLog.Record("host", "session.connect", targetLabel, "host-machine", "ok")
+		startedAt := time.Now()
+		ssh.ServeHostTerminalWS(w, r, candidates, buildErr, knownHosts.Verify, allowedOrigins, termRegistry, store.Touch)
+		auditLog.Record("host", "session.disconnect", targetLabel, fmt.Sprintf("duration=%s", time.Since(startedAt).Round(time.Second)), "ok")
+	})
+
 	// --- Host Health Telemetry ---
 	mux.HandleFunc("GET /api/telemetry/{id}", func(w http.ResponseWriter, r *http.Request) {
 		sessionID := r.PathValue("id")
+		if sessionID == "__local__" || sessionID == "__host__" {
+			writeJSON(w, http.StatusOK, map[string]any{"supported": false, "error": "Host terminal"})
+			return
+		}
 		hops, err := store.ResolveHopsPassive(sessionID)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
@@ -618,12 +654,78 @@ func main() {
 		writeJSON(w, http.StatusOK, telemetryMgr.Collect(sessionID, hops))
 	})
 
+	// --- Remote tmux Session Inspection & Management ---
+	mux.HandleFunc("GET /api/tmux/{id}/sessions", func(w http.ResponseWriter, r *http.Request) {
+		sessionID := r.PathValue("id")
+		if sessionID == "__local__" {
+			writeJSON(w, http.StatusOK, ssh.ListLocalTmuxSessions())
+			return
+		}
+		if sessionID == "__host__" {
+			host, port, username := ssh.HostTargetConfig()
+			cands, err := store.BuildHostMachineHops("Localhost", host, port, username)
+			if err != nil || len(cands) == 0 {
+				writeJSON(w, http.StatusOK, ssh.TmuxSessionsResult{Installed: true})
+				return
+			}
+			writeJSON(w, http.StatusOK, ssh.ListTmuxSessions([]ssh.Hop{cands[0]}, knownHosts.Verify))
+			return
+		}
+		if false {
+			return
+		}
+		hops, err := store.ResolveHopsPassive(sessionID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, ssh.ListTmuxSessions(hops, knownHosts.Verify))
+	})
+
+	mux.HandleFunc("POST /api/tmux/{id}/kill", func(w http.ResponseWriter, r *http.Request) {
+		sessionID := r.PathValue("id")
+		var req struct {
+			Names      []string `json:"names"`
+			KillServer bool     `json:"kill_server"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if sessionID == "__local__" {
+			if err := ssh.KillLocalTmuxSessions(req.Names, req.KillServer); err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+			return
+		}
+		hops, err := store.ResolveHopsPassive(sessionID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := ssh.KillTmuxSessions(hops, knownHosts.Verify, req.Names, req.KillServer); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		targetHop := hops[len(hops)-1]
+		targetLabel := fmt.Sprintf("%s@%s", targetHop.Username, targetHop.Host)
+		if req.KillServer {
+			auditLog.Record("tmux", "server.kill", targetLabel, "tmux kill-server", "ok")
+		} else {
+			auditLog.Record("tmux", "session.kill", targetLabel, strings.Join(req.Names, ", "), "ok")
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
 	// --- Cloud Storage & Sync Configuration (Local / Git / S3 / Google Drive) ---
 
 	// --- SFTP File Browser ---
+	initExtraSFTPRoutes(mux, store, knownHosts, sftpMgr, auditLog)
 	mux.HandleFunc("GET /api/sftp/{id}/list", func(w http.ResponseWriter, r *http.Request) {
 		sessionID := r.PathValue("id")
-		hops, err := store.ResolveHops(sessionID)
+		hops, err := resolveSFTPHops(sessionID)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
@@ -639,7 +741,7 @@ func main() {
 	mux.HandleFunc("GET /api/sftp/{id}/download", func(w http.ResponseWriter, r *http.Request) {
 		sessionID := r.PathValue("id")
 		remotePath := r.URL.Query().Get("path")
-		hops, err := store.ResolveHops(sessionID)
+		hops, err := resolveSFTPHops(sessionID)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
@@ -663,7 +765,7 @@ func main() {
 		if targetDir == "" {
 			targetDir = "/tmp"
 		}
-		hops, err := store.ResolveHops(sessionID)
+		hops, err := resolveSFTPHops(sessionID)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
@@ -695,7 +797,7 @@ func main() {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("path is required"))
 			return
 		}
-		hops, err := store.ResolveHops(sessionID)
+		hops, err := resolveSFTPHops(sessionID)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
@@ -726,7 +828,7 @@ func main() {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("path is required"))
 			return
 		}
-		hops, err := store.ResolveHops(sessionID)
+		hops, err := resolveSFTPHops(sessionID)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
@@ -752,7 +854,7 @@ func main() {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("path is required"))
 			return
 		}
-		hops, err := store.ResolveHops(sessionID)
+		hops, err := resolveSFTPHops(sessionID)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
@@ -779,7 +881,7 @@ func main() {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("old_path and new_path are required"))
 			return
 		}
-		hops, err := store.ResolveHops(sessionID)
+		hops, err := resolveSFTPHops(sessionID)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
@@ -807,7 +909,7 @@ func main() {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid octal permissions mode %q", req.Mode))
 			return
 		}
-		hops, err := store.ResolveHops(sessionID)
+		hops, err := resolveSFTPHops(sessionID)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
@@ -827,7 +929,7 @@ func main() {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("path is required"))
 			return
 		}
-		hops, err := store.ResolveHops(sessionID)
+		hops, err := resolveSFTPHops(sessionID)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return

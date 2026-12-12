@@ -1,5 +1,15 @@
-import { useState } from 'react';
-import { KeyRound, Lock, X, Zap } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { useEscapeKey } from '../hooks/usePanelDismiss';
+import {
+  ArrowDown,
+  ArrowUp,
+  KeyRound,
+  Lock,
+  Plus,
+  Route,
+  X,
+  Zap,
+} from 'lucide-react';
 import { api } from '../api';
 import type { CredentialMeta, Session } from '../types';
 
@@ -32,6 +42,34 @@ function parseTargetSpec(raw: string): { username?: string; host: string; port?:
   return { username, host: target, port };
 }
 
+function expandEffectiveHops(
+  jumpIds: string[],
+  allSessions: Session[]
+): Array<{ id: string; label: string; inherited: boolean }> {
+  const sessMap = new Map(allSessions.map((s) => [s.id, s]));
+  const visited = new Set<string>();
+  const out: Array<{ id: string; label: string; inherited: boolean }> = [];
+
+  const visit = (id: string, inherited: boolean) => {
+    if (visited.has(id)) return;
+    visited.add(id);
+    const s = sessMap.get(id);
+    if (!s) {
+      out.push({ id, label: id, inherited });
+      return;
+    }
+    for (const parentJumpId of s.jump_host_ids ?? []) {
+      visit(parentJumpId, true);
+    }
+    out.push({ id: s.id, label: `${s.name} (${s.host})`, inherited });
+  };
+
+  for (const jid of jumpIds) {
+    visit(jid, false);
+  }
+  return out;
+}
+
 export function QuickConnectModal({
   initialTarget = '',
   allSessions,
@@ -39,6 +77,7 @@ export function QuickConnectModal({
   onConnected,
   onClose,
 }: QuickConnectModalProps) {
+  useEscapeKey(onClose);
   const parsed = parseTargetSpec(initialTarget);
 
   const [host, setHost] = useState(parsed.host);
@@ -53,10 +92,21 @@ export function QuickConnectModal({
   const [password, setPassword] = useState('');
   const [privateKey, setPrivateKey] = useState('');
   const [passphrase, setPassphrase] = useState('');
-  const [jumpHostId, setJumpHostId] = useState('');
+  const [jumpHostIds, setJumpHostIds] = useState<string[]>([]);
+  const [selectedJump, setSelectedJump] = useState('');
 
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState('');
+
+  const availableJumpTargets = useMemo(
+    () => allSessions.filter((s) => !jumpHostIds.includes(s.id)),
+    [allSessions, jumpHostIds]
+  );
+
+  const effectiveChain = useMemo(
+    () => expandEffectiveHops(jumpHostIds, allSessions),
+    [jumpHostIds, allSessions]
+  );
 
   const handleHostChange = (val: string) => {
     if (val.includes('@') || val.includes(':')) {
@@ -67,6 +117,27 @@ export function QuickConnectModal({
       return;
     }
     setHost(val);
+  };
+
+  const handleAddHop = () => {
+    if (!selectedJump) return;
+    setJumpHostIds((prev) => [...prev, selectedJump]);
+    setSelectedJump('');
+  };
+
+  const handleMoveHop = (index: number, delta: -1 | 1) => {
+    const targetIdx = index + delta;
+    if (targetIdx < 0 || targetIdx >= jumpHostIds.length) return;
+    setJumpHostIds((prev) => {
+      const next = [...prev];
+      const [item] = next.splice(index, 1);
+      next.splice(targetIdx, 0, item);
+      return next;
+    });
+  };
+
+  const handleRemoveHop = (id: string) => {
+    setJumpHostIds((prev) => prev.filter((item) => item !== id));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -82,7 +153,7 @@ export function QuickConnectModal({
         password: authMode === 'password' ? password : undefined,
         private_key: authMode === 'key' ? privateKey : undefined,
         passphrase: authMode === 'key' && passphrase ? passphrase : undefined,
-        jump_host_ids: jumpHostId ? [jumpHostId] : undefined,
+        jump_host_ids: jumpHostIds.length > 0 ? jumpHostIds : undefined,
         agent_forward: agentForward,
       });
       onConnected(session);
@@ -95,12 +166,12 @@ export function QuickConnectModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4" data-modal-backdrop="true" onMouseDown={onClose}>
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-md rounded-xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden"
-      >
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
+        className="w-full max-w-md rounded-xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+       onMouseDown={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5 shrink-0">
           <div className="flex items-center gap-2">
             <Zap className="h-4 w-4 text-amber-400" />
             <div>
@@ -119,7 +190,7 @@ export function QuickConnectModal({
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
+        <div className="p-5 space-y-4 overflow-y-auto">
           <div className="grid grid-cols-12 gap-2.5">
             <div className="col-span-6">
               <label className="block text-xs text-slate-400 mb-1">Host / user@host:port</label>
@@ -244,46 +315,123 @@ export function QuickConnectModal({
             )}
           </div>
 
-          {/* Optional Bastion Jump Host */}
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">
-              Jump Server / Bastion (Optional)
-            </label>
-            <select
-              value={jumpHostId}
-              onChange={(e) => setJumpHostId(e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
-            >
-              <option value="">Direct connection (no jump host)</option>
-              {allSessions.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} ({s.username}@{s.host})
-                </option>
-              ))}
-            </select>
+          {/* Multi-Hop Bastion Chain */}
+          <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="flex items-center gap-1.5 text-xs font-medium text-slate-300">
+                <Route className="h-3.5 w-3.5 text-indigo-400" />
+                Jump Servers / Bastions (Optional)
+              </label>
+              {effectiveChain.length > 0 && (
+                <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-300">
+                  {effectiveChain.length} {effectiveChain.length === 1 ? 'hop' : 'hops'}
+                </span>
+              )}
+            </div>
+
+            {jumpHostIds.length > 0 && (
+              <ol className="space-y-1.5">
+                {jumpHostIds.map((jid, idx) => {
+                  const target = allSessions.find((s) => s.id === jid);
+                  return (
+                    <li
+                      key={jid}
+                      className="flex items-center justify-between gap-2 rounded-md border border-slate-800 bg-slate-900 px-2.5 py-1 text-xs"
+                    >
+                      <span className="min-w-0 flex-1 font-mono text-slate-200 truncate">
+                        <span className="text-indigo-400 mr-1.5">#{idx + 1}</span>
+                        {target ? `${target.name} (${target.host})` : jid}
+                      </span>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => handleMoveHop(idx, -1)}
+                          className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white disabled:opacity-30"
+                        >
+                          <ArrowUp className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === jumpHostIds.length - 1}
+                          onClick={() => handleMoveHop(idx, 1)}
+                          className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white disabled:opacity-30"
+                        >
+                          <ArrowDown className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveHop(jid)}
+                          className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-rose-400"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
+            )}
+
+            <div className="flex gap-1.5">
+              <select
+                value={selectedJump}
+                onChange={(e) => setSelectedJump(e.target.value)}
+                className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+              >
+                <option value="">Direct connection (or select hop)...</option>
+                {availableJumpTargets.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.username}@{s.host})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={handleAddHop}
+                disabled={!selectedJump}
+                className="flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+              >
+                <Plus className="h-3 w-3" /> Add
+              </button>
+            </div>
+
+            {effectiveChain.length > 0 && (
+              <div className="rounded border border-slate-800/80 bg-slate-900/70 px-2 py-1 font-mono text-[10px] text-slate-400 break-all">
+                <span className="text-slate-300">NedShell</span>
+                {effectiveChain.map((step) => (
+                  <span key={`${step.id}-${step.inherited}`}>
+                    <span className="text-indigo-400"> → </span>
+                    <span className="text-slate-200">{step.label}</span>
+                  </span>
+                ))}
+                <span className="text-indigo-400"> → </span>
+                <span className="text-emerald-300">{host.trim() || 'Target'}</span>
+              </div>
+            )}
           </div>
+
+          <label className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 cursor-pointer">
+            <div>
+              <div className="text-xs font-medium text-slate-200">
+                SSH Agent Forwarding <span className="font-mono text-cyan-300">(-A)</span>
+              </div>
+              <div className="text-[10px] text-slate-400">
+                Forward unlocked vault keys in memory for this session
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={agentForward}
+              onChange={(e) => setAgentForward(e.target.checked)}
+              className="h-4 w-4 rounded border-slate-700 bg-slate-900 text-indigo-600"
+            />
+          </label>
 
           {error && <p className="text-xs text-rose-400">{error}</p>}
         </div>
 
-                <label className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 cursor-pointer">
-          <div>
-            <div className="text-xs font-medium text-slate-200">
-              SSH Agent Forwarding <span className="font-mono text-cyan-300">(-A)</span>
-            </div>
-            <div className="text-[10px] text-slate-400">
-              Forward unlocked vault keys in memory for this session
-            </div>
-          </div>
-          <input
-            type="checkbox"
-            checked={agentForward}
-            onChange={(e) => setAgentForward(e.target.checked)}
-            className="h-4 w-4 rounded border-slate-700 bg-slate-900 text-indigo-600"
-          />
-        </label>
-
-<div className="flex justify-end gap-2 border-t border-slate-800 bg-slate-950/60 px-5 py-3">
+        <div className="flex justify-end gap-2 border-t border-slate-800 bg-slate-950/60 px-5 py-3 shrink-0">
           <button
             type="button"
             onClick={onClose}

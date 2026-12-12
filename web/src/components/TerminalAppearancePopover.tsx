@@ -1,4 +1,5 @@
 import { Check, Palette, RotateCcw, X } from 'lucide-react';
+import { useEscapeKey } from '../hooks/usePanelDismiss';
 import {
   DEFAULT_TERMINAL_SETTINGS,
   FONT_OPTIONS,
@@ -19,13 +20,14 @@ export function TerminalAppearancePopover({
   onChange,
   onClose,
 }: TerminalAppearancePopoverProps) {
+  useEscapeKey(onClose);
   const update = (patch: Partial<TerminalSettings>) => {
     onChange({ ...settings, ...patch });
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4">
-      <div className="w-full max-w-md rounded-xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4" data-modal-backdrop="true" onMouseDown={onClose}>
+      <div className="w-full max-w-md rounded-xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden" onMouseDown={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
           <div className="flex items-center gap-2">
             <Palette className="h-4 w-4 text-cyan-400" />

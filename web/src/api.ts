@@ -1,4 +1,4 @@
-import type {StorageConfig, StorageConfigPayload, AuditEvent } from "./types";
+import type {StorageConfig, StorageConfigPayload, AuditEvent, TmuxSessionsResponse } from "./types";
 import type {
   CredentialMeta,
   CredentialPayload,
@@ -262,6 +262,33 @@ export const api = {
     return res.json();
   },
 
+  async sftpTransfer(
+    srcSessionId: string,
+    srcPath: string,
+    dstSessionId: string,
+    dstDir: string
+  ): Promise<{ transferred: string }> {
+    const res = await fetch("/api/sftp/transfer", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        src_session_id: srcSessionId,
+        src_path: srcPath,
+        dst_session_id: dstSessionId,
+        dst_dir: dstDir,
+      }),
+    });
+    if (!res.ok) throw new Error(await res.text());
+    return res.json();
+  },
+
+  async sftpCalcDirSize(sessionId: string, targetPath: string): Promise<{ path: string; size: number }> {
+    const q = new URLSearchParams({ path: targetPath });
+    const res = await fetch(`/api/sftp/${encodeURIComponent(sessionId)}/du?${q.toString()}`);
+    if (!res.ok) throw new Error(await res.text());
+    return res.json();
+  },
+
   sftpFileDownloadUrl(sessionId: string, filePath: string): string {
     const q = new URLSearchParams({ path: filePath });
     return `/api/sftp/${encodeURIComponent(sessionId)}/download?${q.toString()}`;
@@ -310,6 +337,25 @@ export const api = {
 
   async clearAuditLogs(): Promise<void> {
     const res = await fetch("/api/audit", { method: "DELETE" });
+    if (!res.ok) throw new Error(await res.text());
+  },
+
+  async getTmuxSessions(sessionId: string): Promise<TmuxSessionsResponse> {
+    const res = await fetch(`/api/tmux/${encodeURIComponent(sessionId)}/sessions`);
+    if (!res.ok) throw new Error(await res.text());
+    return res.json();
+  },
+
+  async killTmuxSessions(
+    sessionId: string,
+    names: string[],
+    killServer = false
+  ): Promise<void> {
+    const res = await fetch(`/api/tmux/${encodeURIComponent(sessionId)}/kill`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ names, kill_server: killServer }),
+    });
     if (!res.ok) throw new Error(await res.text());
   },
 };

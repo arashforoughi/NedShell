@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { useEscapeKey, useOutsideClick } from '../hooks/usePanelDismiss';
 import {
   ArrowLeftRight,
   Play,
@@ -24,6 +25,9 @@ export function TunnelsDrawer({
   onChanged,
   onClose,
 }: TunnelsDrawerProps) {
+  const drawerRef = useRef<HTMLElement | null>(null);
+  useEscapeKey(onClose, true);
+  useOutsideClick(drawerRef, onClose, true);
   const [name, setName] = useState('');
   const [sessionId, setSessionId] = useState(sessions[0]?.id ?? '');
   const [type, setType] = useState<'local' | 'remote' | 'socks5'>('local');
@@ -110,7 +114,7 @@ export function TunnelsDrawer({
     sessions.find((s) => s.id === id)?.name ?? 'Unknown Host';
 
   return (
-    <aside className="flex w-96 shrink-0 flex-col border-l border-slate-800 bg-slate-900/95">
+    <aside ref={drawerRef} className="flex w-96 shrink-0 flex-col border-l border-slate-800 bg-slate-900/95">
       <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
         <div className="flex items-center gap-2">
           <ArrowLeftRight className="h-4 w-4 text-cyan-400" />

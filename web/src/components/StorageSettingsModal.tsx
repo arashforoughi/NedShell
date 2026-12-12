@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useEscapeKey } from '../hooks/usePanelDismiss';
 import {
   CheckCircle2,
   Cloud,
@@ -18,6 +19,7 @@ interface StorageSettingsModalProps {
 }
 
 export function StorageSettingsModal({ onSaved, onClose }: StorageSettingsModalProps) {
+  useEscapeKey(onClose);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [pushing, setPushing] = useState(false);
@@ -141,11 +143,11 @@ export function StorageSettingsModal({ onSaved, onClose }: StorageSettingsModalP
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4" data-modal-backdrop="true" onMouseDown={onClose}>
       <form
         onSubmit={handleSave}
         className="w-full max-w-xl rounded-xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden"
-      >
+       onMouseDown={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
           <div className="flex items-center gap-2.5">
             <Database className="h-4 w-4 text-cyan-400" />

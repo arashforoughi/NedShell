@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useEscapeKey } from '../hooks/usePanelDismiss';
 import { Shield, X } from 'lucide-react';
 import { api } from '../api';
 
@@ -27,6 +28,7 @@ export function SftpChmodModal({
   onUpdated,
   onClose,
 }: SftpChmodModalProps) {
+  useEscapeKey(onClose);
   const [bits, setBits] = useState<number>(() => parseOctalPerm(initialOctal));
   const [octalInput, setOctalInput] = useState<string>(() =>
     formatOctalPerm(parseOctalPerm(initialOctal))
@@ -73,11 +75,11 @@ export function SftpChmodModal({
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4" data-modal-backdrop="true" onMouseDown={onClose}>
       <form
         onSubmit={handleSubmit}
         className="w-full max-w-sm rounded-xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden"
-      >
+       onMouseDown={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
           <div className="flex items-center gap-2 min-w-0">
             <Shield className="h-4 w-4 text-cyan-400 shrink-0" />

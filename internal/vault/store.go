@@ -455,6 +455,7 @@ func (s *Store) ResolveHops(sessionID string) ([]ssh.Hop, error) {
 		}
 
 		hops = append(hops, ssh.Hop{
+			Name:         sess.Name,
 			Host:         sess.Host,
 			Port:         sess.Port,
 			Username:     sess.Username,
@@ -520,6 +521,7 @@ func (s *Store) ResolveHopsPassive(sessionID string) ([]ssh.Hop, error) {
 		}
 
 		hops = append(hops, ssh.Hop{
+			Name:       sess.Name,
 			Host:       sess.Host,
 			Port:       sess.Port,
 			Username:   sess.Username,

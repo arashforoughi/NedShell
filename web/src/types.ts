@@ -1,4 +1,4 @@
-export type EnvironmentTag = 'prod' | 'staging' | 'dev' | 'infra' | '';
+export type EnvironmentTag = string;
 
 export interface Folder {
   id: string;
@@ -8,6 +8,7 @@ export interface Folder {
 
 export interface Session {
   id: string;
+  type?: 'ssh' | 'local';
   name: string;
   folder_id?: string;
   environment?: EnvironmentTag;
@@ -230,4 +231,17 @@ export interface AuditEvent {
   target: string;
   detail?: string;
   status: string;
+}
+
+export interface TmuxSession {
+  name: string;
+  windows: number;
+  attached: boolean;
+  created_unix: number;
+}
+
+export interface TmuxSessionsResponse {
+  installed: boolean;
+  sessions: TmuxSession[];
+  error?: string;
 }

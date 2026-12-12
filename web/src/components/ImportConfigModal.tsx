@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { useEscapeKey } from '../hooks/usePanelDismiss';
 import { Check, FileUp, KeyRound, Upload, X } from 'lucide-react';
 import { api } from '../api';
 import type {
@@ -27,6 +28,7 @@ export function ImportConfigModal({
   onImported,
   onClose,
 }: ImportConfigModalProps) {
+  useEscapeKey(onClose);
   const [step, setStep] = useState<'input' | 'preview'>('input');
   const [configText, setConfigText] = useState('');
   const [defaultFolder, setDefaultFolder] = useState('Imported');
@@ -176,8 +178,8 @@ export function ImportConfigModal({
   const selectedCount = Object.values(selectedIds).filter(Boolean).length;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4">
-      <div className="w-full max-w-3xl rounded-xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4" data-modal-backdrop="true" onMouseDown={onClose}>
+      <div className="w-full max-w-3xl rounded-xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]" onMouseDown={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
           <div className="flex items-center gap-2.5">
             <FileUp className="h-5 w-5 text-indigo-400" />

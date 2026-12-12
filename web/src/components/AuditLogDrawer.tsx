@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useRef, useCallback, useEffect, useState } from 'react';
+import { useEscapeKey, useOutsideClick } from '../hooks/usePanelDismiss';
 import {
   Download,
   RefreshCw,
@@ -48,6 +49,9 @@ function formatRelativeTime(iso: string): string {
 }
 
 export function AuditLogDrawer({ onClose }: AuditLogDrawerProps) {
+  const drawerRef = useRef<HTMLElement | null>(null);
+  useEscapeKey(onClose, true);
+  useOutsideClick(drawerRef, onClose, true);
   const [category, setCategory] = useState<string>('all');
   const [query, setQuery] = useState('');
   const [events, setEvents] = useState<AuditEvent[]>([]);
@@ -94,7 +98,7 @@ export function AuditLogDrawer({ onClose }: AuditLogDrawerProps) {
   };
 
   return (
-    <aside className="flex w-96 shrink-0 flex-col border-l border-slate-800 bg-slate-900/95">
+    <aside ref={drawerRef} className="flex w-96 shrink-0 flex-col border-l border-slate-800 bg-slate-900/95">
       <div className="flex items-center justify-between border-b border-slate-800 px-3.5 py-2.5">
         <div className="flex items-center gap-2">
           <ScrollText className="h-4 w-4 text-emerald-400" />

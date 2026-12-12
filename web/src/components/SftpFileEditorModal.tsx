@@ -92,6 +92,12 @@ export function SftpFileEditorModal({
 
   useEffect(() => {
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        attemptClose();
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         e.stopPropagation();
@@ -135,12 +141,13 @@ export function SftpFileEditorModal({
 
   return (
     <div
+      data-modal-backdrop="true"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-sm p-4"
-      onClick={attemptClose}
+      onMouseDown={attemptClose}
     >
       <div
         className="flex h-[84vh] w-full max-w-4xl flex-col rounded-xl border border-slate-700/90 bg-slate-900 shadow-2xl overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-950/80 px-4 py-3">

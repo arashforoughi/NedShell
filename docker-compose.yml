@@ -3,6 +3,8 @@ services:
     build: .
     container_name: nedshell
     restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
@@ -14,6 +16,7 @@ services:
       # NEDSHELL_PROXY_LOGOUT_URL: ""
       - DATA_DIR=/data
       - LISTEN_ADDR=:8080
+      - HOST_SSH_USER=${USER:-arash}
       - VAULT_AUTO_LOCK_MINUTES=${VAULT_AUTO_LOCK_MINUTES:-15}
       - APP_PASSWORD=${APP_PASSWORD:-}
       - GITHUB_ADDRESS=${GITHUB_ADDRESS:-}

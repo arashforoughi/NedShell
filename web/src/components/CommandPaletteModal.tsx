@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEscapeKey } from '../hooks/usePanelDismiss';
 import {
   ArrowLeftRight,
   Code2,
@@ -53,6 +54,7 @@ export function CommandPaletteModal({
   onOpenQuickConnect,
   onClose,
 }: CommandPaletteModalProps) {
+  useEscapeKey(onClose);
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -231,9 +233,8 @@ export function CommandPaletteModal({
 
   return (
     <div
-      onMouseDown={onClose}
       className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/80 backdrop-blur-sm pt-[12vh] p-4"
-    >
+     data-modal-backdrop="true" onMouseDown={onClose}>
       <div
         onMouseDown={(e) => e.stopPropagation()}
         className="w-full max-w-xl rounded-xl border border-slate-700/90 bg-slate-900 shadow-2xl overflow-hidden"

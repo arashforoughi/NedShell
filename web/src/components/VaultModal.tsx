@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useEscapeKey } from '../hooks/usePanelDismiss';
 import { KeyRound, Plus, Shield, Trash2, X } from 'lucide-react';
 import { api } from '../api';
 import type { CredentialMeta } from '../types';
@@ -21,6 +22,7 @@ export function VaultModal({
   onCredentialsChanged,
   onClose,
 }: VaultModalProps) {
+  useEscapeKey(onClose, Boolean(unlocked && onClose));
   const [masterPassword, setMasterPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -80,11 +82,11 @@ export function VaultModal({
 
   if (!unlocked) {
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 backdrop-blur-sm p-4">
-        <form
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 backdrop-blur-sm p-4" data-modal-backdrop="true" onMouseDown={unlocked && onClose ? onClose : undefined}>
+      <form
           onSubmit={handleUnlock}
           className="w-full max-w-md rounded-xl border border-slate-800 bg-slate-900 p-6 shadow-2xl"
-        >
+         onMouseDown={(e) => e.stopPropagation()}>
           <div className="flex items-center gap-3 mb-4">
             <BrandLogo size={40} />
             <div>
@@ -124,8 +126,8 @@ export function VaultModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4">
-      <div className="w-full max-w-2xl rounded-xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4" data-modal-backdrop="true" onMouseDown={unlocked && onClose ? onClose : undefined}>
+      <div className="w-full max-w-2xl rounded-xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden" onMouseDown={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
           <div className="flex items-center gap-2">
             <Shield className="h-5 w-5 text-emerald-400" />

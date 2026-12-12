@@ -1,6 +1,6 @@
+import { TmuxControlBar } from "./TmuxControlBar";
 import { stripAnsiForMatch, type AlertSettings } from "../alertConfig";
 import type { EnvironmentTag } from "../types";
-import { resolveEnvironment } from "../envTheme";
 import { SessionRecorder } from "../sessionRecorder";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type CSSProperties } from "react";
 import {
@@ -29,6 +29,7 @@ export interface TerminalTabHandle {
   sendRaw: (data: string) => void;
   focus: () => void;
   openSearch: () => void;
+  toggleTmuxBar: () => void;
 
   startRecording: () => void;
   stopRecording: () => void;
@@ -99,7 +100,6 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
       splitMode = false,
       sessionLabel,
       sessionSubtitle,
-    environment,
       settings,
       telemetryEnabled = true,
       broadcastMode = false,
@@ -126,6 +126,7 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
   const lastAlertAtRef = useRef(0);
   const [connectSeq, setConnectSeq] = useState(0);
   const [disconnectedMsg, setDisconnectedMsg] = useState<string | null>(null);
+  const [tmuxBarOpen, setTmuxBarOpen] = useState(false);
 
   const triggerReconnect = useCallback(() => {
     setDisconnectedMsg(null);
@@ -191,6 +192,7 @@ return () => window.removeEventListener("keydown", onKey);
     };
 
     useImperativeHandle(ref, () => ({
+      toggleTmuxBar: () => setTmuxBarOpen((v) => !v),
       sendRaw: (data: string) => {
         if (wsRef.current?.readyState === WebSocket.OPEN) {
           wsRef.current.send(encoderRef.current.encode(data));
@@ -326,7 +328,13 @@ return () => window.removeEventListener("keydown", onKey);
       });
 
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${proto}//${window.location.host}/api/ws/ssh/${sessionId}`);
+      const wsPath =
+        sessionId === '__host__'
+          ? '/api/ws/host'
+          : sessionId === '__local__'
+          ? '/api/ws/local'
+          : `/api/ws/ssh/${encodeURIComponent(sessionId)}`;
+      const ws = new WebSocket(`${proto}//${window.location.host}${wsPath}`);
       ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
 
@@ -382,7 +390,7 @@ return () => window.removeEventListener("keydown", onKey);
       };
 
       ws.onclose = () => {
-      setDisconnectedMsg('SSH session disconnected');
+      setDisconnectedMsg(sessionId === '__host__' ? 'Localhost terminal disconnected' : sessionId === '__local__' ? 'Local terminal exited' : 'SSH session disconnected');
         term.write('\r\n\x1b[33m[SSH connection closed]\x1b[0m\r\n');
         setConnected(false);
         setDisconnected(true);
@@ -484,13 +492,13 @@ return () => window.removeEventListener("keydown", onKey);
 
     const themeBg = (TERMINAL_THEMES[settings.theme] ?? TERMINAL_THEMES['deep-slate']).theme.background;
 
-    const envMeta = resolveEnvironment({
-      environment,
-      name: sessionLabel || '',
-      folder_id: '',
-    });
+  const sendLocalRaw = (raw: string) => {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(encoderRef.current.encode(raw));
+    }
+  };
 
-    return (
+  return (
       <div
         onMouseDown={() => onFocusPane?.()}
         className={
@@ -668,6 +676,31 @@ return () => window.removeEventListener("keydown", onKey);
           </div>
         )}
 
+        {!tmuxBarOpen && !disconnected && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setTmuxBarOpen(true);
+            }}
+            title="Open Graphical tmux Control Bar"
+            className={`absolute right-3 ${
+              splitMode ? "top-8" : "top-2"
+            } z-10 rounded-md border border-slate-800/90 bg-slate-900/75 px-2 py-0.5 font-mono text-[10px] text-slate-400 opacity-70 hover:opacity-100 hover:border-emerald-500/40 hover:text-emerald-300 transition-opacity`}
+          >
+            tmux
+          </button>
+        )}
+
+        {tmuxBarOpen && (
+          <TmuxControlBar
+            sessionId={sessionId}
+            onSendRaw={sendLocalRaw}
+            onFocusTerminal={() => termRef.current?.focus()}
+            onClose={() => setTmuxBarOpen(false)}
+          />
+        )}
+
         <div ref={containerRef} className="flex-1 min-h-0 min-w-0 p-2" />
 
         {/* Live Host Health Footer Bar */}
@@ -736,12 +769,6 @@ return () => window.removeEventListener("keydown", onKey);
             )}
           </div>
         )}
-      
-      {envMeta && (
-        <div
-          className={`pointer-events-none absolute top-0 left-0 right-0 z-10 h-0.5 ${envMeta.terminalTopBarClass}`}
-        />
-      )}
 
       {disconnectedMsg && (
         <div className="absolute inset-x-0 bottom-10 z-30 flex justify-center px-4 pointer-events-none">

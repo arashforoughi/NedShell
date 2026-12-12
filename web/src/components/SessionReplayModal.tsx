@@ -193,11 +193,10 @@ export function SessionReplayModal({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-sm p-4"
-      onClick={onClose}
-    >
+     data-modal-backdrop="true" onMouseDown={onClose}>
       <div
         className="flex w-full max-w-5xl max-h-[90vh] flex-col rounded-xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
         onDragOver={(e) => {
           e.preventDefault();
           setDragOver(true);

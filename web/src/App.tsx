@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import {
-  Activity,
+import { Activity,
   ArrowLeftRight,
   Bell,
   ChevronDown,
@@ -44,8 +43,7 @@ import {
   Terminal as TerminalIcon,
   Trash2,
   X,
-  Zap,
-} from 'lucide-react';
+  Zap, } from 'lucide-react';
 import { loadAlertSettings, saveAlertSettings, type AlertSettings } from './alertConfig';
 import { api } from './api';
 import { AlertSettingsModal } from './components/AlertSettingsModal';
@@ -66,7 +64,7 @@ import { TerminalAppearancePopover } from './components/TerminalAppearancePopove
 import { TerminalTab, type TerminalTabHandle } from './components/TerminalTab';
 import { TunnelsDrawer } from './components/TunnelsDrawer';
 import { VaultModal } from './components/VaultModal';
-import { resolveEnvironment } from './envTheme';
+import { parseSessionTags, resolveSessionTabTheme } from './envTheme';
 import { formatDuration } from './sessionRecorder';
 import { extractSnippetVars } from './snippetVars';
 import {
@@ -664,6 +662,18 @@ export default function App() {
     });
   };
 
+  const openHostTerminal = (_splitPane = false) => {
+    openSessionTab({
+      id: '__host__',
+      type: 'local',
+      name: 'Localhost',
+      host: 'host.docker.internal',
+      port: 22,
+      username: 'arash',
+      credential_id: '',
+    });
+  };
+
   const openSessionTab = (session: Session) => {
     const tabId = `${session.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     setTabs((prev) => [...prev, { tabId, session }]);
@@ -936,6 +946,11 @@ export default function App() {
   };
 
   const activeTab = tabs.find((t) => t.tabId === activeTabId) || null;
+  const isLocalhostTab =
+    !!activeTab &&
+    (activeTab.session.id === '__host__' ||
+      activeTab.session.id === '__local__' ||
+      activeTab.session.type === 'local');
   const activeTabTitle = activeTab ? activeTab.customTitle || activeTab.session.name : '';
   const activeRec = activeTab ? recordingByTab[activeTab.tabId] : undefined;
   const totalUnreadAlerts = useMemo(
@@ -983,6 +998,13 @@ export default function App() {
         subtitle: 'Replay a downloaded Asciinema .cast recording file in browser',
         keywords: 'asciinema play video cast replay',
         onSelect: () => setReplayModal({ castData: null, title: 'Session Replay' }),
+      },
+      {
+        id: 'open-host-terminal',
+        label: 'Open Localhost Terminal',
+        subtitle: 'Open a direct shell on the host machine without a saved session',
+        keywords: 'laptop macbook host local terminal shell',
+        onSelect: () => openHostTerminal(false),
       },
       {
         id: 'new-server',
@@ -1063,6 +1085,13 @@ export default function App() {
           subtitle: 'Re-establish SSH WebSocket connection in current tab',
           keywords: 'reconnect reload refresh ssh',
           onSelect: () => tabRefs.current[activeTab.tabId]?.reconnect(),
+        },
+        {
+          id: 'toggle-tmux-bar',
+          label: `Toggle Graphical tmux Control Bar (${activeTabTitle})`,
+          subtitle: 'Show or hide one-click tmux split, window, zoom & scroll buttons',
+          keywords: 'tmux multiplexer split pane window detach',
+          onSelect: () => tabRefs.current[activeTab.tabId]?.toggleTmuxBar(),
         },
         {
           id: 'duplicate-active',
@@ -1404,7 +1433,7 @@ export default function App() {
           subtitle: 'Edit remote configs, drag-drop upload & browse files',
           icon: <HardDrive className="h-4 w-4 text-sky-400" />,
           active: rightDrawer === 'sftp',
-          disabled: !activeTab,
+          disabled: !activeTab || isLocalhostTab,
           onTrigger: () => {
             setRightDrawer((d) => (d === 'sftp' ? 'none' : 'sftp'));
             setShowToolsMenu(false);
@@ -1528,6 +1557,40 @@ export default function App() {
   const contextTabIdx = contextTab
     ? tabs.findIndex((t) => t.tabId === contextTab.tabId)
     : -1;
+
+  useEffect(() => {
+    // nedshell-menus-esc
+    if (!showToolsMenu && !tabContextMenu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowToolsMenu(false);
+        setTabContextMenu(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showToolsMenu, tabContextMenu]);
+
+  const handleDuplicateSession = async (sess: Session) => {
+    try {
+      const existingNames = new Set(sessions.map((s) => s.name));
+      let copyName = `${sess.name} (Copy)`;
+      let counter = 2;
+      while (existingNames.has(copyName)) {
+        copyName = `${sess.name} (Copy ${counter})`;
+        counter += 1;
+      }
+      await api.saveSession({
+        ...sess,
+        id: "",
+        name: copyName,
+      });
+      await refreshAll();
+      notify(`Duplicated "${sess.name}" as "${copyName}"`);
+    } catch (err) {
+      notify(`Duplicate failed: ${(err as Error).message}`);
+    }
+  };
 
   return (
     <div className="relative flex h-screen w-screen overflow-hidden bg-[#090d16] text-slate-200">
@@ -1691,26 +1754,32 @@ export default function App() {
                 className="w-full rounded-lg border border-slate-800 bg-slate-950 pl-8 pr-3 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
               />
             </div>
-            <div className="flex gap-1.5">
+            <div className="flex items-center gap-1">
               <button
+                type="button"
                 onClick={() => setEditingSession(null)}
-                className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-indigo-600 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+                className="flex flex-1 min-w-0 items-center justify-center gap-1 rounded-lg bg-indigo-600 px-2 py-1.5 text-[11px] font-medium text-white hover:bg-indigo-500"
+                title="New Server"
               >
-                <Plus className="h-3.5 w-3.5" /> New Server
+                <Plus className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">New Server</span>
               </button>
               <button
+                type="button"
                 onClick={() => setQuickConnectPrefill('')}
-                className="flex items-center justify-center rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/20"
+                className="flex shrink-0 items-center justify-center rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20"
                 title="Quick Connect (Ad-hoc SSH session)"
               >
                 <Zap className="h-3.5 w-3.5" />
               </button>
               <button
+                type="button"
                 onClick={() => setShowImportModal(true)}
-                className="flex items-center justify-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                className="flex shrink-0 items-center justify-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
                 title="Import OpenSSH ~/.ssh/config"
               >
-                <FileUp className="h-3.5 w-3.5" /> Import
+                <FileUp className="h-3.5 w-3.5 shrink-0" />
+                <span>Import</span>
               </button>
             </div>
           </div>
@@ -1746,7 +1815,7 @@ export default function App() {
                   {!isCollapsed && (
                     <div className="mt-1 space-y-0.5 pl-2">
                       {items.map((sess) => {
-                        const envMeta = resolveEnvironment(sess);
+                        const customTags = parseSessionTags(sess.tags);
                         return (
                           <div
                             key={sess.id}
@@ -1756,30 +1825,25 @@ export default function App() {
                             <div className="flex items-center gap-2.5 min-w-0">
                               <div className="relative shrink-0">
                                 <Server className="h-4 w-4 text-indigo-400" />
-                                {envMeta && (
-                                  <span
-                                    className={`absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full ring-1 ring-slate-950 ${envMeta.dotClass}`}
-                                    title={envMeta.label}
-                                  />
-                                )}
                               </div>
                               <div className="truncate">
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex items-center gap-1.5 flex-wrap">
                                   <span className="text-xs font-medium text-slate-200 truncate">
                                     {sess.name}
                                   </span>
-                                  {envMeta && (
+                                  {customTags.map((tag) => (
                                     <span
-                                      className={`shrink-0 rounded border px-1 py-0 text-[9px] font-mono font-semibold ${envMeta.badgeClass}`}
+                                      key={tag.raw}
+                                      className={`shrink-0 rounded border px-1.5 py-0 text-[9px] font-medium ${tag.badgeClass}`}
                                     >
-                                      {envMeta.shortLabel}
+                                      {tag.label}
                                     </span>
-                                  )}
+                                  ))}
                                 </div>
                                 <div className="text-[11px] font-mono text-slate-500 truncate">
                                   {sess.username}@{sess.host}
                                   {sess.jump_host_ids?.length
-                                    ? ` (${sess.jump_host_ids.length} hop)`
+                                    ? ` (${sess.jump_host_ids.length} ${sess.jump_host_ids.length === 1 ? 'hop' : 'hops'})`
                                     : ''}{sess.agent_forward ? ' • -A' : ''}
                                 </div>
                               </div>
@@ -1795,6 +1859,14 @@ export default function App() {
                                 title="Edit"
                               >
                                 <Edit2 className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDuplicateSession(sess)}
+                                className="rounded p-1 text-slate-400 hover:bg-slate-700 hover:text-cyan-300"
+                                title="Duplicate session"
+                              >
+                                <Copy className="h-3.5 w-3.5" />
                               </button>
                               <button
                                 onClick={async () => {
@@ -1857,8 +1929,8 @@ export default function App() {
                 const inSplit = isSplit && visiblePaneIds.includes(t.tabId);
                 const isRec = !!recordingByTab[t.tabId]?.isRecording;
                 const tabAlert = tabAlerts[t.tabId];
-                const envMeta = resolveEnvironment(t.session);
                 const label = t.customTitle || t.session.name;
+                const tabTheme = resolveSessionTabTheme(t.session);
                 const isDropTarget = dragOverTabId === t.tabId && draggedTabId !== t.tabId;
 
                 return (
@@ -1908,17 +1980,19 @@ export default function App() {
                         ? `${label} — Alert: ${tabAlert.detail}`
                         : `${label} (${t.session.username}@${t.session.host}) — Right-click for tab options, drag to reorder`
                     }
-                    className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-xs cursor-pointer border transition-colors select-none ${
-                      envMeta ? envMeta.tabTopBorderClass : ''
-                    } ${isDropTarget ? 'border-l-2 border-l-cyan-400' : ''} ${
+                    className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-xs cursor-pointer border transition-colors select-none ${isDropTarget ? 'border-l-2 border-l-cyan-400' : ''} ${
                       draggedTabId === t.tabId ? 'opacity-50' : ''
                     } ${
                       focused || broadcastMode
                         ? broadcastMode
                           ? 'border-amber-500/50 bg-slate-800 text-white'
+                          : tabTheme
+                          ? tabTheme.tabFocusedClass
                           : 'border-indigo-500/50 bg-slate-800 text-white'
                         : tabAlert
                         ? 'border-amber-500/60 bg-amber-500/10 text-amber-100'
+                        : tabTheme
+                        ? tabTheme.tabUnfocusedClass
                         : inSplit
                         ? 'border-cyan-500/30 bg-slate-800/60 text-slate-200'
                         : 'border-transparent text-slate-400 hover:bg-slate-800/40 hover:text-slate-200'
@@ -1928,6 +2002,8 @@ export default function App() {
                       className={`h-3.5 w-3.5 shrink-0 ${
                         broadcastMode
                           ? 'text-amber-400'
+                          : tabTheme
+                          ? tabTheme.tabIconClass
                           : focused
                           ? 'text-emerald-400'
                           : tabAlert
@@ -1938,13 +2014,6 @@ export default function App() {
                       }`}
                     />
                     <span className="font-medium whitespace-nowrap">{label}</span>
-                    {envMeta && (
-                      <span
-                        className={`rounded border px-1 py-0 text-[9px] font-mono font-semibold ${envMeta.badgeClass}`}
-                      >
-                        {envMeta.shortLabel}
-                      </span>
-                    )}
                     {tabAlert && (
                       <span
                         className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0 font-mono text-[9px] font-bold animate-pulse ${
@@ -1976,24 +2045,46 @@ export default function App() {
                   </div>
                 );
               })}
+
+              {/* Tabby-style New Localhost (+) and Command Palette buttons */}
+              <div className="flex shrink-0 items-center gap-0.5 pl-0.5">
+                <button
+                  type="button"
+                  onClick={() => openHostTerminal(false)}
+                  className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800/80 hover:text-white transition-colors"
+                  title="New Localhost Terminal"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPalette(true)}
+                  className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800/80 hover:text-indigo-300 transition-colors"
+                  title="Command Palette & Quick Connect (Ctrl+K)"
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.75"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="h-3.5 w-3.5"
+                    aria-hidden="true"
+                  >
+                    <rect x="6" y="3" width="15" height="14" rx="2.5" />
+                    <path d="M6 7.5h15" />
+                    <circle cx="9" cy="5.25" r="0.65" fill="currentColor" stroke="none" />
+                    <circle cx="11.5" cy="5.25" r="0.65" fill="currentColor" stroke="none" />
+                    <path d="M3 8v10.5A2.5 2.5 0 0 0 5.5 21H17" />
+                  </svg>
+                </button>
+              </div>
             </div>
           </div>
 
           {/* Right: Pinned Toolbar Items + Active State Auto-Pills + 3-Line Menu */}
           <div className="flex items-center gap-1.5 shrink-0">
-            {isPinned('palette') && (
-              <button
-                onClick={() => setShowPalette(true)}
-                className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/60 px-2.5 py-1 text-xs text-slate-300 hover:border-indigo-500/50 hover:text-white whitespace-nowrap"
-                title="Command Palette & Quick Connect (Ctrl+K)"
-              >
-                <Command className="h-3.5 w-3.5 text-indigo-400" />
-                <span className="hidden lg:inline">Palette</span>
-                <kbd className="rounded bg-slate-900 px-1 py-0.2 font-mono text-[10px] text-slate-400">
-                  Ctrl+K
-                </kbd>
-              </button>
-            )}
 
             {isPinned('layout') && activeTab && (
               <div
@@ -2120,7 +2211,7 @@ export default function App() {
 
             {isPinned('audit') && (
               <button
-                onClick={() => setRightDrawer((d) => (d === 'audit' ? 'none' : 'audit'))}
+                data-drawer-toggle="true" onClick={() => setRightDrawer((d) => (d === 'audit' ? 'none' : 'audit'))}
                 className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
                   rightDrawer === 'audit'
                     ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
@@ -2144,7 +2235,7 @@ export default function App() {
 
             {isPinned('tunnels') && (
               <button
-                onClick={() => setRightDrawer((d) => (d === 'tunnels' ? 'none' : 'tunnels'))}
+                data-drawer-toggle="true" onClick={() => setRightDrawer((d) => (d === 'tunnels' ? 'none' : 'tunnels'))}
                 className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
                   rightDrawer === 'tunnels'
                     ? 'border-cyan-500 bg-cyan-500/20 text-cyan-300'
@@ -2170,7 +2261,7 @@ export default function App() {
 
             {isPinned('snippets') && activeTab && (
               <button
-                onClick={() => setRightDrawer((d) => (d === 'snippets' ? 'none' : 'snippets'))}
+                data-drawer-toggle="true" onClick={() => setRightDrawer((d) => (d === 'snippets' ? 'none' : 'snippets'))}
                 className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
                   rightDrawer === 'snippets'
                     ? 'border-indigo-500 bg-indigo-500/20 text-indigo-300'
@@ -2181,9 +2272,9 @@ export default function App() {
               </button>
             )}
 
-            {isPinned('sftp') && activeTab && (
+            {isPinned('sftp') && activeTab && !isLocalhostTab && (
               <button
-                onClick={() => setRightDrawer((d) => (d === 'sftp' ? 'none' : 'sftp'))}
+                data-drawer-toggle="true" onClick={() => setRightDrawer((d) => (d === 'sftp' ? 'none' : 'sftp'))}
                 className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
                   rightDrawer === 'sftp'
                     ? 'border-indigo-500 bg-indigo-500/20 text-indigo-300'
@@ -2195,7 +2286,7 @@ export default function App() {
             )}
 
             <button
-              ref={toolsBtnRef}
+              ref={toolsBtnRef} data-drawer-toggle="true"
               type="button"
               onClick={() => {
                 setTabContextMenu(null);
@@ -2528,7 +2619,6 @@ export default function App() {
                 {tabs.map((t) => {
                   const paneIndex = visiblePaneIds.indexOf(t.tabId);
                   const isVisible = paneIndex !== -1;
-                  const envMeta = resolveEnvironment(t.session);
                   const label = t.customTitle || t.session.name;
                   return (
                     <TerminalTab
@@ -2537,7 +2627,6 @@ export default function App() {
                         tabRefs.current[t.tabId] = el;
                       }}
                       sessionId={t.session.id}
-                      environment={envMeta?.key}
                       isVisible={isVisible}
                       isFocused={t.tabId === activeTabId}
                       paneStyle={
@@ -2619,8 +2708,12 @@ export default function App() {
             />
           )}
 
-          {activeTab && rightDrawer === 'sftp' && (
-            <SftpDrawer sessionId={activeTab.session.id} onClose={() => setRightDrawer('none')} />
+          {activeTab && !isLocalhostTab && rightDrawer === 'sftp' && (
+            <SftpDrawer
+              sessionId={activeTab.session.id}
+              sessions={sessions}
+              onClose={() => setRightDrawer('none')}
+            />
           )}
 
           {activeTab && rightDrawer === 'snippets' && (
@@ -2744,6 +2837,7 @@ export default function App() {
           initial={editingSession}
           allSessions={sessions}
           credentials={credentials}
+          onCredentialsChanged={refreshAll}
           onSaved={refreshAll}
           onClose={() => setEditingSession(undefined)}
         />

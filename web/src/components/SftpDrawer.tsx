@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { useEscapeKey, useOutsideClick } from '../hooks/usePanelDismiss';
 import {
   ArrowUp,
   Check,
@@ -11,6 +12,7 @@ import {
   Folder,
   FolderPlus,
   HardDrive,
+  Maximize2,
   RefreshCw,
   Search,
   Shield,
@@ -20,10 +22,13 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import type { Session } from '../types';
+import { SftpCommanderModal } from './SftpCommanderModal';
 import { SftpFileEditorModal } from './SftpFileEditorModal';
 
 interface SftpDrawerProps {
   sessionId: string;
+  sessions?: Session[];
   onClose: () => void;
 }
 
@@ -74,7 +79,13 @@ function parseOctalDigits(modeStr: string): [number, number, number] {
   ];
 }
 
-export function SftpDrawer({ sessionId, onClose }: SftpDrawerProps) {
+export function SftpDrawer({
+  sessionId,
+  sessions = [],
+  onClose,
+}: SftpDrawerProps) {
+  const [commanderOpen, setCommanderOpen] = useState(false);
+
   const [cwd, setCwd] = useState('.');
   const [entries, setEntries] = useState<RemoteEntry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -82,13 +93,11 @@ export function SftpDrawer({ sessionId, onClose }: SftpDrawerProps) {
   const [error, setError] = useState('');
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
 
-  // Drag-and-drop & upload progress state
   const [dragActive, setDragActive] = useState(false);
   const dragDepthRef = useRef(0);
   const [uploads, setUploads] = useState<UploadTask[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Inline creation / rename / chmod dialogs
   const [createKind, setCreateKind] = useState<'none' | 'folder' | 'file'>('none');
   const [createName, setCreateName] = useState('');
   const [renamingEntry, setRenamingEntry] = useState<RemoteEntry | null>(null);
@@ -96,12 +105,18 @@ export function SftpDrawer({ sessionId, onClose }: SftpDrawerProps) {
   const [chmodEntry, setChmodEntry] = useState<RemoteEntry | null>(null);
   const [chmodOctal, setChmodOctal] = useState('0644');
 
-  // In-browser editor modal state
   const [editorTarget, setEditorTarget] = useState<{
     path: string;
     content: string;
     mode: string;
   } | null>(null);
+
+  const drawerRef = useRef<HTMLElement | null>(null);
+  const hasInnerOverlay = commanderOpen || !!editorTarget || !!renamingEntry || !!chmodEntry;
+  useEscapeKey(onClose, !hasInnerOverlay);
+  useOutsideClick(drawerRef, onClose, !hasInnerOverlay);
+  useEscapeKey(() => setRenamingEntry(null), !!renamingEntry);
+  useEscapeKey(() => setChmodEntry(null), !!chmodEntry);
 
   const loadDir = useCallback(
     async (targetPath: string) => {
@@ -296,8 +311,22 @@ export function SftpDrawer({ sessionId, onClose }: SftpDrawerProps) {
 
   const [ownerBits, groupBits, otherBits] = parseOctalDigits(chmodOctal);
 
+  if (commanderOpen) {
+    return (
+      <SftpCommanderModal
+        sessionId={sessionId}
+        sessions={sessions}
+        onDockToDrawer={() => {
+          setCommanderOpen(false);
+          void loadDir(cwd);
+        }}
+        onClose={onClose}
+      />
+    );
+  }
+
   return (
-    <aside
+    <aside ref={drawerRef}
       onDragEnter={handleDragEnter}
       onDragOver={(e) => e.preventDefault()}
       onDragLeave={handleDragLeave}
@@ -321,12 +350,24 @@ export function SftpDrawer({ sessionId, onClose }: SftpDrawerProps) {
             SFTP File Manager
           </h3>
         </div>
-        <button
-          onClick={onClose}
-          className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
-        >
-          <X className="h-4 w-4" />
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setCommanderOpen(true)}
+            title="Open larger dual-pane Local & Remote SFTP Commander"
+            className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/15 px-2 py-1 text-[11px] font-medium text-sky-300 hover:bg-sky-500/25 transition-colors"
+          >
+            <Maximize2 className="h-3 w-3" />
+            <span>SFTP UI</span>
+          </button>
+          <button
+            onClick={onClose}
+            className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+            title="Close SFTP Panel"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
       </div>
 
       {/* Path Bar & Action Buttons */}
@@ -359,6 +400,42 @@ export function SftpDrawer({ sessionId, onClose }: SftpDrawerProps) {
         </div>
 
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-500"
+          >
+            <Upload className="h-3 w-3" /> Upload
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setCreateKind('folder');
+              setCreateName('');
+            }}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+          >
+            <FolderPlus className="h-3 w-3 text-sky-400" /> Folder
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setCreateKind('file');
+              setCreateName('');
+            }}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+          >
+            <FilePlus className="h-3 w-3 text-emerald-400" /> File
+          </button>
+          <div className="relative flex-1">
+            <Search className="absolute left-2 top-1.5 h-3 w-3 text-slate-500" />
+            <input
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder="Filter..."
+              className="w-full rounded-md border border-slate-800 bg-slate-950 pl-6 pr-2 py-0.5 text-[11px] text-slate-200 focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
           <input
             ref={fileInputRef}
             type="file"
@@ -369,63 +446,16 @@ export function SftpDrawer({ sessionId, onClose }: SftpDrawerProps) {
               e.target.value = '';
             }}
           />
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-500"
-          >
-            <Upload className="h-3 w-3" /> Upload
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setCreateKind('file');
-              setCreateName('');
-            }}
-            className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
-            title="Create and edit a new remote text/config file"
-          >
-            <FilePlus className="h-3 w-3 text-cyan-400" /> File
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setCreateKind('folder');
-              setCreateName('');
-            }}
-            className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
-            title="Create new remote directory"
-          >
-            <FolderPlus className="h-3 w-3 text-amber-400" /> Folder
-          </button>
-          <div className="relative flex-1 min-w-0">
-            <Search className="absolute left-2 top-1.5 h-3 w-3 text-slate-500" />
-            <input
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              placeholder="Filter..."
-              className="w-full rounded-md border border-slate-800 bg-slate-950 pl-6 pr-2 py-1 text-[11px] text-slate-200 focus:border-indigo-500 focus:outline-none"
-            />
-          </div>
         </div>
-      </div>
 
-      {/* Inline New File / New Folder Form */}
-      {createKind !== 'none' && (
-        <form
-          onSubmit={handleCreateSubmit}
-          className="border-b border-indigo-500/30 bg-indigo-950/30 p-2.5 space-y-2"
-        >
-          <div className="text-[11px] font-medium text-indigo-200">
-            {createKind === 'folder' ? 'New Folder Name' : 'New File Name (opens in editor)'}
-          </div>
-          <div className="flex gap-1.5">
+        {createKind !== 'none' && (
+          <form onSubmit={handleCreateSubmit} className="flex items-center gap-1.5 pt-1">
             <input
               autoFocus
               value={createName}
               onChange={(e) => setCreateName(e.target.value)}
-              placeholder={createKind === 'folder' ? 'e.g. backups' : 'e.g. docker-compose.yml'}
-              className="flex-1 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 font-mono text-xs text-white focus:border-indigo-500 focus:outline-none"
+              placeholder={createKind === 'folder' ? 'New folder name...' : 'New file name...'}
+              className="flex-1 rounded-md border border-indigo-500/60 bg-slate-950 px-2.5 py-1 font-mono text-xs text-white focus:outline-none"
             />
             <button
               type="submit"
@@ -436,30 +466,20 @@ export function SftpDrawer({ sessionId, onClose }: SftpDrawerProps) {
             <button
               type="button"
               onClick={() => setCreateKind('none')}
-              className="rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-slate-300"
+              className="rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-400 hover:text-white"
             >
               Cancel
             </button>
-          </div>
-        </form>
-      )}
+          </form>
+        )}
+      </div>
 
-      {/* Active Upload Progress List */}
+      {/* Upload Progress Bars */}
       {uploads.length > 0 && (
-        <div className="border-b border-slate-800 bg-slate-950/80 px-3 py-2 space-y-1.5">
-          <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-slate-400">
-            <span>Transfers</span>
-            <button
-              type="button"
-              onClick={() => setUploads([])}
-              className="text-slate-500 hover:text-slate-300"
-            >
-              Clear
-            </button>
-          </div>
+        <div className="border-b border-slate-800 bg-slate-950/70 px-3 py-2 space-y-1.5">
           {uploads.map((u) => (
-            <div key={u.id} className="space-y-1">
-              <div className="flex items-center justify-between text-[11px]">
+            <div key={u.id} className="space-y-0.5 text-[11px]">
+              <div className="flex items-center justify-between">
                 <span className="truncate font-mono text-slate-200 max-w-[230px]">{u.name}</span>
                 <span
                   className={
@@ -467,7 +487,7 @@ export function SftpDrawer({ sessionId, onClose }: SftpDrawerProps) {
                       ? 'text-rose-400'
                       : u.status === 'done'
                       ? 'text-emerald-400'
-                      : 'text-cyan-300 font-mono'
+                      : 'text-cyan-400'
                   }
                 >
                   {u.status === 'error' ? 'Failed' : `${u.progress}%`}
@@ -475,7 +495,6 @@ export function SftpDrawer({ sessionId, onClose }: SftpDrawerProps) {
               </div>
               <div className="h-1 w-full overflow-hidden rounded-full bg-slate-800">
                 <div
-                  style={{ width: `${u.progress}%` }}
                   className={`h-full transition-all ${
                     u.status === 'error'
                       ? 'bg-rose-500'
@@ -483,6 +502,7 @@ export function SftpDrawer({ sessionId, onClose }: SftpDrawerProps) {
                       ? 'bg-emerald-500'
                       : 'bg-cyan-400'
                   }`}
+                  style={{ width: `${u.progress}%` }}
                 />
               </div>
             </div>
@@ -491,138 +511,134 @@ export function SftpDrawer({ sessionId, onClose }: SftpDrawerProps) {
       )}
 
       {error && (
-        <div className="border-b border-rose-500/40 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-300">
-          {error}
+        <div className="flex items-center justify-between border-b border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-[11px] text-rose-300">
+          <span className="truncate">{error}</span>
+          <button onClick={() => setError('')} className="ml-2 text-rose-300 hover:text-white">
+            <X className="h-3 w-3" />
+          </button>
         </div>
       )}
 
-      {/* Remote Directory Entries */}
+      {/* File Listing */}
       <div className="flex-1 overflow-y-auto divide-y divide-slate-800/50">
-        {filteredEntries.map((entry) => (
-          <div
-            key={entry.path}
-            className="group flex items-center justify-between gap-2 px-3 py-2 hover:bg-slate-800/60"
-          >
-            <button
-              type="button"
-              onClick={() => {
-                if (entry.is_dir) {
-                  void loadDir(entry.path);
-                } else {
-                  void openFileInEditor(entry);
-                }
+        {loading && entries.length === 0 ? (
+          <div className="py-12 text-center text-xs text-slate-500">Loading directory...</div>
+        ) : filteredEntries.length === 0 ? (
+          <div className="py-12 text-center text-xs text-slate-500">Empty directory</div>
+        ) : (
+          filteredEntries.map((entry) => (
+            <div
+              key={entry.path}
+              onDoubleClick={() => {
+                if (entry.is_dir) void loadDir(entry.path);
+                else void openFileInEditor(entry);
               }}
-              className="flex flex-1 items-center gap-2.5 text-left min-w-0"
-              title={entry.is_dir ? `Open ${entry.name}` : `Edit ${entry.name} in browser`}
+              className="group flex items-center justify-between gap-2 px-3 py-2 hover:bg-slate-800/60 cursor-pointer"
             >
-              {entry.is_dir ? (
-                <Folder className="h-4 w-4 shrink-0 text-amber-400" />
-              ) : (
-                <FileText className="h-4 w-4 shrink-0 text-sky-400" />
-              )}
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-xs font-medium text-slate-200">{entry.name}</div>
-                <div className="flex items-center gap-2 font-mono text-[10px] text-slate-500">
-                  {!entry.is_dir && <span>{formatBytes(entry.size)}</span>}
-                  {entry.mode && <span>{entry.mode}</span>}
+              <div
+                onClick={() => {
+                  if (entry.is_dir) void loadDir(entry.path);
+                }}
+                className="flex items-center gap-2 min-w-0 flex-1"
+              >
+                {entry.is_dir ? (
+                  <Folder className="h-4 w-4 shrink-0 text-sky-400 fill-sky-400/20" />
+                ) : (
+                  <FileText className="h-4 w-4 shrink-0 text-slate-400" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-xs font-medium text-slate-100">{entry.name}</div>
+                  <div className="flex items-center gap-2 font-mono text-[10px] text-slate-500">
+                    <span>{entry.is_dir ? 'DIR' : formatBytes(entry.size)}</span>
+                    {entry.octal_mode && <span>{entry.octal_mode}</span>}
+                  </div>
                 </div>
               </div>
-            </button>
 
-            <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
-              {!entry.is_dir && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => void openFileInEditor(entry)}
-                    className="rounded p-1 text-slate-400 hover:bg-slate-700 hover:text-cyan-300"
-                    title="Edit File in Browser"
-                  >
-                    <FileCode2 className="h-3.5 w-3.5" />
-                  </button>
-                  <a
-                    href={api.sftpFileDownloadUrl(sessionId, entry.path)}
-                    download={entry.name}
-                    className="rounded p-1 text-slate-400 hover:bg-slate-700 hover:text-emerald-300"
-                    title="Download File"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                  </a>
-                </>
-              )}
-              <button
-                type="button"
-                onClick={() => void handleCopyPath(entry.path)}
-                className="rounded p-1 text-slate-400 hover:bg-slate-700 hover:text-white"
-                title="Copy Full Path"
-              >
-                {copiedPath === entry.path ? (
-                  <Check className="h-3.5 w-3.5 text-emerald-400" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
+              <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                {!entry.is_dir && (
+                  <>
+                    <button
+                      onClick={() => void openFileInEditor(entry)}
+                      className="rounded p-1 text-slate-400 hover:bg-slate-700 hover:text-indigo-300"
+                      title="Edit File"
+                    >
+                      <FileCode2 className="h-3.5 w-3.5" />
+                    </button>
+                    <a
+                      href={api.sftpFileDownloadUrl(sessionId, entry.path)}
+                      className="rounded p-1 text-slate-400 hover:bg-slate-700 hover:text-cyan-300"
+                      title="Download"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                    </a>
+                  </>
                 )}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setRenamingEntry(entry);
-                  setRenameValue(entry.name);
-                }}
-                className="rounded p-1 text-slate-400 hover:bg-slate-700 hover:text-white"
-                title="Rename / Move"
-              >
-                <Edit3 className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setChmodEntry(entry);
-                  setChmodOctal(entry.octal_mode || (entry.is_dir ? '0755' : '0644'));
-                }}
-                className="rounded p-1 text-slate-400 hover:bg-slate-700 hover:text-amber-300"
-                title="Change Permissions (chmod)"
-              >
-                <Shield className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  if (!window.confirm(`Delete ${entry.name}?`)) return;
-                  try {
-                    await api.sftpDelete(sessionId, entry.path);
-                    await loadDir(cwd);
-                  } catch (err) {
-                    setError((err as Error).message);
-                  }
-                }}
-                className="rounded p-1 text-slate-400 hover:bg-slate-700 hover:text-rose-400"
-                title="Delete"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
+                <button
+                  onClick={() => {
+                    setRenamingEntry(entry);
+                    setRenameValue(entry.name);
+                  }}
+                  className="rounded p-1 text-slate-400 hover:bg-slate-700 hover:text-white"
+                  title="Rename"
+                >
+                  <Edit3 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  onClick={() => {
+                    setChmodEntry(entry);
+                    setChmodOctal(entry.octal_mode || '0644');
+                  }}
+                  className="rounded p-1 text-slate-400 hover:bg-slate-700 hover:text-amber-300"
+                  title="Permissions (chmod)"
+                >
+                  <Shield className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  onClick={() => void handleCopyPath(entry.path)}
+                  className="rounded p-1 text-slate-400 hover:bg-slate-700 hover:text-white"
+                  title="Copy Full Path"
+                >
+                  {copiedPath === entry.path ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                </button>
+                <button
+                  onClick={async () => {
+                    if (!window.confirm(`Delete "${entry.name}"?`)) return;
+                    try {
+                      await api.sftpDelete(sessionId, entry.path);
+                      await loadDir(cwd);
+                    } catch (err) {
+                      setError((err as Error).message);
+                    }
+                  }}
+                  className="rounded p-1 text-slate-400 hover:bg-slate-700 hover:text-rose-400"
+                  title="Delete"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
-          </div>
-        ))}
-
-        {!loading && filteredEntries.length === 0 && (
-          <div className="p-6 text-center text-xs text-slate-500">
-            Directory is empty. Drag &amp; drop files here to upload.
-          </div>
+          ))
         )}
       </div>
 
       {/* Rename Modal */}
       {renamingEntry && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4"
-          onClick={() => setRenamingEntry(null)}
+          data-modal-backdrop="true"
+          onMouseDown={() => setRenamingEntry(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4"
         >
           <form
             onSubmit={handleRenameSubmit}
-            onClick={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
             className="w-full max-w-sm rounded-xl border border-slate-700 bg-slate-900 p-4 shadow-2xl space-y-3"
           >
-            <h4 className="text-sm font-semibold text-white">Rename / Move</h4>
+            <h4 className="text-sm font-semibold text-white">Rename Entry</h4>
             <input
               autoFocus
               value={renameValue}
@@ -641,7 +657,7 @@ export function SftpDrawer({ sessionId, onClose }: SftpDrawerProps) {
                 type="submit"
                 className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
               >
-                Apply
+                Rename
               </button>
             </div>
           </form>
@@ -651,12 +667,13 @@ export function SftpDrawer({ sessionId, onClose }: SftpDrawerProps) {
       {/* Chmod Modal */}
       {chmodEntry && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4"
-          onClick={() => setChmodEntry(null)}
+          data-modal-backdrop="true"
+          onMouseDown={() => setChmodEntry(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4"
         >
           <form
             onSubmit={handleChmodSubmit}
-            onClick={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
             className="w-full max-w-sm rounded-xl border border-slate-700 bg-slate-900 p-4 shadow-2xl space-y-3"
           >
             <div>

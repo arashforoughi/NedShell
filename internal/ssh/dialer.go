@@ -10,14 +10,13 @@ import (
 )
 
 type AgentKey struct {
-	Name         string
-	PrivateKey   []byte
-	Passphrase   []byte
-	AgentForward bool
-	AgentKeys    []AgentKey
+	Name       string
+	PrivateKey []byte
+	Passphrase []byte
 }
 
 type Hop struct {
+	Name         string
 	Host         string
 	Port         int
 	Username     string
@@ -26,6 +25,14 @@ type Hop struct {
 	Passphrase   []byte
 	AgentForward bool
 	AgentKeys    []AgentKey
+}
+
+func formatHopLabel(h Hop) string {
+	addr := net.JoinHostPort(h.Host, fmt.Sprintf("%d", h.Port))
+	if h.Name != "" && h.Name != h.Host {
+		return fmt.Sprintf("%s (%s)", h.Name, addr)
+	}
+	return addr
 }
 
 func buildClientConfig(h Hop, hostKeyCallback gossh.HostKeyCallback) (*gossh.ClientConfig, error) {
@@ -44,7 +51,7 @@ func buildClientConfig(h Hop, hostKeyCallback gossh.HostKeyCallback) (*gossh.Cli
 			signer, err = gossh.ParsePrivateKey(h.PrivateKey)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("parse key for %s: %w", h.Host, err)
+			return nil, fmt.Errorf("parse key for %s: %w", formatHopLabel(h), err)
 		}
 		authMethods = append(authMethods, gossh.PublicKeys(signer))
 	}
@@ -74,11 +81,13 @@ func DialChain(hops []Hop, hostKeyCallback gossh.HostKeyCallback) (*gossh.Client
 		}
 	}
 
+	total := len(hops)
 	for i, hop := range hops {
+		label := formatHopLabel(hop)
 		cfg, err := buildClientConfig(hop, hostKeyCallback)
 		if err != nil {
 			cleanup()
-			return nil, nil, err
+			return nil, nil, fmt.Errorf("hop %d/%d (%s): %w", i+1, total, label, err)
 		}
 
 		addr := net.JoinHostPort(hop.Host, fmt.Sprintf("%d", hop.Port))
@@ -88,19 +97,20 @@ func DialChain(hops []Hop, hostKeyCallback gossh.HostKeyCallback) (*gossh.Client
 			client, err = gossh.Dial("tcp", addr, cfg)
 			if err != nil {
 				cleanup()
-				return nil, nil, fmt.Errorf("dial hop %s: %w", addr, err)
+				return nil, nil, fmt.Errorf("hop 1/%d (%s): %w", total, label, err)
 			}
 		} else {
+			prevLabel := formatHopLabel(hops[i-1])
 			conn, err := clients[i-1].Dial("tcp", addr)
 			if err != nil {
 				cleanup()
-				return nil, nil, fmt.Errorf("jump to %s: %w", addr, err)
+				return nil, nil, fmt.Errorf("hop %d/%d (%s) via %s: %w", i+1, total, label, prevLabel, err)
 			}
 			ncc, chans, reqs, err := gossh.NewClientConn(conn, addr, cfg)
 			if err != nil {
 				_ = conn.Close()
 				cleanup()
-				return nil, nil, fmt.Errorf("ssh handshake %s: %w", addr, err)
+				return nil, nil, fmt.Errorf("hop %d/%d (%s) ssh handshake: %w", i+1, total, label, err)
 			}
 			client = gossh.NewClient(ncc, chans, reqs)
 		}

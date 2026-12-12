@@ -50,10 +50,9 @@ export function AlertSettingsModal({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4"
-      onClick={onClose}
-    >
+     data-modal-backdrop="true" onMouseDown={onClose}>
       <div
-        onClick={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
         className="w-full max-w-md rounded-xl border border-slate-700/90 bg-slate-900 shadow-2xl overflow-hidden"
       >
         <div className="flex items-center justify-between border-b border-slate-800 bg-slate-950/70 px-4 py-3">

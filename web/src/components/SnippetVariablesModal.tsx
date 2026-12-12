@@ -59,9 +59,9 @@ export function SnippetVariablesModal({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4"
-      onClick={onClose}
-    >
+     data-modal-backdrop="true" onMouseDown={onClose}>
       <form
+        onMouseDown={(e) => e.stopPropagation()}
         onSubmit={(e) => {
           e.preventDefault();
           submitWithMode(autoEnter);
