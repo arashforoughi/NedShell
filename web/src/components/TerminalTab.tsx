@@ -1,3 +1,4 @@
+import { stripAnsiForMatch, type AlertSettings } from "../alertConfig";
 import type { EnvironmentTag } from "../types";
 import { resolveEnvironment } from "../envTheme";
 import { SessionRecorder } from "../sessionRecorder";
@@ -38,6 +39,8 @@ export interface TerminalTabHandle {
 }
 
 interface TerminalTabProps {
+  alertSettings?: AlertSettings;
+  onBackgroundAlert?: (alert: { kind: "bell" | "pattern"; detail: string }) => void;
   environment?: EnvironmentTag;
   sessionId: string;
   isVisible: boolean;
@@ -104,10 +107,23 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
       onFocusPane,
       onMaximizePane,
       onRemovePane,
-    },
+    
+    alertSettings,
+    onBackgroundAlert,
+  },
     ref
   ) {
   const recorderRef = useRef<SessionRecorder>(new SessionRecorder());
+  const isVisibleRef = useRef(isVisible);
+  isVisibleRef.current = isVisible;
+  const isFocusedRef = useRef(isFocused);
+  isFocusedRef.current = isFocused;
+  const alertSettingsRef = useRef(alertSettings);
+  alertSettingsRef.current = alertSettings;
+  const onBackgroundAlertRef = useRef(onBackgroundAlert);
+  onBackgroundAlertRef.current = onBackgroundAlert;
+  const alertTailRef = useRef("");
+  const lastAlertAtRef = useRef(0);
   const [connectSeq, setConnectSeq] = useState(0);
   const [disconnectedMsg, setDisconnectedMsg] = useState<string | null>(null);
 
@@ -278,6 +294,18 @@ return () => window.removeEventListener("keydown", onKey);
       term.loadAddon(searchAddon);
       term.loadAddon(new WebLinksAddon());
       term.open(containerRef.current);
+    term.onBell(() => {
+      const cfg = alertSettingsRef.current;
+      if (!cfg?.enabled || !cfg.bellEnabled) return;
+      if (isVisibleRef.current && isFocusedRef.current) return;
+      const now = Date.now();
+      if (now - lastAlertAtRef.current < 2500) return;
+      lastAlertAtRef.current = now;
+      onBackgroundAlertRef.current?.({
+        kind: "bell",
+        detail: "Terminal bell (\a) triggered",
+      });
+    });
       fitAddon.fit();
 
       fitRef.current = fitAddon;
@@ -319,6 +347,35 @@ return () => window.removeEventListener("keydown", onKey);
       };
 
       ws.onmessage = (event) => {
+      if (typeof event.data === "string") {
+        const cfg = alertSettingsRef.current;
+        if (
+          cfg?.enabled &&
+          cfg.patternEnabled &&
+          cfg.patterns.length > 0 &&
+          !(isVisibleRef.current && isFocusedRef.current)
+        ) {
+          const cleanChunk = stripAnsiForMatch(event.data);
+          const combined = (alertTailRef.current + cleanChunk).slice(-600);
+          alertTailRef.current = combined.slice(-120);
+          const matched = cfg.patterns.find((pat: string) => pat && combined.includes(pat));
+          if (matched) {
+            const now = Date.now();
+            if (now - lastAlertAtRef.current >= 4000) {
+              lastAlertAtRef.current = now;
+              const lines = cleanChunk
+                .split(/\r?\n/)
+                .map((l) => l.trim())
+                .filter(Boolean);
+              const snippet = lines.find((l) => l.includes(matched)) || matched;
+              onBackgroundAlertRef.current?.({
+                kind: "pattern",
+                detail: snippet.slice(0, 90),
+              });
+            }
+          }
+        }
+      }
         if (event.data instanceof ArrayBuffer) {
           term.write(new Uint8Array(event.data));
         }

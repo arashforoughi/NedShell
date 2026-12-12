@@ -43,6 +43,7 @@ export function SessionModal({
 
   const [name, setName] = useState(initial?.name ?? '');
   const [environment, setEnvironment] = useState<EnvironmentTag>(initial?.environment ?? '');
+  const [agentForward, setAgentForward] = useState<boolean>(!!initial?.agent_forward);
   const [folderId, setFolderId] = useState(normalizedInitialFolder);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [host, setHost] = useState(initial?.host ?? '');
@@ -84,6 +85,7 @@ export function SessionModal({
         name: name.trim(),
         folder_id: folderId.trim() || 'General',
       environment,
+      agent_forward: agentForward,
         host: host.trim(),
         port: Number(port) || 22,
         username: username.trim() || 'root',
@@ -336,6 +338,23 @@ export function SessionModal({
             ))}
           </div>
         </div>
+
+          <label className="flex items-start justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2.5 cursor-pointer">
+            <div>
+              <div className="text-xs font-medium text-slate-200">
+                SSH Agent Forwarding <span className="font-mono text-cyan-300">(-A)</span>
+              </div>
+              <div className="text-[11px] text-slate-400">
+                Expose unlocked vault keys in memory (<code className="text-slate-300">$SSH_AUTH_SOCK</code>) for git pull &amp; multi-hop SSH
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={agentForward}
+              onChange={(e) => setAgentForward(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-slate-700 bg-slate-900 text-indigo-600"
+            />
+          </label>
 
         <div className="flex items-center justify-end gap-2 border-t border-slate-800 bg-slate-950/50 px-5 py-3">
           <button

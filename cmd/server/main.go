@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/arashforoughi/NedShell/internal/audit"
 	"github.com/arashforoughi/NedShell/internal/auth"
 	"github.com/arashforoughi/NedShell/internal/model"
 	"github.com/arashforoughi/NedShell/internal/ssh"
@@ -96,6 +97,7 @@ func main() {
 		log.Fatalf("init known_hosts store: %v", err)
 	}
 
+	auditLog := audit.NewLogger(*dataDir)
 	sftpMgr := ssh.NewSFTPManager(knownHosts.Verify)
 	termRegistry := ssh.NewTerminalRegistry()
 
@@ -288,6 +290,7 @@ func main() {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
+		auditLog.Record("config", "session.save", sess.Name, fmt.Sprintf("%s@%s:%d", sess.Username, sess.Host, sess.Port), "ok")
 		autoPush("chore(sessions): update " + sess.Name)
 		writeJSON(w, http.StatusOK, sess)
 	})
@@ -298,6 +301,7 @@ func main() {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
+		auditLog.Record("config", "session.delete", id, "", "ok")
 		autoPush("chore(sessions): delete " + id)
 		writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
 	})
@@ -313,6 +317,7 @@ func main() {
 			PrivateKey   string   `json:"private_key"`
 			Passphrase   string   `json:"passphrase"`
 			JumpHostIDs  []string `json:"jump_host_ids"`
+			AgentForward bool     `json:"agent_forward"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
@@ -350,6 +355,7 @@ func main() {
 			Username:     strings.TrimSpace(req.Username),
 			CredentialID: req.CredentialID,
 			JumpHostIDs:  req.JumpHostIDs,
+			AgentForward: req.AgentForward,
 		}, tempCred)
 		if err != nil {
 			status := http.StatusBadRequest
@@ -592,7 +598,13 @@ func main() {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		targetHop := hops[len(hops)-1]
+		targetLabel := fmt.Sprintf("%s@%s:%d", targetHop.Username, targetHop.Host, targetHop.Port)
+		detail := fmt.Sprintf("hops=%d, agent_forward=%v", len(hops), targetHop.AgentForward)
+		auditLog.Record("ssh", "session.connect", targetLabel, detail, "ok")
+		startedAt := time.Now()
 		ssh.ServeTerminalWS(w, r, hops, knownHosts.Verify, allowedOrigins, termRegistry, store.Touch)
+		auditLog.Record("ssh", "session.disconnect", targetLabel, fmt.Sprintf("duration=%s", time.Since(startedAt).Round(time.Second)), "ok")
 	})
 
 	// --- Host Health Telemetry ---
@@ -672,6 +684,7 @@ func main() {
 			writeErr(w, http.StatusBadGateway, err)
 			return
 		}
+		auditLog.Record("sftp", "file.upload", remoteFile, "session="+sessionID, "ok")
 		writeJSON(w, http.StatusOK, map[string]string{"uploaded": remoteFile})
 	})
 
@@ -722,6 +735,7 @@ func main() {
 			writeErr(w, http.StatusBadGateway, err)
 			return
 		}
+		auditLog.Record("sftp", "file.write", req.Path, "session="+sessionID, "ok")
 		writeJSON(w, http.StatusOK, map[string]string{"saved": req.Path})
 	})
 
@@ -747,6 +761,7 @@ func main() {
 			writeErr(w, http.StatusBadGateway, err)
 			return
 		}
+		auditLog.Record("sftp", "dir.mkdir", req.Path, "session="+sessionID, "ok")
 		writeJSON(w, http.StatusOK, map[string]string{"created": req.Path})
 	})
 
@@ -773,6 +788,7 @@ func main() {
 			writeErr(w, http.StatusBadGateway, err)
 			return
 		}
+		auditLog.Record("sftp", "entry.rename", req.OldPath+" -> "+req.NewPath, "session="+sessionID, "ok")
 		writeJSON(w, http.StatusOK, map[string]string{"renamed": req.NewPath})
 	})
 
@@ -800,6 +816,7 @@ func main() {
 			writeErr(w, http.StatusBadGateway, err)
 			return
 		}
+		auditLog.Record("sftp", "entry.chmod", req.Path, fmt.Sprintf("mode=%04o session=%s", parsedMode, sessionID), "ok")
 		writeJSON(w, http.StatusOK, map[string]string{"path": req.Path, "mode": fmt.Sprintf("%04o", parsedMode)})
 	})
 
@@ -819,7 +836,22 @@ func main() {
 			writeErr(w, http.StatusBadGateway, err)
 			return
 		}
+		auditLog.Record("sftp", "entry.delete", remotePath, "session="+sessionID, "ok")
 		writeJSON(w, http.StatusOK, map[string]string{"deleted": remotePath})
+	})
+
+	// --- Activity & Connection Audit Log ---
+	mux.HandleFunc("GET /api/audit", func(w http.ResponseWriter, r *http.Request) {
+		category := r.URL.Query().Get("category")
+		q := r.URL.Query().Get("q")
+		writeJSON(w, http.StatusOK, map[string]any{
+			"events": auditLog.List(category, q, 300),
+		})
+	})
+
+	mux.HandleFunc("DELETE /api/audit", func(w http.ResponseWriter, r *http.Request) {
+		auditLog.Clear()
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
 	distFS, err := fs.Sub(embeddedUI, "dist")

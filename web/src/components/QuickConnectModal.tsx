@@ -42,6 +42,7 @@ export function QuickConnectModal({
   const parsed = parseTargetSpec(initialTarget);
 
   const [host, setHost] = useState(parsed.host);
+  const [agentForward, setAgentForward] = useState(false);
   const [port, setPort] = useState(parsed.port ?? 22);
   const [username, setUsername] = useState(parsed.username ?? 'root');
 
@@ -82,6 +83,7 @@ export function QuickConnectModal({
         private_key: authMode === 'key' ? privateKey : undefined,
         passphrase: authMode === 'key' && passphrase ? passphrase : undefined,
         jump_host_ids: jumpHostId ? [jumpHostId] : undefined,
+        agent_forward: agentForward,
       });
       onConnected(session);
       onClose();
@@ -264,7 +266,24 @@ export function QuickConnectModal({
           {error && <p className="text-xs text-rose-400">{error}</p>}
         </div>
 
-        <div className="flex justify-end gap-2 border-t border-slate-800 bg-slate-950/60 px-5 py-3">
+                <label className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 cursor-pointer">
+          <div>
+            <div className="text-xs font-medium text-slate-200">
+              SSH Agent Forwarding <span className="font-mono text-cyan-300">(-A)</span>
+            </div>
+            <div className="text-[10px] text-slate-400">
+              Forward unlocked vault keys in memory for this session
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={agentForward}
+            onChange={(e) => setAgentForward(e.target.checked)}
+            className="h-4 w-4 rounded border-slate-700 bg-slate-900 text-indigo-600"
+          />
+        </label>
+
+<div className="flex justify-end gap-2 border-t border-slate-800 bg-slate-950/60 px-5 py-3">
           <button
             type="button"
             onClick={onClose}

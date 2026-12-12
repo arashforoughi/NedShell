@@ -17,6 +17,7 @@ type Session struct {
 	JumpHostIDs  []string `json:"jump_host_ids,omitempty"`
 	Tags         []string `json:"tags,omitempty"`
 	Environment  string   `json:"environment,omitempty"`
+	AgentForward bool     `json:"agent_forward,omitempty"`
 }
 
 type Snippet struct {

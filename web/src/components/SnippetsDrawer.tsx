@@ -1,3 +1,4 @@
+import { extractSnippetVars } from "../snippetVars";
 import { useMemo, useState } from 'react';
 import { Code2, CornerDownLeft, Play, Plus, Search, Trash2, X } from 'lucide-react';
 import { api } from '../api';
@@ -184,7 +185,11 @@ export function SnippetsDrawer({
             <div key={snip.id} className="p-3 hover:bg-slate-800/40 space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="text-xs font-medium text-slate-200 truncate">{snip.name}</span>
+                  <span className="text-xs font-medium text-slate-200 truncate">{snip.name}{extractSnippetVars(snip.command).length > 0 && (
+                    <span className="ml-1.5 rounded border border-cyan-500/30 bg-cyan-500/15 px-1 py-0 font-mono text-[9px] text-cyan-300">
+                      {"{{vars}}"}
+                    </span>
+                  )}</span>
                   {snip.category && (
                     <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400 shrink-0">
                       {snip.category}

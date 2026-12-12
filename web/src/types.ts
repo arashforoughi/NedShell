@@ -11,6 +11,7 @@ export interface Session {
   name: string;
   folder_id?: string;
   environment?: EnvironmentTag;
+  agent_forward?: boolean;
   host: string;
   port: number;
   username: string;
@@ -219,4 +220,14 @@ export interface StorageConfigPayload {
   webdav_url?: string;
   webdav_username?: string;
   webdav_password?: string;
+}
+
+export interface AuditEvent {
+  id: string;
+  timestamp: string;
+  category: string;
+  action: string;
+  target: string;
+  detail?: string;
+  status: string;
 }

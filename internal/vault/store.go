@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -431,13 +432,37 @@ func (s *Store) ResolveHops(sessionID string) ([]ssh.Hop, error) {
 			}
 		}
 
+		var agentKeys []ssh.AgentKey
+		if id == sessionID && sess.AgentForward {
+			seenKeyIDs := make(map[string]bool)
+			for _, c := range s.vault.Credentials {
+				if c.Type == "key" && strings.TrimSpace(c.PrivateKey) != "" {
+					agentKeys = append(agentKeys, ssh.AgentKey{
+						Name:       c.Name,
+						PrivateKey: []byte(c.PrivateKey),
+						Passphrase: []byte(c.Passphrase),
+					})
+					seenKeyIDs[c.ID] = true
+				}
+			}
+			if cred.Type == "key" && strings.TrimSpace(cred.PrivateKey) != "" && !seenKeyIDs[cred.ID] {
+				agentKeys = append(agentKeys, ssh.AgentKey{
+					Name:       cred.Name,
+					PrivateKey: []byte(cred.PrivateKey),
+					Passphrase: []byte(cred.Passphrase),
+				})
+			}
+		}
+
 		hops = append(hops, ssh.Hop{
-			Host:       sess.Host,
-			Port:       sess.Port,
-			Username:   sess.Username,
-			Password:   cred.Password,
-			PrivateKey: []byte(cred.PrivateKey),
-			Passphrase: []byte(cred.Passphrase),
+			Host:         sess.Host,
+			Port:         sess.Port,
+			Username:     sess.Username,
+			Password:     cred.Password,
+			PrivateKey:   []byte(cred.PrivateKey),
+			Passphrase:   []byte(cred.Passphrase),
+			AgentForward: id == sessionID && sess.AgentForward,
+			AgentKeys:    agentKeys,
 		})
 		return nil
 	}

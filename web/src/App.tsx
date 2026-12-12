@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import {
   Activity,
   ArrowLeftRight,
+  Bell,
   ChevronDown,
   ChevronRight,
   Circle,
@@ -35,6 +36,7 @@ import {
   RefreshCw,
   RotateCcw,
   Rows,
+  ScrollText,
   Search,
   Server,
   ShieldCheck,
@@ -44,7 +46,10 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { loadAlertSettings, saveAlertSettings, type AlertSettings } from './alertConfig';
 import { api } from './api';
+import { AlertSettingsModal } from './components/AlertSettingsModal';
+import { AuditLogDrawer } from './components/AuditLogDrawer';
 import { BrandLogo } from './components/BrandLogo';
 import { CommandPaletteModal, type PaletteAction } from './components/CommandPaletteModal';
 import { ImportConfigModal } from './components/ImportConfigModal';
@@ -55,6 +60,7 @@ import { SessionModal } from './components/SessionModal';
 import { SessionReplayModal } from './components/SessionReplayModal';
 import { SftpDrawer } from './components/SftpDrawer';
 import { SnippetsDrawer } from './components/SnippetsDrawer';
+import { SnippetVariablesModal } from './components/SnippetVariablesModal';
 import { StorageSettingsModal } from './components/StorageSettingsModal';
 import { TerminalAppearancePopover } from './components/TerminalAppearancePopover';
 import { TerminalTab, type TerminalTabHandle } from './components/TerminalTab';
@@ -62,6 +68,7 @@ import { TunnelsDrawer } from './components/TunnelsDrawer';
 import { VaultModal } from './components/VaultModal';
 import { resolveEnvironment } from './envTheme';
 import { formatDuration } from './sessionRecorder';
+import { extractSnippetVars } from './snippetVars';
 import {
   loadTerminalSettings,
   saveTerminalSettings,
@@ -84,6 +91,8 @@ type ToolbarItemId =
   | 'recording'
   | 'replay'
   | 'stats'
+  | 'alerts'
+  | 'audit'
   | 'theme'
   | 'tunnels'
   | 'find'
@@ -99,6 +108,8 @@ const ALL_TOOLBAR_IDS: ToolbarItemId[] = [
   'recording',
   'replay',
   'stats',
+  'alerts',
+  'audit',
   'theme',
   'tunnels',
   'find',
@@ -110,6 +121,19 @@ interface TabRecordingState {
   isRecording: boolean;
   hasRecording: boolean;
   startedAtMs: number | null;
+}
+
+interface TabAlertState {
+  count: number;
+  kind: 'bell' | 'pattern';
+  detail: string;
+}
+
+interface AlertBannerToast {
+  tabId: string;
+  tabTitle: string;
+  kind: 'bell' | 'pattern';
+  detail: string;
 }
 
 interface TabContextMenuState {
@@ -241,6 +265,19 @@ export default function App() {
   const [terminalSettings, setTerminalSettings] = useState<TerminalSettings>(loadTerminalSettings);
   const [showAppearanceModal, setShowAppearanceModal] = useState(false);
 
+  // Background output alerts configuration & unread per-tab alert state
+  const [alertSettings, setAlertSettings] = useState<AlertSettings>(loadAlertSettings);
+  const [showAlertModal, setShowAlertModal] = useState(false);
+  const [tabAlerts, setTabAlerts] = useState<Record<string, TabAlertState>>({});
+  const [alertToast, setAlertToast] = useState<AlertBannerToast | null>(null);
+
+  // Parameterized snippet prompt modal state
+  const [pendingSnippetVars, setPendingSnippetVars] = useState<{
+    title: string;
+    command: string;
+    autoEnter: boolean;
+  } | null>(null);
+
   const [telemetryEnabled, setTelemetryEnabled] = useState<boolean>(() =>
     loadBoolStorage(TELEMETRY_ENABLED_KEY, true)
   );
@@ -279,8 +316,9 @@ export default function App() {
   const toolsMenuRef = useRef<HTMLDivElement | null>(null);
   const toolsBtnRef = useRef<HTMLButtonElement | null>(null);
   const tabMenuRef = useRef<HTMLDivElement | null>(null);
+  const alertToastTimerRef = useRef<number | null>(null);
 
-  const [rightDrawer, setRightDrawer] = useState<'none' | 'sftp' | 'snippets' | 'tunnels'>('none');
+  const [rightDrawer, setRightDrawer] = useState<'none' | 'sftp' | 'snippets' | 'tunnels' | 'audit'>('none');
   const [broadcastMode, setBroadcastMode] = useState(false);
 
   const [showPalette, setShowPalette] = useState(false);
@@ -295,6 +333,47 @@ export default function App() {
   const notify = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(''), 3000);
+  };
+
+  const clearTabAlert = useCallback((tabId: string) => {
+    setTabAlerts((prev) => {
+      if (!prev[tabId]) return prev;
+      const next = { ...prev };
+      delete next[tabId];
+      return next;
+    });
+    setAlertToast((prev) => (prev && prev.tabId === tabId ? null : prev));
+  }, []);
+
+  const handleBackgroundAlert = useCallback(
+    (tabId: string, tabTitle: string, alert: { kind: 'bell' | 'pattern'; detail: string }) => {
+      setTabAlerts((prev) => ({
+        ...prev,
+        [tabId]: {
+          count: (prev[tabId]?.count || 0) + 1,
+          kind: alert.kind,
+          detail: alert.detail,
+        },
+      }));
+      setAlertToast({
+        tabId,
+        tabTitle,
+        kind: alert.kind,
+        detail: alert.detail,
+      });
+      if (alertToastTimerRef.current !== null) {
+        window.clearTimeout(alertToastTimerRef.current);
+      }
+      alertToastTimerRef.current = window.setTimeout(() => {
+        setAlertToast(null);
+      }, 6500);
+    },
+    []
+  );
+
+  const updateAlertSettings = (next: AlertSettings) => {
+    setAlertSettings(next);
+    saveAlertSettings(next);
   };
 
   const updateSidebarOpen = useCallback((next: boolean) => {
@@ -481,6 +560,7 @@ export default function App() {
       setCredentials([]);
       setTabs([]);
       setRecordingByTab({});
+      setTabAlerts({});
       setActiveTabId(null);
       setPaneTabIds([]);
       setLayoutMode('single');
@@ -501,6 +581,7 @@ export default function App() {
       setCredentials([]);
       setTabs([]);
       setRecordingByTab({});
+      setTabAlerts({});
       setActiveTabId(null);
       setPaneTabIds([]);
       setLayoutMode('single');
@@ -563,6 +644,7 @@ export default function App() {
 
   const selectTab = (tabId: string) => {
     setActiveTabId(tabId);
+    clearTabAlert(tabId);
     if (layoutMode === 'single') {
       setPaneTabIds([tabId]);
       return;
@@ -641,6 +723,7 @@ export default function App() {
 
   const maximizePane = (tabId: string) => {
     setActiveTabId(tabId);
+    clearTabAlert(tabId);
     setPaneTabIds([tabId]);
     setLayoutMode('single');
   };
@@ -652,6 +735,11 @@ export default function App() {
       delete tabRefs.current[id];
     }
     setRecordingByTab((prev) => {
+      const next = { ...prev };
+      for (const id of idsToClose) delete next[id];
+      return next;
+    });
+    setTabAlerts((prev) => {
       const next = { ...prev };
       for (const id of idsToClose) delete next[id];
       return next;
@@ -716,6 +804,7 @@ export default function App() {
       return other ? [other, tabId] : [tabId];
     });
     setActiveTabId(tabId);
+    clearTabAlert(tabId);
     setTabContextMenu(null);
   };
 
@@ -756,7 +845,7 @@ export default function App() {
     [tabs]
   );
 
-  const handleRunSnippet = (command: string, autoEnter: boolean, label: string) => {
+  const executeResolvedSnippet = (command: string, autoEnter: boolean, label: string) => {
     const normalized = command.replace(/\r?\n/g, '\r');
     const payload = autoEnter ? normalized + '\r' : normalized;
 
@@ -767,6 +856,19 @@ export default function App() {
       tabRefs.current[activeTabId]?.sendRaw(payload);
       tabRefs.current[activeTabId]?.focus();
     }
+  };
+
+  const handleRunSnippet = (command: string, autoEnter: boolean, label: string) => {
+    const vars = extractSnippetVars(command);
+    if (vars.length > 0) {
+      setPendingSnippetVars({
+        title: label,
+        command,
+        autoEnter,
+      });
+      return;
+    }
+    executeResolvedSnippet(command, autoEnter, label);
   };
 
   const handleToggleTunnel = async (tun: TunnelItem) => {
@@ -788,6 +890,7 @@ export default function App() {
     await api.lockVault();
     setTabs([]);
     setRecordingByTab({});
+    setTabAlerts({});
     setActiveTabId(null);
     setPaneTabIds([]);
     setLayoutMode('single');
@@ -801,6 +904,7 @@ export default function App() {
     await api.logout();
     setTabs([]);
     setRecordingByTab({});
+    setTabAlerts({});
     setActiveTabId(null);
     setPaneTabIds([]);
     setLayoutMode('single');
@@ -834,6 +938,10 @@ export default function App() {
   const activeTab = tabs.find((t) => t.tabId === activeTabId) || null;
   const activeTabTitle = activeTab ? activeTab.customTitle || activeTab.session.name : '';
   const activeRec = activeTab ? recordingByTab[activeTab.tabId] : undefined;
+  const totalUnreadAlerts = useMemo(
+    () => Object.values(tabAlerts).reduce((acc, item) => acc + item.count, 0),
+    [tabAlerts]
+  );
 
   const paletteActions = useMemo<PaletteAction[]>(() => {
     const list: PaletteAction[] = [
@@ -854,6 +962,20 @@ export default function App() {
           : 'Dock session manager permanently beside terminals',
         keywords: 'pin unpin dock float sidebar',
         onSelect: toggleSidebarPin,
+      },
+      {
+        id: 'open-audit-log',
+        label: 'View Activity & Connection Audit Log',
+        subtitle: 'Inspect timestamped SSH connections, SFTP edits, and config changes',
+        keywords: 'audit history logs security trail',
+        onSelect: () => setRightDrawer('audit'),
+      },
+      {
+        id: 'output-alerts',
+        label: 'Configure Background Output Alerts & Bell',
+        subtitle: 'Notify when background tabs emit a bell or match error keywords',
+        keywords: 'bell alert notify pattern error oomkilled',
+        onSelect: () => setShowAlertModal(true),
       },
       {
         id: 'open-replay-modal',
@@ -919,6 +1041,19 @@ export default function App() {
         onSelect: handleLock,
       },
     ];
+
+    if (totalUnreadAlerts > 0) {
+      list.unshift({
+        id: 'clear-tab-alerts',
+        label: `Clear All Unread Tab Alerts (${totalUnreadAlerts})`,
+        subtitle: 'Dismiss background terminal bell and pattern badges',
+        keywords: 'dismiss clear bell alerts',
+        onSelect: () => {
+          setTabAlerts({});
+          setAlertToast(null);
+        },
+      });
+    }
 
     if (activeTab) {
       list.unshift(
@@ -1057,6 +1192,7 @@ export default function App() {
     activeTabTitle,
     activeRec?.isRecording,
     activeRec?.hasRecording,
+    totalUnreadAlerts,
   ]);
 
   const groupedSessions = useMemo(() => {
@@ -1253,7 +1389,7 @@ export default function App() {
         {
           id: 'snippets',
           label: 'Command Snippets',
-          subtitle: 'Saved multi-line commands & macros',
+          subtitle: 'Saved multi-line commands & {{var}} templates',
           icon: <Code2 className="h-4 w-4 text-indigo-400" />,
           active: rightDrawer === 'snippets',
           disabled: !activeTab,
@@ -1264,8 +1400,8 @@ export default function App() {
         },
         {
           id: 'sftp',
-          label: 'SFTP File Browser',
-          subtitle: 'Upload, download & browse remote directories',
+          label: 'SFTP File Browser & Editor',
+          subtitle: 'Edit remote configs, drag-drop upload & browse files',
           icon: <HardDrive className="h-4 w-4 text-sky-400" />,
           active: rightDrawer === 'sftp',
           disabled: !activeTab,
@@ -1334,6 +1470,29 @@ export default function App() {
       title: 'Workspace & Appearance',
       items: [
         {
+          id: 'audit',
+          label: 'Activity & Connection Audit Log',
+          subtitle: 'Timestamped SSH, SFTP & configuration history',
+          icon: <ScrollText className="h-4 w-4 text-emerald-400" />,
+          active: rightDrawer === 'audit',
+          onTrigger: () => {
+            setRightDrawer((d) => (d === 'audit' ? 'none' : 'audit'));
+            setShowToolsMenu(false);
+          },
+        },
+        {
+          id: 'alerts',
+          label: 'Background Output Alerts',
+          subtitle: 'Terminal bell & error keyword notifications',
+          icon: <Bell className="h-4 w-4 text-amber-400" />,
+          active: alertSettings.enabled,
+          badge: totalUnreadAlerts > 0 ? `${totalUnreadAlerts} new` : alertSettings.enabled ? 'ON' : 'OFF',
+          onTrigger: () => {
+            setShowAlertModal(true);
+            setShowToolsMenu(false);
+          },
+        },
+        {
           id: 'theme',
           label: 'Terminal Theme & Font',
           subtitle: 'Color schemes, font family, size & cursor',
@@ -1358,6 +1517,7 @@ export default function App() {
   ];
 
   const menuHasActiveBadge =
+    totalUnreadAlerts > 0 ||
     (!isPinned('tunnels') && activeTunnelCount > 0) ||
     (!isPinned('recording') && !!activeRec?.isRecording) ||
     (!isPinned('broadcast') && broadcastMode);
@@ -1620,7 +1780,7 @@ export default function App() {
                                   {sess.username}@{sess.host}
                                   {sess.jump_host_ids?.length
                                     ? ` (${sess.jump_host_ids.length} hop)`
-                                    : ''}
+                                    : ''}{sess.agent_forward ? ' • -A' : ''}
                                 </div>
                               </div>
                             </div>
@@ -1696,6 +1856,7 @@ export default function App() {
                 const focused = t.tabId === activeTabId;
                 const inSplit = isSplit && visiblePaneIds.includes(t.tabId);
                 const isRec = !!recordingByTab[t.tabId]?.isRecording;
+                const tabAlert = tabAlerts[t.tabId];
                 const envMeta = resolveEnvironment(t.session);
                 const label = t.customTitle || t.session.name;
                 const isDropTarget = dragOverTabId === t.tabId && draggedTabId !== t.tabId;
@@ -1742,7 +1903,11 @@ export default function App() {
                       setTabContextMenu({ tabId: t.tabId, x: clampedX, y: clampedY });
                     }}
                     onClick={() => selectTab(t.tabId)}
-                    title={`${label} (${t.session.username}@${t.session.host}) — Right-click for tab options, drag to reorder`}
+                    title={
+                      tabAlert
+                        ? `${label} — Alert: ${tabAlert.detail}`
+                        : `${label} (${t.session.username}@${t.session.host}) — Right-click for tab options, drag to reorder`
+                    }
                     className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-xs cursor-pointer border transition-colors select-none ${
                       envMeta ? envMeta.tabTopBorderClass : ''
                     } ${isDropTarget ? 'border-l-2 border-l-cyan-400' : ''} ${
@@ -1752,6 +1917,8 @@ export default function App() {
                         ? broadcastMode
                           ? 'border-amber-500/50 bg-slate-800 text-white'
                           : 'border-indigo-500/50 bg-slate-800 text-white'
+                        : tabAlert
+                        ? 'border-amber-500/60 bg-amber-500/10 text-amber-100'
                         : inSplit
                         ? 'border-cyan-500/30 bg-slate-800/60 text-slate-200'
                         : 'border-transparent text-slate-400 hover:bg-slate-800/40 hover:text-slate-200'
@@ -1763,6 +1930,8 @@ export default function App() {
                           ? 'text-amber-400'
                           : focused
                           ? 'text-emerald-400'
+                          : tabAlert
+                          ? 'text-amber-400'
                           : inSplit
                           ? 'text-cyan-400'
                           : 'text-slate-500'
@@ -1774,6 +1943,18 @@ export default function App() {
                         className={`rounded border px-1 py-0 text-[9px] font-mono font-semibold ${envMeta.badgeClass}`}
                       >
                         {envMeta.shortLabel}
+                      </span>
+                    )}
+                    {tabAlert && (
+                      <span
+                        className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0 font-mono text-[9px] font-bold animate-pulse ${
+                          tabAlert.kind === 'pattern'
+                            ? 'bg-rose-500/30 text-rose-200 border border-rose-500/50'
+                            : 'bg-amber-500/30 text-amber-200 border border-amber-500/50'
+                        }`}
+                      >
+                        <Bell className="h-2.5 w-2.5" />
+                        {tabAlert.count}
                       </span>
                     )}
                     {isRec && (
@@ -1920,6 +2101,34 @@ export default function App() {
                 title="Toggle Live Host Health Footer Bar"
               >
                 <Activity className="h-3.5 w-3.5" /> Stats
+              </button>
+            )}
+
+            {isPinned('alerts') && (
+              <button
+                onClick={() => setShowAlertModal(true)}
+                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
+                  alertSettings.enabled
+                    ? 'border-amber-500/40 bg-amber-500/15 text-amber-300 hover:text-white'
+                    : 'border-slate-700 bg-slate-800/60 text-slate-400 hover:text-white'
+                }`}
+                title="Configure Background Tab Output Alerts & Bell"
+              >
+                <Bell className="h-3.5 w-3.5" /> Alerts
+              </button>
+            )}
+
+            {isPinned('audit') && (
+              <button
+                onClick={() => setRightDrawer((d) => (d === 'audit' ? 'none' : 'audit'))}
+                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
+                  rightDrawer === 'audit'
+                    ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
+                    : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:text-white'
+                }`}
+                title="Open Activity & Connection Audit Log"
+              >
+                <ScrollText className="h-3.5 w-3.5 text-emerald-400" /> Audit
               </button>
             )}
 
@@ -2320,6 +2529,7 @@ export default function App() {
                   const paneIndex = visiblePaneIds.indexOf(t.tabId);
                   const isVisible = paneIndex !== -1;
                   const envMeta = resolveEnvironment(t.session);
+                  const label = t.customTitle || t.session.name;
                   return (
                     <TerminalTab
                       key={t.tabId}
@@ -2336,13 +2546,18 @@ export default function App() {
                           : undefined
                       }
                       splitMode={isSplit}
-                      sessionLabel={t.customTitle || t.session.name}
+                      sessionLabel={label}
                       sessionSubtitle={`${t.session.username}@${t.session.host}`}
                       settings={terminalSettings}
+                      alertSettings={alertSettings}
                       telemetryEnabled={telemetryEnabled}
                       broadcastMode={broadcastMode}
                       onBroadcastData={broadcastData}
-                      onFocusPane={() => setActiveTabId(t.tabId)}
+                      onBackgroundAlert={(alert) => handleBackgroundAlert(t.tabId, label, alert)}
+                      onFocusPane={() => {
+                        setActiveTabId(t.tabId);
+                        clearTabAlert(t.tabId);
+                      }}
                       onMaximizePane={() => maximizePane(t.tabId)}
                       onRemovePane={() => removePaneFromSplit(t.tabId)}
                       onRecordingStateChange={(recState) =>
@@ -2353,7 +2568,47 @@ export default function App() {
                 })}
               </>
             )}
+
+            {/* Background Tab Alert Jump Toast */}
+            {alertToast && (
+              <div className="fixed bottom-11 right-5 z-40 flex items-center gap-3 rounded-xl border border-amber-500/40 bg-slate-900/95 px-3.5 py-2.5 shadow-2xl shadow-black/80 backdrop-blur-md max-w-md">
+                <div
+                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
+                    alertToast.kind === 'pattern'
+                      ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                      : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                  }`}
+                >
+                  <Bell className="h-4 w-4 animate-bounce" />
+                </div>
+                <div className="min-w-0 flex-1 text-xs">
+                  <div className="font-semibold text-white truncate">{alertToast.tabTitle}</div>
+                  <div className="font-mono text-[11px] text-slate-300 truncate">
+                    {alertToast.detail}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => selectTab(alertToast.tabId)}
+                  className="shrink-0 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-500"
+                >
+                  Switch
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAlertToast(null)}
+                  className="shrink-0 text-slate-400 hover:text-white"
+                  title="Dismiss"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
           </div>
+
+          {rightDrawer === 'audit' && (
+            <AuditLogDrawer onClose={() => setRightDrawer('none')} />
+          )}
 
           {rightDrawer === 'tunnels' && (
             <TunnelsDrawer
@@ -2380,6 +2635,30 @@ export default function App() {
           )}
         </div>
       </main>
+
+      {pendingSnippetVars && (
+        <SnippetVariablesModal
+          title={pendingSnippetVars.title}
+          commandTemplate={pendingSnippetVars.command}
+          autoEnter={pendingSnippetVars.autoEnter}
+          broadcastMode={broadcastMode}
+          openTabCount={tabs.length}
+          onExecute={(resolved, sendEnter) => {
+            const title = pendingSnippetVars.title;
+            setPendingSnippetVars(null);
+            executeResolvedSnippet(resolved, sendEnter, title);
+          }}
+          onClose={() => setPendingSnippetVars(null)}
+        />
+      )}
+
+      {showAlertModal && (
+        <AlertSettingsModal
+          settings={alertSettings}
+          onChange={updateAlertSettings}
+          onClose={() => setShowAlertModal(false)}
+        />
+      )}
 
       {status.authenticated && status.unlocked && showPalette && (
         <CommandPaletteModal

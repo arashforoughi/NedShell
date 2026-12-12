@@ -9,13 +9,23 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 )
 
+type AgentKey struct {
+	Name         string
+	PrivateKey   []byte
+	Passphrase   []byte
+	AgentForward bool
+	AgentKeys    []AgentKey
+}
+
 type Hop struct {
-	Host       string
-	Port       int
-	Username   string
-	Password   string
-	PrivateKey []byte
-	Passphrase []byte
+	Host         string
+	Port         int
+	Username     string
+	Password     string
+	PrivateKey   []byte
+	Passphrase   []byte
+	AgentForward bool
+	AgentKeys    []AgentKey
 }
 
 func buildClientConfig(h Hop, hostKeyCallback gossh.HostKeyCallback) (*gossh.ClientConfig, error) {

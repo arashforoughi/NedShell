@@ -12,6 +12,7 @@ import (
 
 	"github.com/coder/websocket"
 	gossh "golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 )
 
 type controlMsg struct {
@@ -156,6 +157,32 @@ func ServeTerminalWS(
 	stderr, err := session.StderrPipe()
 	if err != nil {
 		return
+	}
+
+	if len(hops) > 0 && hops[len(hops)-1].AgentForward {
+		targetHop := hops[len(hops)-1]
+		keyring := agent.NewKeyring()
+		for _, ak := range targetHop.AgentKeys {
+			if len(ak.PrivateKey) == 0 {
+				continue
+			}
+			var rawKey any
+			var parseErr error
+			if len(ak.Passphrase) > 0 {
+				rawKey, parseErr = gossh.ParseRawPrivateKeyWithPassphrase(ak.PrivateKey, ak.Passphrase)
+			} else {
+				rawKey, parseErr = gossh.ParseRawPrivateKey(ak.PrivateKey)
+			}
+			if parseErr == nil && rawKey != nil {
+				_ = keyring.Add(agent.AddedKey{
+					PrivateKey: rawKey,
+					Comment:    ak.Name,
+				})
+			}
+		}
+		if fwdErr := agent.ForwardToAgent(client, keyring); fwdErr == nil {
+			_ = agent.RequestAgentForwarding(session)
+		}
 	}
 
 	if err := session.Shell(); err != nil {

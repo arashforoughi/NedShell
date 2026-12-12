@@ -1,4 +1,4 @@
-import type { StorageConfig, StorageConfigPayload } from "./types";
+import type {StorageConfig, StorageConfigPayload, AuditEvent } from "./types";
 import type {
   CredentialMeta,
   CredentialPayload,
@@ -219,7 +219,7 @@ export const api = {
     password?: string;
     private_key?: string;
     passphrase?: string;
-    jump_host_ids?: string[];
+    jump_host_ids?: string[]; agent_forward?: boolean;
   }) =>
     request<Session>('/api/sessions/quick', {
       method: 'POST',
@@ -243,4 +243,73 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+
+  async sftpBrowse(sessionId: string, dirPath: string): Promise<{
+    cwd: string;
+    entries: Array<{
+      name: string;
+      path: string;
+      size: number;
+      mode: string;
+      octal_mode?: string;
+      is_dir: boolean;
+      mod_time?: string;
+    }>;
+  }> {
+    const q = new URLSearchParams({ path: dirPath });
+    const res = await fetch(`/api/sftp/${encodeURIComponent(sessionId)}/list?${q.toString()}`);
+    if (!res.ok) throw new Error(await res.text());
+    return res.json();
+  },
+
+  sftpFileDownloadUrl(sessionId: string, filePath: string): string {
+    const q = new URLSearchParams({ path: filePath });
+    return `/api/sftp/${encodeURIComponent(sessionId)}/download?${q.toString()}`;
+  },
+
+  sftpUploadWithProgress(
+    sessionId: string,
+    dirPath: string,
+    file: File,
+    onProgress: (pct: number) => void
+  ): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const q = new URLSearchParams({ path: dirPath });
+      const form = new FormData();
+      form.append("file", file);
+
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", `/api/sftp/${encodeURIComponent(sessionId)}/upload?${q.toString()}`);
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          onProgress(Math.min(100, Math.round((ev.loaded / ev.total) * 100)));
+        }
+      };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          onProgress(100);
+          resolve();
+        } else {
+          reject(new Error(xhr.responseText || `Upload failed (${xhr.status})`));
+        }
+      };
+      xhr.onerror = () => reject(new Error("Network error during SFTP upload"));
+      xhr.send(form);
+    });
+  },
+
+  async getAuditLogs(category = "all", q = ""): Promise<{ events: AuditEvent[] }> {
+    const params = new URLSearchParams();
+    if (category && category !== "all") params.set("category", category);
+    if (q.trim()) params.set("q", q.trim());
+    const qs = params.toString();
+    const res = await fetch(qs ? `/api/audit?${qs}` : "/api/audit");
+    if (!res.ok) throw new Error(await res.text());
+    return res.json();
+  },
+
+  async clearAuditLogs(): Promise<void> {
+    const res = await fetch("/api/audit", { method: "DELETE" });
+    if (!res.ok) throw new Error(await res.text());
+  },
 };
