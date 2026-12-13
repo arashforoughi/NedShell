@@ -131,6 +131,41 @@ export const api = {
       body: JSON.stringify(session),
     }),
 
+  reorderSessions: (sessions: Session[]) =>
+    request<{ ok: boolean }>('/api/sessions/reorder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessions }),
+    }),
+
+  createFolder: (name: string) =>
+    request<{ id: string; name: string }>('/api/folders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    }),
+
+  renameFolder: (oldName: string, newName: string) =>
+    request<{ ok: boolean }>('/api/folders/rename', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ old_name: oldName, new_name: newName }),
+    }),
+
+  dissolveFolder: (name: string) =>
+    request<{ ok: boolean }>('/api/folders/dissolve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    }),
+
+  reorderFolders: (folders: string[]) =>
+    request<{ ok: boolean }>('/api/folders/reorder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ folders }),
+    }),
+
   deployPublicKey: (
     sessionId: string,
     payload: { credential_id: string; switch_credential: boolean }

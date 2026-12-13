@@ -19,6 +19,9 @@ type Session struct {
 	Environment  string   `json:"environment,omitempty"`
 	AgentForward bool     `json:"agent_forward,omitempty"`
 	Favorite     bool     `json:"favorite,omitempty"`
+	Protocol     string   `json:"protocol,omitempty"`
+	Domain       string   `json:"domain,omitempty"`
+	IgnoreCert   bool     `json:"ignore_cert,omitempty"`
 }
 
 type Snippet struct {

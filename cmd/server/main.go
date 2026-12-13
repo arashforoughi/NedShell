@@ -294,6 +294,91 @@ func main() {
 		writeJSON(w, http.StatusOK, sess)
 	})
 
+	mux.HandleFunc("POST /api/folders", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		folder, err := store.CreateFolder(req.Name)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		auditLog.Record("config", "folder.create", folder.Name, "created folder", "ok")
+		autoPush("chore(folders): create " + folder.Name)
+		writeJSON(w, http.StatusOK, folder)
+	})
+
+	mux.HandleFunc("POST /api/folders/rename", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			OldName string `json:"old_name"`
+			NewName string `json:"new_name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := store.RenameFolder(req.OldName, req.NewName); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		auditLog.Record("config", "folder.rename", req.NewName, fmt.Sprintf("renamed from %s", req.OldName), "ok")
+		autoPush("chore(folders): rename " + req.OldName + " -> " + req.NewName)
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/folders/dissolve", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := store.DissolveFolder(req.Name); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		auditLog.Record("config", "folder.dissolve", req.Name, "ungrouped servers to General", "ok")
+		autoPush("chore(folders): dissolve " + req.Name)
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/folders/reorder", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Folders []string `json:"folders"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := store.ReorderFolders(req.Folders); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		autoPush("chore(folders): reorder folders")
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/sessions/reorder", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Sessions []model.Session `json:"sessions"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := store.ReorderSessions(req.Sessions); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		autoPush("chore(sessions): reorder servers")
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
 	mux.HandleFunc("POST /api/sessions/{id}/copy-id", func(w http.ResponseWriter, r *http.Request) {
 		if !store.IsUnlocked() {
 			writeErr(w, http.StatusLocked, vault.ErrVaultLocked)
@@ -727,6 +812,83 @@ func main() {
 		startedAt := time.Now()
 		ssh.ServeTerminalWS(w, r, hops, knownHosts.Verify, allowedOrigins, termRegistry, store.Touch)
 		auditLog.Record("ssh", "session.disconnect", targetLabel, fmt.Sprintf("duration=%s", time.Since(startedAt).Round(time.Second)), "ok")
+	})
+
+	// --- VNC / RDP Credential Secret ---
+	mux.HandleFunc("GET /api/sessions/{id}/desktop-secret", func(w http.ResponseWriter, r *http.Request) {
+		target, err := store.ResolveRemoteDesktopTarget(r.PathValue("id"))
+		if err != nil {
+			if err == vault.ErrVaultLocked {
+				writeErr(w, http.StatusLocked, err)
+			} else {
+				writeErr(w, http.StatusBadRequest, err)
+			}
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{
+			"password": target.Password,
+		})
+	})
+
+	// --- Interactive Web VNC (noVNC <-> RFB/TCP or SSH Jump Chain) ---
+	mux.HandleFunc("GET /api/ws/vnc/{id}", func(w http.ResponseWriter, r *http.Request) {
+		target, err := store.ResolveRemoteDesktopTarget(r.PathValue("id"))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		targetLabel := fmt.Sprintf("%s:%d", target.Session.Host, target.Session.Port)
+		auditLog.Record("vnc", "session.connect", targetLabel, fmt.Sprintf("jumps=%d", len(target.JumpHops)), "ok")
+		startedAt := time.Now()
+		ssh.ServeVNCWS(
+			w,
+			r,
+			target.Session.Host,
+			target.Session.Port,
+			target.JumpHops,
+			knownHosts.Verify,
+			allowedOrigins,
+			termRegistry,
+			store.Touch,
+		)
+		auditLog.Record("vnc", "session.disconnect", targetLabel, fmt.Sprintf("duration=%s", time.Since(startedAt).Round(time.Second)), "ok")
+	})
+
+	// --- Interactive Web RDP (Guacamole <-> guacd or SSH Jump Chain) ---
+	mux.HandleFunc("GET /api/ws/rdp/{id}", func(w http.ResponseWriter, r *http.Request) {
+		target, err := store.ResolveRemoteDesktopTarget(r.PathValue("id"))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		width, _ := strconv.Atoi(r.URL.Query().Get("width"))
+		height, _ := strconv.Atoi(r.URL.Query().Get("height"))
+		dpi, _ := strconv.Atoi(r.URL.Query().Get("dpi"))
+
+		targetLabel := fmt.Sprintf("%s@%s:%d", target.Session.Username, target.Session.Host, target.Session.Port)
+		auditLog.Record("rdp", "session.connect", targetLabel, fmt.Sprintf("jumps=%d", len(target.JumpHops)), "ok")
+		startedAt := time.Now()
+		ssh.ServeRDPWS(
+			w,
+			r,
+			ssh.RDPConnectParams{
+				Host:       target.Session.Host,
+				Port:       target.Session.Port,
+				Username:   target.Session.Username,
+				Password:   target.Password,
+				Domain:     target.Session.Domain,
+				IgnoreCert: target.Session.IgnoreCert,
+				Width:      width,
+				Height:     height,
+				DPI:        dpi,
+				JumpHops:   target.JumpHops,
+			},
+			knownHosts.Verify,
+			allowedOrigins,
+			termRegistry,
+			store.Touch,
+		)
+		auditLog.Record("rdp", "session.disconnect", targetLabel, fmt.Sprintf("duration=%s", time.Since(startedAt).Round(time.Second)), "ok")
 	})
 
 	// --- Interactive Localhost PTY Terminal ---

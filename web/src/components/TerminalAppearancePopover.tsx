@@ -1,9 +1,11 @@
-import { Check, Palette, RotateCcw, X } from 'lucide-react';
+import { Check, LayoutTemplate, Link2, Palette, RotateCcw, Terminal, X } from 'lucide-react';
 import { useEscapeKey } from '../hooks/usePanelDismiss';
 import {
+  APP_THEMES,
   DEFAULT_TERMINAL_SETTINGS,
   FONT_OPTIONS,
   TERMINAL_THEMES,
+  type AppThemeId,
   type CursorStyleOption,
   type TerminalSettings,
   type TerminalThemeId,
@@ -25,13 +27,29 @@ export function TerminalAppearancePopover({
     onChange({ ...settings, ...patch });
   };
 
+  const selectAppTheme = (appThemeId: AppThemeId) => {
+    const preset = APP_THEMES[appThemeId];
+    onChange({
+      ...settings,
+      appTheme: appThemeId,
+      theme: settings.syncTerminalWithAppTheme ? preset.pairedTerminalTheme : settings.theme,
+    });
+  };
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4" data-modal-backdrop="true" onMouseDown={onClose}>
-      <div className="w-full max-w-md rounded-xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden" onMouseDown={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4"
+      data-modal-backdrop="true"
+      onMouseDown={onClose}
+    >
+      <div
+        className="w-full max-w-lg rounded-xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5 shrink-0">
           <div className="flex items-center gap-2">
-            <Palette className="h-4 w-4 text-cyan-400" />
-            <h2 className="text-sm font-semibold text-white">Terminal Appearance</h2>
+            <Palette className="h-4 w-4 text-indigo-400" />
+            <h2 className="text-sm font-semibold text-white">Workspace &amp; Terminal Theme</h2>
           </div>
           <div className="flex items-center gap-1.5">
             <button
@@ -52,28 +70,53 @@ export function TerminalAppearancePopover({
           </div>
         </div>
 
-        <div className="p-5 space-y-5">
-          {/* Color Theme */}
-          <div>
-            <label className="block text-xs font-medium text-slate-400 mb-2">Color Theme</label>
-            <div className="grid grid-cols-1 gap-2">
-              {(Object.keys(TERMINAL_THEMES) as TerminalThemeId[]).map((id) => {
-                const preset = TERMINAL_THEMES[id];
-                const selected = settings.theme === id;
+        <div className="p-5 space-y-5 overflow-y-auto">
+          {/* App-Wide Workspace Theme */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <label className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-300">
+                <LayoutTemplate className="h-3.5 w-3.5 text-indigo-400" />
+                <span>Application Theme</span>
+              </label>
+              <label className="flex items-center gap-1.5 text-[11px] text-slate-400 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={settings.syncTerminalWithAppTheme}
+                  onChange={(e) => {
+                    const sync = e.target.checked;
+                    onChange({
+                      ...settings,
+                      syncTerminalWithAppTheme: sync,
+                      theme: sync
+                        ? APP_THEMES[settings.appTheme].pairedTerminalTheme
+                        : settings.theme,
+                    });
+                  }}
+                  className="rounded border-slate-700 bg-slate-950 text-indigo-500"
+                />
+                <Link2 className="h-3 w-3 text-indigo-400" />
+                <span>Sync terminal palette</span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {(Object.keys(APP_THEMES) as AppThemeId[]).map((id) => {
+                const preset = APP_THEMES[id];
+                const selected = settings.appTheme === id;
                 return (
                   <button
                     key={id}
                     type="button"
-                    onClick={() => update({ theme: id })}
+                    onClick={() => selectAppTheme(id)}
                     className={`flex items-center justify-between rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
                       selected
-                        ? 'border-indigo-500 bg-indigo-500/15 text-white'
+                        ? 'border-indigo-500 bg-indigo-500/15 text-slate-100'
                         : 'border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-700'
                     }`}
                   >
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
                       <span
-                        className="flex items-center gap-1 rounded border border-slate-700/80 px-1.5 py-1"
+                        className="flex shrink-0 items-center gap-1 rounded border border-slate-700/80 px-1.5 py-1"
                         style={{ backgroundColor: preset.swatches[0] }}
                       >
                         <span
@@ -85,9 +128,58 @@ export function TerminalAppearancePopover({
                           style={{ backgroundColor: preset.swatches[2] }}
                         />
                       </span>
-                      <span className="font-medium">{preset.name}</span>
+                      <div className="min-w-0">
+                        <div className="font-medium truncate">{preset.name}</div>
+                        <div className="text-[10px] text-slate-400 truncate">
+                          {preset.description}
+                        </div>
+                      </div>
                     </div>
-                    {selected && <Check className="h-4 w-4 text-indigo-400" />}
+                    {selected && <Check className="h-4 w-4 shrink-0 text-indigo-400 ml-1" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Terminal Color Palette */}
+          <div className="space-y-2 border-t border-slate-800 pt-4">
+            <label className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-300">
+              <Terminal className="h-3.5 w-3.5 text-cyan-400" />
+              <span>Terminal Color Palette</span>
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {(Object.keys(TERMINAL_THEMES) as TerminalThemeId[]).map((id) => {
+                const preset = TERMINAL_THEMES[id];
+                const selected = settings.theme === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => update({ theme: id, syncTerminalWithAppTheme: false })}
+                    className={`flex items-center justify-between rounded-lg border px-3 py-1.5 text-left text-xs transition-colors ${
+                      selected
+                        ? 'border-indigo-500 bg-indigo-500/15 text-slate-100'
+                        : 'border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="flex shrink-0 items-center gap-1 rounded border border-slate-700/80 px-1.5 py-1"
+                        style={{ backgroundColor: preset.swatches[0] }}
+                      >
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ backgroundColor: preset.swatches[1] }}
+                        />
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ backgroundColor: preset.swatches[2] }}
+                        />
+                      </span>
+                      <span className="font-medium truncate">{preset.name}</span>
+                    </div>
+                    {selected && <Check className="h-3.5 w-3.5 shrink-0 text-indigo-400" />}
                   </button>
                 );
               })}
@@ -95,7 +187,7 @@ export function TerminalAppearancePopover({
           </div>
 
           {/* Font Family & Font Size */}
-          <div className="grid grid-cols-12 gap-3">
+          <div className="grid grid-cols-12 gap-3 border-t border-slate-800 pt-4">
             <div className="col-span-8">
               <label className="block text-xs font-medium text-slate-400 mb-1.5">Font Family</label>
               <select

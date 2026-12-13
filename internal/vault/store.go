@@ -208,7 +208,14 @@ func (s *Store) UpsertSession(sess model.Session) error {
 	defer s.mu.Unlock()
 
 	if sess.Port == 0 {
-		sess.Port = 22
+		switch strings.ToLower(strings.TrimSpace(sess.Protocol)) {
+		case "vnc":
+			sess.Port = 5900
+		case "rdp":
+			sess.Port = 3389
+		default:
+			sess.Port = 22
+		}
 	}
 	updated := false
 	for i, existing := range s.sessions.Sessions {
@@ -258,6 +265,192 @@ func (s *Store) DeleteSession(id string) error {
 		}
 	}
 	s.sessions.Sessions = filtered
+	return s.saveSessionsLocked()
+}
+
+func (s *Store) CreateFolder(name string) (model.Folder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return model.Folder{}, fmt.Errorf("folder name is required")
+	}
+	if strings.EqualFold(trimmed, "General") {
+		return model.Folder{ID: "general", Name: "General"}, nil
+	}
+	for _, f := range s.sessions.Folders {
+		if strings.EqualFold(strings.TrimSpace(f.Name), trimmed) {
+			return f, nil
+		}
+	}
+	folder := model.Folder{
+		ID:   fmt.Sprintf("fld_%d", time.Now().UnixNano()),
+		Name: trimmed,
+	}
+	s.sessions.Folders = append(s.sessions.Folders, folder)
+	if err := s.saveSessionsLocked(); err != nil {
+		return model.Folder{}, err
+	}
+	return folder, nil
+}
+
+func (s *Store) RenameFolder(oldName, newName string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	oldTrim := strings.TrimSpace(oldName)
+	newTrim := strings.TrimSpace(newName)
+	if oldTrim == "" || newTrim == "" {
+		return fmt.Errorf("both old and new folder names are required")
+	}
+	if strings.EqualFold(oldTrim, "General") {
+		return fmt.Errorf("cannot rename the default General folder")
+	}
+	if oldTrim == newTrim {
+		return nil
+	}
+
+	targetFolder := newTrim
+	if strings.EqualFold(newTrim, "General") {
+		targetFolder = ""
+	}
+
+	for i := range s.sessions.Sessions {
+		if strings.TrimSpace(s.sessions.Sessions[i].FolderID) == oldTrim {
+			s.sessions.Sessions[i].FolderID = targetFolder
+		}
+	}
+
+	nextFolders := make([]model.Folder, 0, len(s.sessions.Folders)+1)
+	hasTarget := targetFolder == ""
+	for _, f := range s.sessions.Folders {
+		fName := strings.TrimSpace(f.Name)
+		if fName == oldTrim {
+			if !hasTarget {
+				f.Name = targetFolder
+				nextFolders = append(nextFolders, f)
+				hasTarget = true
+			}
+			continue
+		}
+		if targetFolder != "" && strings.EqualFold(fName, targetFolder) {
+			if !hasTarget {
+				nextFolders = append(nextFolders, f)
+				hasTarget = true
+			}
+			continue
+		}
+		nextFolders = append(nextFolders, f)
+	}
+	if !hasTarget {
+		nextFolders = append(nextFolders, model.Folder{
+			ID:   fmt.Sprintf("fld_%d", time.Now().UnixNano()),
+			Name: targetFolder,
+		})
+	}
+	s.sessions.Folders = nextFolders
+	return s.saveSessionsLocked()
+}
+
+func (s *Store) DissolveFolder(name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || strings.EqualFold(trimmed, "General") {
+		return fmt.Errorf("cannot ungroup the default General folder")
+	}
+
+	for i := range s.sessions.Sessions {
+		if strings.TrimSpace(s.sessions.Sessions[i].FolderID) == trimmed {
+			s.sessions.Sessions[i].FolderID = ""
+		}
+	}
+
+	nextFolders := make([]model.Folder, 0, len(s.sessions.Folders))
+	for _, f := range s.sessions.Folders {
+		if strings.TrimSpace(f.Name) != trimmed {
+			nextFolders = append(nextFolders, f)
+		}
+	}
+	s.sessions.Folders = nextFolders
+	return s.saveSessionsLocked()
+}
+
+func (s *Store) ReorderFolders(folderNames []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	existingByName := make(map[string]model.Folder, len(s.sessions.Folders))
+	for _, f := range s.sessions.Folders {
+		key := strings.TrimSpace(f.Name)
+		if key != "" {
+			existingByName[key] = f
+		}
+	}
+
+	seen := make(map[string]bool, len(folderNames))
+	next := make([]model.Folder, 0, len(folderNames)+len(s.sessions.Folders))
+	for i, raw := range folderNames {
+		name := strings.TrimSpace(raw)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		if cur, ok := existingByName[name]; ok {
+			cur.Name = name
+			next = append(next, cur)
+		} else {
+			id := fmt.Sprintf("fld_%d_%d", time.Now().UnixNano(), i)
+			if strings.EqualFold(name, "General") {
+				id = "general"
+				name = "General"
+			}
+			next = append(next, model.Folder{
+				ID:   id,
+				Name: name,
+			})
+		}
+	}
+	for _, f := range s.sessions.Folders {
+		key := strings.TrimSpace(f.Name)
+		if key != "" && !seen[key] {
+			seen[key] = true
+			next = append(next, f)
+		}
+	}
+	s.sessions.Folders = next
+	return s.saveSessionsLocked()
+}
+
+func (s *Store) ReorderSessions(ordered []model.Session) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	existingByID := make(map[string]model.Session, len(s.sessions.Sessions))
+	for _, sess := range s.sessions.Sessions {
+		existingByID[sess.ID] = sess
+	}
+
+	seen := make(map[string]bool, len(ordered))
+	next := make([]model.Session, 0, len(s.sessions.Sessions))
+	for _, item := range ordered {
+		cur, ok := existingByID[item.ID]
+		if !ok || seen[item.ID] {
+			continue
+		}
+		seen[item.ID] = true
+		cur.FolderID = item.FolderID
+		cur.Favorite = item.Favorite
+		next = append(next, cur)
+	}
+	for _, sess := range s.sessions.Sessions {
+		if !seen[sess.ID] {
+			next = append(next, sess)
+		}
+	}
+	s.sessions.Sessions = next
 	return s.saveSessionsLocked()
 }
 
@@ -577,4 +770,102 @@ func (s *Store) Reload() error {
 		return err
 	}
 	return json.Unmarshal(data, &s.sessions)
+}
+
+type RemoteDesktopTarget struct {
+	Session  model.Session
+	Password string
+	JumpHops []ssh.Hop
+}
+
+// ResolveRemoteDesktopTarget resolves a VNC or RDP session along with its optional Vault password and SSH jump chain.
+func (s *Store) ResolveRemoteDesktopTarget(sessionID string) (RemoteDesktopTarget, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if !s.unlocked {
+		return RemoteDesktopTarget{}, ErrVaultLocked
+	}
+	s.lastActivity = time.Now()
+
+	sessMap := make(map[string]model.Session, len(s.sessions.Sessions))
+	for _, item := range s.sessions.Sessions {
+		sessMap[item.ID] = item
+	}
+
+	targetSess, ok := sessMap[sessionID]
+	if !ok {
+		targetSess, ok = lookupEphemeralSession(sessionID)
+		if !ok {
+			return RemoteDesktopTarget{}, fmt.Errorf("%w: %s", ErrSessionNotFound, sessionID)
+		}
+	}
+
+	var password string
+	if strings.TrimSpace(targetSess.CredentialID) != "" {
+		cred, ok := s.vault.Credentials[targetSess.CredentialID]
+		if !ok {
+			cred, ok = lookupEphemeralCred(targetSess.CredentialID)
+			if !ok {
+				return RemoteDesktopTarget{}, fmt.Errorf("%w: %s (for %s)", ErrCredentialMissing, targetSess.CredentialID, targetSess.Name)
+			}
+		}
+		password = cred.Password
+	}
+
+	visited := map[string]bool{sessionID: true}
+	var jumpHops []ssh.Hop
+
+	var visitJump func(id string) error
+	visitJump = func(id string) error {
+		if visited[id] {
+			return fmt.Errorf("circular jump_host_ids detected at %s", id)
+		}
+		visited[id] = true
+
+		js, ok := sessMap[id]
+		if !ok {
+			js, ok = lookupEphemeralSession(id)
+			if !ok {
+				return fmt.Errorf("%w: %s", ErrSessionNotFound, id)
+			}
+		}
+
+		for _, parentJump := range js.JumpHostIDs {
+			if err := visitJump(parentJump); err != nil {
+				return err
+			}
+		}
+
+		cred, ok := s.vault.Credentials[js.CredentialID]
+		if !ok {
+			cred, ok = lookupEphemeralCred(js.CredentialID)
+			if !ok {
+				return fmt.Errorf("%w: %s (for %s)", ErrCredentialMissing, js.CredentialID, js.Name)
+			}
+		}
+
+		jumpHops = append(jumpHops, ssh.Hop{
+			Name:       js.Name,
+			Host:       js.Host,
+			Port:       js.Port,
+			Username:   js.Username,
+			Password:   cred.Password,
+			PrivateKey: []byte(cred.PrivateKey),
+			Passphrase: []byte(cred.Passphrase),
+		})
+		return nil
+	}
+
+	for _, jid := range targetSess.JumpHostIDs {
+		if err := visitJump(jid); err != nil {
+			return RemoteDesktopTarget{}, err
+		}
+	}
+
+	return RemoteDesktopTarget{
+		Session:  targetSess,
+		Password: password,
+		JumpHops: jumpHops,
+	}, nil
 }

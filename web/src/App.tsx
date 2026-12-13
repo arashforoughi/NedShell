@@ -19,6 +19,7 @@ import { Activity,
   FileUp,
   Folder,
   FolderOpen,
+  FolderPlus,
   HardDrive,
   KeyRound,
   Layers,
@@ -27,6 +28,7 @@ import { Activity,
   LogOut,
   Menu,
   MinusSquare,
+  Monitor,
   MoreVertical,
   Palette,
   PanelLeft,
@@ -46,6 +48,7 @@ import { Activity,
   Square,
   Star,
   Terminal as TerminalIcon,
+  GripVertical,
   Trash2,
   X,
   Zap, } from 'lucide-react';
@@ -66,7 +69,9 @@ import { SnippetsDrawer } from './components/SnippetsDrawer';
 import { SnippetVariablesModal } from './components/SnippetVariablesModal';
 import { StorageSettingsModal } from './components/StorageSettingsModal';
 import { TerminalAppearancePopover } from './components/TerminalAppearancePopover';
+import { RdpTab } from './components/RdpTab';
 import { TerminalTab, type TerminalTabHandle } from './components/TerminalTab';
+import { VncTab } from './components/VncTab';
 import { TunnelsDrawer } from './components/TunnelsDrawer';
 import { VaultModal } from './components/VaultModal';
 import { parseSessionTags, resolveSessionTabTheme } from './envTheme';
@@ -77,12 +82,78 @@ import {
   saveTerminalSettings,
   type TerminalSettings,
 } from './terminalConfig';
-import type { CredentialMeta, OpenTab, Session, Snippet, TunnelItem, VaultStatus } from './types';
+import type { CredentialMeta, Folder as FolderItem, OpenTab, Session, Snippet, TunnelItem, VaultStatus } from './types';
 
 const COLLAPSED_FOLDERS_KEY = 'nedshell_collapsed_folders';
+
+const FOLDER_PALETTES = [
+  {
+    iconClosed: 'text-amber-400/90',
+    iconOpen: 'text-amber-400',
+    iconWrap: 'bg-amber-500/12 border-amber-500/30',
+    headerBg: 'bg-amber-500/[0.05] hover:bg-amber-500/[0.10] border-amber-500/20',
+    badge: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+  },
+  {
+    iconClosed: 'text-cyan-400/90',
+    iconOpen: 'text-cyan-400',
+    iconWrap: 'bg-cyan-500/12 border-cyan-500/30',
+    headerBg: 'bg-cyan-500/[0.05] hover:bg-cyan-500/[0.10] border-cyan-500/20',
+    badge: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
+  },
+  {
+    iconClosed: 'text-emerald-400/90',
+    iconOpen: 'text-emerald-400',
+    iconWrap: 'bg-emerald-500/12 border-emerald-500/30',
+    headerBg: 'bg-emerald-500/[0.05] hover:bg-emerald-500/[0.10] border-emerald-500/20',
+    badge: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+  },
+  {
+    iconClosed: 'text-violet-400/90',
+    iconOpen: 'text-violet-400',
+    iconWrap: 'bg-violet-500/12 border-violet-500/30',
+    headerBg: 'bg-violet-500/[0.05] hover:bg-violet-500/[0.10] border-violet-500/20',
+    badge: 'bg-violet-500/15 text-violet-300 border-violet-500/30',
+  },
+  {
+    iconClosed: 'text-sky-400/90',
+    iconOpen: 'text-sky-400',
+    iconWrap: 'bg-sky-500/12 border-sky-500/30',
+    headerBg: 'bg-sky-500/[0.05] hover:bg-sky-500/[0.10] border-sky-500/20',
+    badge: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
+  },
+  {
+    iconClosed: 'text-teal-400/90',
+    iconOpen: 'text-teal-400',
+    iconWrap: 'bg-teal-500/12 border-teal-500/30',
+    headerBg: 'bg-teal-500/[0.05] hover:bg-teal-500/[0.10] border-teal-500/20',
+    badge: 'bg-teal-500/15 text-teal-300 border-teal-500/30',
+  },
+];
+
+function getFolderStyle(folder: string) {
+  if (folder === 'General') {
+    return {
+      iconClosed: 'text-sky-400/90',
+      iconOpen: 'text-sky-400',
+      iconWrap: 'bg-sky-500/10 border-sky-500/25',
+      headerBg: 'bg-slate-800/50 hover:bg-slate-800/80 border-slate-700/60',
+      badge: 'bg-slate-800/95 text-slate-300 border-slate-700/80',
+    };
+  }
+  let hash = 0;
+  for (let i = 0; i < folder.length; i++) {
+    hash = (hash * 31 + folder.charCodeAt(i)) >>> 0;
+  }
+  return FOLDER_PALETTES[hash % FOLDER_PALETTES.length];
+}
 const TELEMETRY_ENABLED_KEY = 'nedshell_telemetry_enabled';
 const SIDEBAR_PINNED_KEY = 'nedshell_sidebar_pinned';
 const SIDEBAR_OPEN_KEY = 'nedshell_sidebar_open';
+const SIDEBAR_WIDTH_KEY = 'nedshell_sidebar_width';
+const DEFAULT_SIDEBAR_WIDTH = 288;
+const MIN_SIDEBAR_WIDTH = 220;
+const MAX_SIDEBAR_WIDTH = 560;
 const PINNED_TOOLBAR_KEY = 'nedshell_pinned_toolbar';
 
 type LayoutMode = 'single' | 'cols' | 'rows' | 'grid';
@@ -270,6 +341,25 @@ export default function App() {
     auto_lock_minutes: 0,
   });
   const [sessions, setSessions] = useState<Session[]>([]);
+  const [folders, setFolders] = useState<FolderItem[]>([]);
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [renamingFolder, setRenamingFolder] = useState<string | null>(null);
+  const [renameFolderDraft, setRenameFolderDraft] = useState('');
+  const [openFolderMenu, setOpenFolderMenu] = useState<string | null>(null);
+  const [folderMenuUpward, setFolderMenuUpward] = useState(false);
+
+  useEffect(() => {
+    if (!openFolderMenu) return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-folder-menu="true"]')) return;
+      setOpenFolderMenu(null);
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [openFolderMenu]);
+  const [togglingTunnelId, setTogglingTunnelId] = useState<string | null>(null);
   const [snippets, setSnippets] = useState<Snippet[]>([]);
   const [tunnels, setTunnels] = useState<TunnelItem[]>([]);
   const [credentials, setCredentials] = useState<CredentialMeta[]>([]);
@@ -282,6 +372,54 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
     loadBoolStorage(SIDEBAR_OPEN_KEY, true)
   );
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem(SIDEBAR_WIDTH_KEY);
+      const parsed = raw ? Number(raw) : NaN;
+      if (Number.isFinite(parsed) && parsed >= MIN_SIDEBAR_WIDTH && parsed <= MAX_SIDEBAR_WIDTH) {
+        return Math.round(parsed);
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_SIDEBAR_WIDTH;
+  });
+  const [isResizingSidebar, setIsResizingSidebar] = useState(false);
+
+  useEffect(() => {
+    if (!isResizingSidebar) return;
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const handleMouseMove = (e: MouseEvent) => {
+      const maxAllowed = Math.max(
+        MIN_SIDEBAR_WIDTH,
+        Math.min(MAX_SIDEBAR_WIDTH, window.innerWidth - 320)
+      );
+      const next = Math.min(maxAllowed, Math.max(MIN_SIDEBAR_WIDTH, Math.round(e.clientX)));
+      setSidebarWidth(next);
+      try {
+        localStorage.setItem(SIDEBAR_WIDTH_KEY, String(next));
+      } catch {
+        // ignore storage quota errors
+      }
+    };
+
+    const handleMouseUp = () => {
+      setIsResizingSidebar(false);
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+  }, [isResizingSidebar]);
 
   // Top bar pinned items & 3-line menu popover
   const [pinnedItems, setPinnedItems] = useState<ToolbarItemId[]>(loadPinnedToolbar);
@@ -357,6 +495,20 @@ export default function App() {
   const [favoritesCollapsed, setFavoritesCollapsed] = useState(false);
   const [openSessionMenuId, setOpenSessionMenuId] = useState<string | null>(null);
   const [sessionMenuUpward, setSessionMenuUpward] = useState(false);
+  const [draggedSessionId, setDraggedSessionId] = useState<string | null>(null);
+  const [sessionDropTarget, setSessionDropTarget] = useState<
+    | { kind: 'folder'; folder: string }
+    | { kind: 'session'; sessionId: string; position: 'before' | 'after' }
+    | { kind: 'favorites' }
+    | null
+  >(null);
+  const draggingSessionRef = useRef(false);
+  const [draggedFolder, setDraggedFolder] = useState<string | null>(null);
+  const [folderDropTarget, setFolderDropTarget] = useState<{
+    folder: string;
+    position: 'before' | 'after';
+  } | null>(null);
+  const draggingFolderRef = useRef(false);
 
   useEffect(() => {
     if (!openSessionMenuId) return;
@@ -604,6 +756,7 @@ export default function App() {
     setStatus(st);
     if (!st.authenticated) {
       setSessions([]);
+      setFolders([]);
       setSnippets([]);
       setTunnels([]);
       setCredentials([]);
@@ -621,6 +774,7 @@ export default function App() {
       api.getTunnels(),
     ]);
     setSessions(sessRes.sessions || []);
+    setFolders(sessRes.folders || []);
     setSnippets(snipRes || []);
     setTunnels(tunRes || []);
     if (st.unlocked) {
@@ -1137,7 +1291,7 @@ export default function App() {
       {
         id: 'appearance',
         label: 'Terminal Themes & Font Settings',
-        subtitle: 'Switch Deep Slate, Tokyo Night, Dracula, Nord, or Gruvbox',
+        subtitle: 'Switch Midnight Slate, Obsidian OLED, Tokyo Night, Dracula, Nord, Gruvbox, or Daylight Light',
         keywords: 'theme color font cursor',
         onSelect: () => setShowAppearanceModal(true),
       },
@@ -1340,12 +1494,21 @@ export default function App() {
         (s.folder_id || '').toLowerCase().includes(q)
     );
     const groups: Record<string, Session[]> = {};
+    if (!q) {
+      const hasGeneralSession = sessions.some((s) => (s.folder_id || 'General') === 'General');
+      for (const f of folders) {
+        const key = (f.name || '').trim();
+        if (!key || groups[key]) continue;
+        if (key === 'General' && !hasGeneralSession) continue;
+        groups[key] = [];
+      }
+    }
     for (const s of filtered) {
       const key = s.folder_id || 'General';
       (groups[key] ||= []).push(s);
     }
     return groups;
-  }, [sessions, search]);
+  }, [sessions, folders, search]);
 
   const favoriteSessions = useMemo(() => {
     const q = search.toLowerCase();
@@ -1713,7 +1876,195 @@ export default function App() {
     }
   };
 
-  const handleDuplicateSession = async (sess: Session) => {
+  const handleCreateFolder = async () => {
+    const trimmed = newFolderName.trim();
+    if (!trimmed) {
+      setCreatingFolder(false);
+      setNewFolderName('');
+      return;
+    }
+    try {
+      await api.createFolder(trimmed);
+      setCreatingFolder(false);
+      setNewFolderName('');
+      setCollapsedFolders((prev) => ({ ...prev, [trimmed]: false }));
+      await refreshAll();
+      notify(`Created folder "${trimmed}"`);
+    } catch (err) {
+      notify(`Failed to create folder: ${(err as Error).message}`);
+    }
+  };
+
+  const handleCommitRenameFolder = async (oldName: string) => {
+    const nextName = renameFolderDraft.trim();
+    setRenamingFolder(null);
+    if (!nextName || nextName === oldName) return;
+    try {
+      await api.renameFolder(oldName, nextName);
+      setCollapsedFolders((prev) => {
+        const next = { ...prev };
+        if (oldName in next) {
+          next[nextName] = next[oldName];
+          delete next[oldName];
+        }
+        try {
+          localStorage.setItem(COLLAPSED_FOLDERS_KEY, JSON.stringify(next));
+        } catch {
+          // ignore storage errors
+        }
+        return next;
+      });
+      await refreshAll();
+      notify(`Renamed folder "${oldName}" to "${nextName}"`);
+    } catch (err) {
+      notify(`Failed to rename folder: ${(err as Error).message}`);
+    }
+  };
+
+  const handleDissolveFolder = async (folderName: string, count: number) => {
+    try {
+      await api.dissolveFolder(folderName);
+      setCollapsedFolders((prev) => {
+        const next = { ...prev };
+        delete next[folderName];
+        try {
+          localStorage.setItem(COLLAPSED_FOLDERS_KEY, JSON.stringify(next));
+        } catch {
+          // ignore storage errors
+        }
+        return next;
+      });
+      await refreshAll();
+      notify(
+        count > 0
+          ? `Deleted folder "${folderName}" — moved ${count} server${count === 1 ? '' : 's'} to General`
+          : `Deleted folder "${folderName}"`
+      );
+    } catch (err) {
+      notify(`Failed to ungroup folder: ${(err as Error).message}`);
+    }
+  };
+
+  const handleQuickToggleTunnel = async (tun: TunnelItem) => {
+    setTogglingTunnelId(tun.id);
+    try {
+      if (tun.running) {
+        await api.stopTunnel(tun.id);
+        notify(`Stopped tunnel "${tun.name}"`);
+      } else {
+        await api.startTunnel(tun.id);
+        notify(`Started tunnel "${tun.name}" on port ${tun.local_port}`);
+      }
+      await refreshAll();
+    } catch (err) {
+      notify(`Tunnel error: ${(err as Error).message}`);
+    } finally {
+      setTogglingTunnelId(null);
+    }
+  };
+
+    const moveFolderRelativeTo = async (
+    sourceFolder: string,
+    targetFolder: string,
+    position: 'before' | 'after'
+  ) => {
+    if (!sourceFolder || !targetFolder || sourceFolder === targetFolder) return;
+    const currentOrder = Object.keys(groupedSessions);
+    const remaining = currentOrder.filter((name) => name !== sourceFolder);
+    const targetIdx = remaining.indexOf(targetFolder);
+    if (targetIdx === -1) return;
+    const insertIdx = position === 'before' ? targetIdx : targetIdx + 1;
+    const nextOrder = [...remaining];
+    nextOrder.splice(insertIdx, 0, sourceFolder);
+
+    const existingByName = new Map(folders.map((f) => [f.name.trim(), f]));
+    const nextFolders: FolderItem[] = nextOrder.map((name, idx) => {
+      const existing = existingByName.get(name);
+      if (existing) return existing;
+      return {
+        id: name === 'General' ? 'general' : `fld_${Date.now()}_${idx}`,
+        name,
+      };
+    });
+    for (const f of folders) {
+      const trimmed = f.name.trim();
+      if (trimmed && !nextOrder.includes(trimmed)) {
+        nextFolders.push(f);
+      }
+    }
+    setFolders(nextFolders);
+
+    try {
+      await api.reorderFolders(nextOrder);
+    } catch (err) {
+      notify(`Failed to reorder folders: ${(err as Error).message}`);
+      await refreshAll();
+    }
+  };
+
+    const moveSessionToFolder = async (sourceId: string, targetFolder: string) => {
+    const source = sessions.find((s) => s.id === sourceId);
+    if (!source) return;
+    const normalizedFolder = targetFolder.trim() || 'General';
+    const moved: Session = { ...source, folder_id: normalizedFolder };
+    const remaining = sessions.filter((s) => s.id !== sourceId);
+    let insertIdx = remaining.length;
+    for (let i = remaining.length - 1; i >= 0; i--) {
+      if ((remaining[i].folder_id || 'General') === normalizedFolder) {
+        insertIdx = i + 1;
+        break;
+      }
+    }
+    const next = [...remaining];
+    next.splice(insertIdx, 0, moved);
+    setSessions(next);
+    setCollapsedFolders((prev) => ({ ...prev, [normalizedFolder]: false }));
+    try {
+      await api.reorderSessions(next);
+      if ((source.folder_id || 'General') !== normalizedFolder) {
+        notify(`Moved "${source.name}" to ${normalizedFolder}`);
+      }
+    } catch (err) {
+      notify(`Failed to move server: ${(err as Error).message}`);
+      await refreshAll();
+    }
+  };
+
+  const moveSessionRelativeTo = async (
+    sourceId: string,
+    targetId: string,
+    position: 'before' | 'after',
+    adoptTargetFolder: boolean
+  ) => {
+    if (sourceId === targetId) return;
+    const source = sessions.find((s) => s.id === sourceId);
+    const target = sessions.find((s) => s.id === targetId);
+    if (!source || !target) return;
+
+    const targetFolder = target.folder_id || 'General';
+    const moved: Session = {
+      ...source,
+      folder_id: adoptTargetFolder ? targetFolder : source.folder_id,
+    };
+    const remaining = sessions.filter((s) => s.id !== sourceId);
+    const targetIdx = remaining.findIndex((s) => s.id === targetId);
+    if (targetIdx === -1) return;
+    const insertIdx = position === 'before' ? targetIdx : targetIdx + 1;
+    const next = [...remaining];
+    next.splice(insertIdx, 0, moved);
+    setSessions(next);
+    try {
+      await api.reorderSessions(next);
+      if (adoptTargetFolder && (source.folder_id || 'General') !== targetFolder) {
+        notify(`Moved "${source.name}" to ${targetFolder}`);
+      }
+    } catch (err) {
+      notify(`Failed to reorder server: ${(err as Error).message}`);
+      await refreshAll();
+    }
+  };
+
+    const handleDuplicateSession = async (sess: Session) => {
     try {
       const existingNames = new Set(sessions.map((s) => s.name));
       let copyName = `${sess.name} (Copy)`;
@@ -1736,7 +2087,7 @@ export default function App() {
   };
 
   return (
-    <div className="relative flex h-screen w-screen overflow-hidden bg-[#090d16] text-slate-200">
+    <div className="relative flex h-screen w-screen overflow-hidden nedshell-canvas-bg text-slate-200">
       {/* Unpinned left-edge hover trigger strip */}
       {!sidebarPinned && !sidebarOpen && status.authenticated && status.unlocked && (
         <div
@@ -1749,9 +2100,11 @@ export default function App() {
       {/* Session Manager Sidebar */}
       {sidebarOpen && (
         <aside
+          style={{ width: `${sidebarWidth}px` }}
           onMouseLeave={() => {
             if (
               !sidebarPinned &&
+              !isResizingSidebar &&
               document.activeElement?.tagName !== 'INPUT' &&
               editingSession === undefined &&
               !showStorageModal &&
@@ -1765,24 +2118,22 @@ export default function App() {
           }}
           className={
             sidebarPinned
-              ? 'flex w-72 shrink-0 flex-col border-r border-slate-800 bg-slate-900/70'
-              : 'fixed inset-y-0 left-0 z-40 flex w-72 flex-col border-r border-slate-700/90 bg-slate-900/98 shadow-2xl shadow-black/80 backdrop-blur-md'
+              ? 'relative flex shrink-0 flex-col border-r border-slate-800 bg-slate-900/70'
+              : 'fixed inset-y-0 left-0 z-40 flex flex-col border-r border-slate-700/90 bg-slate-900/98 shadow-2xl shadow-black/80 backdrop-blur-md'
           }
         >
           <div className="border-b border-slate-800 bg-gradient-to-b from-slate-900 to-slate-900/40 px-4 pt-3.5 pb-2.5">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-indigo-500/30 bg-slate-950/90 shadow-lg shadow-indigo-950/50">
-                  <BrandLogo size={32} />
-                </div>
+              <div className="flex items-center gap-3 min-w-0">
+                <BrandLogo size={42} />
                 <div className="min-w-0">
                   <div className="flex items-baseline gap-0.5 leading-none">
-                    <span className="text-lg font-extrabold tracking-tight text-white">Ned</span>
-                    <span className="bg-gradient-to-r from-cyan-400 via-sky-400 to-indigo-400 bg-clip-text text-lg font-extrabold tracking-tight text-transparent">
+                    <span className="text-2xl font-extrabold tracking-tight text-white">Ned</span>
+                    <span className="bg-gradient-to-r from-cyan-400 via-sky-400 to-indigo-400 bg-clip-text text-2xl font-extrabold tracking-tight text-transparent">
                       Shell
                     </span>
                   </div>
-                  <p className="mt-1 text-[9px] font-semibold uppercase tracking-[0.14em] text-slate-400 truncate">
+                  <p className="mt-1 text-[9.5px] font-semibold uppercase tracking-[0.14em] text-slate-400 truncate">
                     SSH &amp; Tunnel Workspace
                   </p>
                 </div>
@@ -1828,60 +2179,80 @@ export default function App() {
               </div>
             )}
 
-            <div className="mt-3 flex items-center justify-between rounded-lg border border-slate-800/90 bg-slate-950/70 px-1.5 py-1">
+            <div
+              className={`mt-3 grid gap-1.5 ${
+                status.sync_enabled ? 'grid-cols-3' : 'grid-cols-2'
+              }`}
+            >
               {status.sync_enabled && (
                 <>
                   <button
+                    type="button"
                     onClick={handlePull}
-                    className="flex flex-1 items-center justify-center rounded-md py-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                    className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-800/90 bg-slate-950/75 px-2 py-1.5 text-[11px] font-medium text-slate-300 transition-all hover:border-sky-500/40 hover:bg-slate-800/90 hover:text-white active:scale-[0.98]"
                     title="Pull from Remote Storage"
                   >
-                    <CloudDownload className="h-4 w-4" />
+                    <CloudDownload className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                    <span>Pull</span>
                   </button>
                   <button
+                    type="button"
                     onClick={handlePush}
-                    className="flex flex-1 items-center justify-center rounded-md py-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                    className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-800/90 bg-slate-950/75 px-2 py-1.5 text-[11px] font-medium text-slate-300 transition-all hover:border-sky-500/40 hover:bg-slate-800/90 hover:text-white active:scale-[0.98]"
                     title="Push to Remote Storage"
                   >
-                    <CloudUpload className="h-4 w-4" />
+                    <CloudUpload className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                    <span>Push</span>
                   </button>
                 </>
               )}
               <button
+                type="button"
                 onClick={() => setShowStorageModal(true)}
-                className="flex flex-1 items-center justify-center rounded-md py-1.5 text-slate-400 hover:bg-slate-800 hover:text-emerald-400"
+                className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-800/90 bg-slate-950/75 px-2 py-1.5 text-[11px] font-medium text-slate-300 transition-all hover:border-emerald-500/40 hover:bg-slate-800/90 hover:text-white active:scale-[0.98]"
                 title="Configure Vault & Sessions Storage (Git / S3 / WebDAV)"
               >
-                <CloudCog className="h-4 w-4" />
+                <CloudCog className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                <span>Sync</span>
               </button>
               <button
+                type="button"
                 onClick={() => setShowKnownHosts(true)}
-                className="flex flex-1 items-center justify-center rounded-md py-1.5 text-slate-400 hover:bg-slate-800 hover:text-cyan-400"
+                className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-800/90 bg-slate-950/75 px-2 py-1.5 text-[11px] font-medium text-slate-300 transition-all hover:border-cyan-500/40 hover:bg-slate-800/90 hover:text-white active:scale-[0.98]"
                 title="Trusted SSH Hosts (known_hosts)"
               >
-                <ShieldCheck className="h-4 w-4" />
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                <span>Hosts</span>
               </button>
               <button
+                type="button"
                 onClick={() => setShowVaultModal(true)}
-                className="flex flex-1 items-center justify-center rounded-md py-1.5 text-slate-400 hover:bg-slate-800 hover:text-indigo-400"
+                className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-800/90 bg-slate-950/75 px-2 py-1.5 text-[11px] font-medium text-slate-300 transition-all hover:border-indigo-500/40 hover:bg-slate-800/90 hover:text-white active:scale-[0.98]"
                 title="Manage Vault Keys & Passwords"
               >
-                <KeyRound className="h-4 w-4" />
+                <KeyRound className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+                <span>Vault</span>
               </button>
               <button
+                type="button"
                 onClick={handleLock}
-                className="flex flex-1 items-center justify-center rounded-md py-1.5 text-slate-400 hover:bg-slate-800 hover:text-amber-400"
+                className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-800/90 bg-slate-950/75 px-2 py-1.5 text-[11px] font-medium text-slate-300 transition-all hover:border-amber-500/40 hover:bg-slate-800/90 hover:text-white active:scale-[0.98]"
                 title="Lock Vault"
               >
-                <Lock className="h-4 w-4" />
+                <Lock className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                <span>Lock</span>
               </button>
               {status.auth_enabled && (
                 <button
+                  type="button"
                   onClick={handleLogout}
-                  className="flex flex-1 items-center justify-center rounded-md py-1.5 text-slate-400 hover:bg-slate-800 hover:text-rose-400"
+                  className={`flex items-center justify-center gap-1.5 rounded-lg border border-slate-800/90 bg-slate-950/75 px-2 py-1.5 text-[11px] font-medium text-slate-300 transition-all hover:border-rose-500/40 hover:bg-slate-800/90 hover:text-white active:scale-[0.98] ${
+                    status.sync_enabled ? 'col-span-3' : 'col-span-2'
+                  }`}
                   title="Sign Out"
                 >
-                  <LogOut className="h-4 w-4" />
+                  <LogOut className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                  <span>Exit</span>
                 </button>
               )}
             </div>
@@ -1917,6 +2288,21 @@ export default function App() {
               </button>
               <button
                 type="button"
+                onClick={() => {
+                  setCreatingFolder((v) => !v);
+                  setNewFolderName('');
+                }}
+                className={`flex shrink-0 items-center justify-center rounded-lg border px-2 py-1.5 text-[11px] font-medium transition-colors ${
+                  creatingFolder
+                    ? 'border-cyan-500 bg-cyan-500/20 text-cyan-200'
+                    : 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700 hover:text-white'
+                }`}
+                title="New Folder"
+              >
+                <FolderPlus className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
                 onClick={() => setShowImportModal(true)}
                 className="flex shrink-0 items-center justify-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
                 title="Import OpenSSH ~/.ssh/config"
@@ -1924,24 +2310,45 @@ export default function App() {
                 <FileUp className="h-3.5 w-3.5 shrink-0" />
                 <span>Import</span>
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMultiSelectMode((v) => {
-                    if (v) setSelectedSessionIds([]);
-                    return !v;
-                  });
-                }}
-                className={`flex shrink-0 items-center justify-center rounded-lg border px-2 py-1.5 text-[11px] font-medium transition-colors ${
-                  multiSelectMode || validSelectedSessions.length > 0
-                    ? 'border-indigo-500 bg-indigo-500/20 text-indigo-200'
-                    : 'border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
-                }`}
-                title="Multi-Select Servers to Open Together (cssh Cluster Mode)"
-              >
-                <CheckSquare className="h-3.5 w-3.5" />
-              </button>
             </div>
+            {creatingFolder && (
+              <div className="flex items-center gap-1 pt-0.5">
+                <input
+                  autoFocus
+                  value={newFolderName}
+                  onChange={(e) => setNewFolderName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleCreateFolder();
+                    } else if (e.key === 'Escape') {
+                      setCreatingFolder(false);
+                      setNewFolderName('');
+                    }
+                  }}
+                  placeholder="Folder name (e.g. Prod/K8s)..."
+                  className="min-w-0 flex-1 rounded-md border border-cyan-500/60 bg-slate-950 px-2.5 py-1 text-xs text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleCreateFolder()}
+                  className="shrink-0 rounded-md bg-cyan-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-cyan-500"
+                >
+                  Add
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreatingFolder(false);
+                    setNewFolderName('');
+                  }}
+                  className="shrink-0 rounded-md border border-slate-700 bg-slate-800 px-1.5 py-1 text-[11px] text-slate-300 hover:text-white"
+                  title="Cancel"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex-1 overflow-y-auto p-2 space-y-2">
@@ -1951,17 +2358,85 @@ export default function App() {
                 const customTags = parseSessionTags(sess.tags);
                 const isChecked = selectedSessionIds.includes(sess.id);
                 const isMenuOpen = openSessionMenuId === menuKey;
+                const isDragging = draggedSessionId === sess.id;
+                const dropPos =
+                  sessionDropTarget?.kind === 'session' && sessionDropTarget.sessionId === sess.id
+                    ? sessionDropTarget.position
+                    : null;
                 return (
                   <div
                     key={menuKey}
-                    className={`group relative flex items-center justify-between gap-1.5 rounded-lg px-2.5 py-2 cursor-pointer transition-colors ${
+                    draggable
+                    onDragStart={(e) => {
+                      draggingSessionRef.current = true;
+                      setOpenSessionMenuId(null);
+                      setDraggedSessionId(sess.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', sess.id);
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const srcId = draggedSessionId;
+                      if (!srcId || srcId === sess.id) return;
+                      e.dataTransfer.dropEffect = 'move';
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const position: 'before' | 'after' =
+                        e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                      setSessionDropTarget((prev) =>
+                        prev?.kind === 'session' &&
+                        prev.sessionId === sess.id &&
+                        prev.position === position
+                          ? prev
+                          : { kind: 'session', sessionId: sess.id, position }
+                      );
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const srcId = draggedSessionId || e.dataTransfer.getData('text/plain');
+                      const snap = sessionDropTarget;
+                      setDraggedSessionId(null);
+                      setSessionDropTarget(null);
+                      if (srcId && srcId !== sess.id) {
+                        const pos =
+                          snap?.kind === 'session' && snap.sessionId === sess.id
+                            ? snap.position
+                            : 'after';
+                        void moveSessionRelativeTo(srcId, sess.id, pos, !showFolderHint);
+                      }
+                    }}
+                    onDragEnd={() => {
+                      setDraggedSessionId(null);
+                      setSessionDropTarget(null);
+                      window.setTimeout(() => {
+                        draggingSessionRef.current = false;
+                      }, 50);
+                    }}
+                    className={`group relative flex items-center justify-between gap-1.5 rounded-lg px-2 py-2 cursor-pointer transition-colors ${
+                      isDragging ? 'opacity-45' : ''
+                    } ${
+                      dropPos === 'before'
+                        ? 'before:pointer-events-none before:absolute before:inset-x-1.5 before:-top-0.5 before:h-0.5 before:rounded-full before:bg-indigo-400'
+                        : dropPos === 'after'
+                        ? 'after:pointer-events-none after:absolute after:inset-x-1.5 after:-bottom-0.5 after:h-0.5 after:rounded-full after:bg-indigo-400'
+                        : ''
+                    } ${
                       isChecked
                         ? 'bg-indigo-500/15 ring-1 ring-indigo-500/40'
                         : isMenuOpen
                         ? 'bg-slate-800/80'
                         : 'hover:bg-slate-800/80'
                     }`}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setOpenFolderMenu(null);
+                      setSessionMenuUpward(e.clientY > window.innerHeight - 185);
+                      setOpenSessionMenuId(menuKey);
+                    }}
                     onClick={() => {
+                      if (draggingSessionRef.current) return;
                       if (showCheckboxes) {
                         toggleSessionSelection(sess.id);
                       } else {
@@ -1969,7 +2444,13 @@ export default function App() {
                       }
                     }}
                   >
-                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                      <span
+                        className="shrink-0 cursor-grab active:cursor-grabbing text-slate-600 opacity-0 group-hover:opacity-100 hover:text-slate-300 transition-opacity"
+                        title="Drag to reorder or move to another folder"
+                      >
+                        <GripVertical className="h-3.5 w-3.5" />
+                      </span>
                       <button
                         type="button"
                         onClick={(e) => {
@@ -1990,7 +2471,13 @@ export default function App() {
                         )}
                       </button>
                       <div className="relative shrink-0">
-                        <Server className="h-4 w-4 text-indigo-400" />
+                        {sess.protocol === 'vnc' ? (
+                          <Monitor className="h-4 w-4 text-cyan-400" />
+                        ) : sess.protocol === 'rdp' ? (
+                          <Monitor className="h-4 w-4 text-sky-400" />
+                        ) : (
+                          <Server className="h-4 w-4 text-indigo-400" />
+                        )}
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 min-w-0">
@@ -2010,7 +2497,16 @@ export default function App() {
                           ))}
                         </div>
                         <div className="mt-0.5 text-[11px] font-mono text-slate-500 truncate">
-                          {sess.username}@{sess.host}
+                          {sess.protocol === 'vnc' ? (
+                            <span className="mr-1 rounded bg-cyan-500/15 px-1 text-[9px] font-semibold text-cyan-300">
+                              VNC
+                            </span>
+                          ) : sess.protocol === 'rdp' ? (
+                            <span className="mr-1 rounded bg-sky-500/15 px-1 text-[9px] font-semibold text-sky-300">
+                              RDP
+                            </span>
+                          ) : null}
+                          {sess.username ? `${sess.username}@${sess.host}` : sess.host}
                           {showFolderHint && sess.folder_id ? ` • ${sess.folder_id}` : ''}
                           {sess.jump_host_ids?.length
                             ? ` (${sess.jump_host_ids.length} ${sess.jump_host_ids.length === 1 ? 'hop' : 'hops'})`
@@ -2119,7 +2615,38 @@ export default function App() {
                 <>
                   {favoriteSessions.length > 0 && (
                     <div className="pb-1.5 border-b border-slate-800/80">
-                      <div className="group/folder flex items-center justify-between rounded-md px-1.5 py-1 hover:bg-slate-800/60 transition-colors">
+                      <div
+                        onDragOver={(e) => {
+                          if (!draggedSessionId) return;
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          setSessionDropTarget((prev) =>
+                            prev?.kind === 'favorites' ? prev : { kind: 'favorites' }
+                          );
+                        }}
+                        onDragLeave={() => {
+                          setSessionDropTarget((prev) =>
+                            prev?.kind === 'favorites' ? null : prev
+                          );
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const srcId = draggedSessionId || e.dataTransfer.getData('text/plain');
+                          setDraggedSessionId(null);
+                          setSessionDropTarget(null);
+                          if (srcId) {
+                            const targetSess = sessions.find((s) => s.id === srcId);
+                            if (targetSess && !targetSess.favorite) {
+                              void handleToggleFavorite(targetSess);
+                            }
+                          }
+                        }}
+                        className={`group/folder flex items-center justify-between rounded-md px-1.5 py-1 transition-colors ${
+                          sessionDropTarget?.kind === 'favorites'
+                            ? 'bg-amber-500/20 ring-1 ring-amber-400'
+                            : 'hover:bg-slate-800/60'
+                        }`}
+                      >
                         <button
                           type="button"
                           onClick={() => setFavoritesCollapsed((v) => !v)}
@@ -2193,72 +2720,290 @@ export default function App() {
                     const allFolderSelected = items.length > 0 && selectedInFolder === items.length;
                     const someFolderSelected = selectedInFolder > 0 && !allFolderSelected;
 
+                    const isFolderSessionDropTarget =
+                      sessionDropTarget?.kind === 'folder' && sessionDropTarget.folder === folder;
+                    const isFolderDragging = draggedFolder === folder;
+                    const folderDropPos =
+                      folderDropTarget?.folder === folder ? folderDropTarget.position : null;
+                    const folderStyle = getFolderStyle(folder);
+                    const isFolderMenuOpen = openFolderMenu === folder;
                     return (
-                      <div key={folder}>
-                        <div className="group/folder flex items-center justify-between rounded-md px-1.5 py-1 hover:bg-slate-800/60 transition-colors">
-                          <button
-                            type="button"
-                            onClick={() => toggleFolder(folder)}
-                            className="flex flex-1 items-center gap-1.5 min-w-0 py-0.5 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-400 hover:text-slate-200"
-                          >
-                            {showCheckboxes && (
-                              <span
-                                role="checkbox"
-                                aria-checked={allFolderSelected}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  toggleFolderSelection(items);
+                      <div key={folder} className="space-y-1">
+                        <div
+                          draggable={renamingFolder !== folder}
+                          onDragStart={(e) => {
+                            if (renamingFolder === folder) {
+                              e.preventDefault();
+                              return;
+                            }
+                            draggingFolderRef.current = true;
+                            setOpenFolderMenu(null);
+                            setOpenSessionMenuId(null);
+                            setDraggedSessionId(null);
+                            setSessionDropTarget(null);
+                            setDraggedFolder(folder);
+                            e.dataTransfer.effectAllowed = 'move';
+                            e.dataTransfer.setData('application/x-nedshell-folder', folder);
+                          }}
+                          onDragOver={(e) => {
+                            if (draggedFolder && draggedFolder !== folder) {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              e.dataTransfer.dropEffect = 'move';
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const position: 'before' | 'after' =
+                                e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                              setFolderDropTarget((prev) =>
+                                prev?.folder === folder && prev.position === position
+                                  ? prev
+                                  : { folder, position }
+                              );
+                              return;
+                            }
+                            if (!draggedSessionId) return;
+                            e.preventDefault();
+                            e.dataTransfer.dropEffect = 'move';
+                            setSessionDropTarget((prev) =>
+                              prev?.kind === 'folder' && prev.folder === folder
+                                ? prev
+                                : { kind: 'folder', folder }
+                            );
+                          }}
+                          onDragLeave={() => {
+                            setFolderDropTarget((prev) =>
+                              prev?.folder === folder ? null : prev
+                            );
+                            setSessionDropTarget((prev) =>
+                              prev?.kind === 'folder' && prev.folder === folder ? null : prev
+                            );
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const srcFolder =
+                              draggedFolder || e.dataTransfer.getData('application/x-nedshell-folder');
+                            const snapFolder = folderDropTarget;
+                            setDraggedFolder(null);
+                            setFolderDropTarget(null);
+                            if (srcFolder) {
+                              setDraggedSessionId(null);
+                              setSessionDropTarget(null);
+                              if (srcFolder !== folder) {
+                                const pos =
+                                  snapFolder?.folder === folder ? snapFolder.position : 'after';
+                                void moveFolderRelativeTo(srcFolder, folder, pos);
+                              }
+                              return;
+                            }
+                            const srcId = draggedSessionId || e.dataTransfer.getData('text/plain');
+                            setDraggedSessionId(null);
+                            setSessionDropTarget(null);
+                            if (srcId) {
+                              void moveSessionToFolder(srcId, folder);
+                            }
+                          }}
+                          onDragEnd={() => {
+                            setDraggedFolder(null);
+                            setFolderDropTarget(null);
+                            window.setTimeout(() => {
+                              draggingFolderRef.current = false;
+                            }, 50);
+                          }}
+                          onContextMenu={(e) => {
+                            if (renamingFolder === folder) return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setOpenSessionMenuId(null);
+                            setFolderMenuUpward(e.clientY > window.innerHeight - 175);
+                            setOpenFolderMenu(folder);
+                          }}
+                          className={`group/folder relative flex items-center justify-between rounded-lg border px-2 py-1.5 transition-colors ${
+                            isFolderDragging ? 'opacity-45' : ''
+                          } ${
+                            folderDropPos === 'before'
+                              ? 'before:pointer-events-none before:absolute before:inset-x-1.5 before:-top-1 before:h-0.5 before:rounded-full before:bg-cyan-400'
+                              : folderDropPos === 'after'
+                              ? 'after:pointer-events-none after:absolute after:inset-x-1.5 after:-bottom-1 after:h-0.5 after:rounded-full after:bg-cyan-400'
+                              : ''
+                          } ${
+                            isFolderSessionDropTarget
+                              ? 'border-indigo-400 bg-indigo-500/20 ring-1 ring-indigo-400'
+                              : folderDropPos
+                              ? 'border-cyan-400/70 bg-cyan-500/15'
+                              : folderStyle.headerBg
+                          }`}
+                        >
+                          {renamingFolder === folder ? (
+                            <div
+                              className="flex flex-1 items-center gap-1.5 min-w-0"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${folderStyle.iconWrap}`}>
+                                <FolderOpen className={`h-3.5 w-3.5 ${folderStyle.iconOpen}`} />
+                              </span>
+                              <input
+                                autoFocus
+                                value={renameFolderDraft}
+                                onChange={(e) => setRenameFolderDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void handleCommitRenameFolder(folder);
+                                  } else if (e.key === 'Escape') {
+                                    setRenamingFolder(null);
+                                  }
                                 }}
-                                className="shrink-0 text-indigo-400 hover:text-indigo-300"
-                                title={`Select all ${items.length} server(s) in ${folder}`}
+                                onBlur={() => void handleCommitRenameFolder(folder)}
+                                className="min-w-0 flex-1 rounded border border-indigo-500 bg-slate-950 px-1.5 py-0.5 text-[11px] font-semibold text-white focus:outline-none"
+                              />
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (draggingFolderRef.current) return;
+                                toggleFolder(folder);
+                              }}
+                              className="flex flex-1 items-center gap-1.5 min-w-0 py-0.5 text-left text-[11px] font-bold uppercase tracking-wider text-slate-200 hover:text-white"
+                            >
+                              <span
+                                className="shrink-0 cursor-grab active:cursor-grabbing text-slate-500 opacity-0 group-hover/folder:opacity-100 hover:text-slate-200 transition-opacity"
+                                title="Drag to reorder folder"
                               >
-                                {allFolderSelected ? (
-                                  <CheckSquare className="h-3.5 w-3.5" />
-                                ) : someFolderSelected ? (
-                                  <MinusSquare className="h-3.5 w-3.5" />
+                                <GripVertical className="h-3.5 w-3.5" />
+                              </span>
+                              {showCheckboxes && (
+                                <span
+                                  role="checkbox"
+                                  aria-checked={allFolderSelected}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleFolderSelection(items);
+                                  }}
+                                  className="shrink-0 text-indigo-400 hover:text-indigo-300"
+                                  title={`Select all ${items.length} server(s) in ${folder}`}
+                                >
+                                  {allFolderSelected ? (
+                                    <CheckSquare className="h-3.5 w-3.5" />
+                                  ) : someFolderSelected ? (
+                                    <MinusSquare className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <Square className="h-3.5 w-3.5 text-slate-500" />
+                                  )}
+                                </span>
+                              )}
+                              {isCollapsed ? (
+                                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                              ) : (
+                                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                              )}
+                              <span
+                                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${folderStyle.iconWrap}`}
+                              >
+                                {isCollapsed ? (
+                                  <Folder className={`h-3.5 w-3.5 ${folderStyle.iconClosed}`} />
                                 ) : (
-                                  <Square className="h-3.5 w-3.5 text-slate-500" />
+                                  <FolderOpen className={`h-3.5 w-3.5 ${folderStyle.iconOpen}`} />
                                 )}
                               </span>
-                            )}
-                            {isCollapsed ? (
-                              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-                            ) : (
-                              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-                            )}
-                            {isCollapsed ? (
-                              <Folder className="h-3.5 w-3.5 shrink-0 text-indigo-400/80" />
-                            ) : (
-                              <FolderOpen className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
-                            )}
-                            <span className="truncate">{folder}</span>
-                          </button>
+                              <span className="truncate">{folder}</span>
+                            </button>
+                          )}
 
-                          <div className="flex items-center gap-1 shrink-0 ml-1">
-                            {items.length >= 2 && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  openClusterSessions(items, true);
-                                }}
-                                className="opacity-0 group-hover/folder:opacity-100 focus:opacity-100 inline-flex items-center gap-1 rounded border border-indigo-500/40 bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-200 hover:bg-indigo-500/30 transition-opacity"
-                                title={`Open all ${items.length} servers in "${folder}" in Cluster Grid + Broadcast`}
-                              >
-                                <Layers className="h-2.5 w-2.5" />
-                                <span>Open All</span>
-                              </button>
-                            )}
-                            <span className="rounded bg-slate-800/90 px-1.5 py-0.2 text-[10px] font-mono text-slate-400">
+                          <div
+                            data-folder-menu="true"
+                            className="relative flex items-center gap-1 shrink-0 ml-1"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <span
+                              className={`rounded-md border px-1.5 py-0.2 text-[10px] font-mono font-semibold ${folderStyle.badge}`}
+                            >
                               {items.length}
                             </span>
+
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                setFolderMenuUpward(rect.bottom > window.innerHeight - 165);
+                                setOpenSessionMenuId(null);
+                                setOpenFolderMenu((prev) => (prev === folder ? null : folder));
+                              }}
+                              className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors ${
+                                isFolderMenuOpen
+                                  ? 'bg-slate-700 text-white opacity-100'
+                                  : 'text-slate-400 opacity-60 group-hover/folder:opacity-100 hover:bg-slate-700/80 hover:text-white'
+                              }`}
+                              title={`Manage folder "${folder}"`}
+                              aria-label={`Folder actions for ${folder}`}
+                            >
+                              <MoreVertical className="h-3.5 w-3.5" />
+                            </button>
+
+                            {isFolderMenuOpen && (
+                              <div
+                                className={`absolute right-0 z-50 w-48 rounded-lg border border-slate-700/90 bg-slate-900/98 p-1 text-xs shadow-xl shadow-black/80 backdrop-blur-md ${
+                                  folderMenuUpward ? 'bottom-7' : 'top-7'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  disabled={items.length === 0}
+                                  onClick={() => {
+                                    setOpenFolderMenu(null);
+                                    openClusterSessions(items, true);
+                                  }}
+                                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+                                >
+                                  <Layers className="h-3.5 w-3.5 text-cyan-400" />
+                                  <span>
+                                    Connect All{items.length > 0 ? ` (${items.length})` : ''}
+                                  </span>
+                                </button>
+
+                                {folder !== 'General' && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenFolderMenu(null);
+                                        setRenamingFolder(folder);
+                                        setRenameFolderDraft(folder);
+                                      }}
+                                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800"
+                                    >
+                                      <Edit2 className="h-3.5 w-3.5 text-indigo-400" />
+                                      <span>Rename Folder</span>
+                                    </button>
+                                    <div className="my-1 border-t border-slate-800" />
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenFolderMenu(null);
+                                        void handleDissolveFolder(folder, items.length);
+                                      }}
+                                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-rose-300 hover:bg-rose-500/15"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                      <span>Delete Folder</span>
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            )}
                           </div>
                         </div>
 
                         {!isCollapsed && (
                           <div className="mt-1 space-y-0.5 pl-2">
-                            {items.map((sess) =>
-                              renderSessionRow(sess, `folder:${folder}:${sess.id}`, false)
+                            {items.length === 0 ? (
+                              <div className="rounded-md border border-dashed border-slate-800/90 px-2.5 py-1.5 text-[11px] text-slate-500">
+                                Empty folder — drag a server here
+                              </div>
+                            ) : (
+                              items.map((sess) =>
+                                renderSessionRow(sess, `folder:${folder}:${sess.id}`, false)
+                              )
                             )}
                           </div>
                         )}
@@ -2318,6 +3063,34 @@ export default function App() {
               {toast}
             </div>
           )}
+
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize left sidebar"
+            title="Drag to resize sidebar (double-click to reset)"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              setIsResizingSidebar(true);
+            }}
+            onDoubleClick={() => {
+              setSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
+              try {
+                localStorage.setItem(SIDEBAR_WIDTH_KEY, String(DEFAULT_SIDEBAR_WIDTH));
+              } catch {
+                // ignore storage errors
+              }
+            }}
+            className="group/resizer absolute inset-y-0 -right-1 z-30 w-2 cursor-col-resize select-none"
+          >
+            <div
+              className={`mx-auto h-full w-0.5 transition-colors ${
+                isResizingSidebar
+                  ? 'bg-indigo-400'
+                  : 'bg-transparent group-hover/resizer:bg-indigo-500/80'
+              }`}
+            />
+          </div>
         </aside>
       )}
 
@@ -2973,20 +3746,347 @@ export default function App() {
         <div className="flex flex-1 min-h-0">
           <div ref={workspaceRef} className="relative flex-1 min-w-0 min-h-0 bg-[#090d16]">
             {tabs.length === 0 ? (
-              <div className="flex h-full flex-col items-center justify-center text-slate-500 gap-5 select-none">
-                <div className="relative flex items-center justify-center rounded-3xl border border-indigo-500/20 bg-slate-900/50 p-7 shadow-2xl shadow-indigo-950/50">
-                  <div className="pointer-events-none absolute inset-0 rounded-3xl bg-gradient-to-tr from-cyan-500/10 via-transparent to-indigo-500/15" />
-                  <BrandLogo size={136} />
-                </div>
-                <div className="text-center space-y-1">
-                  <p className="text-base font-medium text-slate-300">No Active Terminal Sessions</p>
-                  <p className="text-xs text-slate-500">
-                    Select a server from the sidebar or press{' '}
-                    <kbd className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-300">
-                      Ctrl+K
-                    </kbd>{' '}
-                    to search &amp; quick-connect.
-                  </p>
+              <div className="h-full overflow-y-auto px-6 py-8">
+                <div className="mx-auto max-w-5xl space-y-7">
+                  {/* Top Workspace Header */}
+                  <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-800/90 bg-slate-900/55 px-6 py-5 shadow-xl shadow-black/25">
+                    <div className="flex items-center gap-4">
+                      <BrandLogo size={54} />
+                      <div>
+                        <div className="flex items-baseline gap-1">
+                          <span className="text-2xl font-extrabold tracking-tight text-white">Ned</span>
+                          <span className="bg-gradient-to-r from-cyan-400 via-sky-400 to-indigo-400 bg-clip-text text-2xl font-extrabold tracking-tight text-transparent">
+                            Shell
+                          </span>
+                          <span className="ml-2 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-indigo-300">
+                            Quick Launch
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs text-slate-400">
+                          {sessions.length} saved host{sessions.length === 1 ? '' : 's'} •{' '}
+                          {tunnels.filter((t) => t.running).length}/{tunnels.length} active tunnel
+                          {tunnels.length === 1 ? '' : 's'} • Press{' '}
+                          <kbd className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-200">
+                            Ctrl+K
+                          </kbd>{' '}
+                          anywhere
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openHostTerminal()}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-200 transition-all hover:bg-emerald-500/25 hover:text-white"
+                      >
+                        <TerminalIcon className="h-3.5 w-3.5 text-emerald-400" />
+                        <span>Localhost</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setQuickConnectPrefill('')}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-xs font-semibold text-amber-200 transition-all hover:bg-amber-500/25 hover:text-white"
+                      >
+                        <Zap className="h-3.5 w-3.5 text-amber-400" />
+                        <span>Quick Connect</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingSession(null)}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg shadow-indigo-950/50 transition-all hover:bg-indigo-500"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>New Server</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          window.dispatchEvent(
+                            new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true })
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700/90 bg-slate-800/80 px-3 py-2 text-xs font-medium text-slate-200 transition-all hover:border-slate-600 hover:bg-slate-800 hover:text-white"
+                      >
+                        <Command className="h-3.5 w-3.5 text-sky-400" />
+                        <span>Palette</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Pinned Favorites Section */}
+                  {favoriteSessions.length > 0 && (
+                    <section className="space-y-3">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <Star className="h-4 w-4 text-amber-400 fill-amber-400" />
+                          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                            Pinned Favorites
+                          </h2>
+                          <span className="rounded-full bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] text-amber-300">
+                            {favoriteSessions.length}
+                          </span>
+                        </div>
+                        {favoriteSessions.length >= 2 && (
+                          <button
+                            type="button"
+                            onClick={() => openClusterSessions(favoriteSessions, true)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25 transition-colors"
+                          >
+                            <Layers className="h-3 w-3" />
+                            <span>Open All in Cluster Grid</span>
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                        {favoriteSessions.map((sess) => {
+                          const tags = parseSessionTags(sess.tags);
+                          return (
+                            <button
+                              key={`home-fav-${sess.id}`}
+                              type="button"
+                              onClick={() => openSessionTab(sess)}
+                              className="group flex items-start justify-between gap-3 rounded-xl border border-slate-800/90 bg-slate-900/60 p-3.5 text-left transition-all hover:border-amber-500/45 hover:bg-slate-800/80 hover:shadow-lg"
+                            >
+                              <div className="flex items-start gap-3 min-w-0">
+                                <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-800 bg-slate-950/90">
+                                  {sess.protocol === 'vnc' ? (
+                                    <Monitor className="h-4 w-4 text-cyan-400" />
+                                  ) : sess.protocol === 'rdp' ? (
+                                    <Monitor className="h-4 w-4 text-sky-400" />
+                                  ) : (
+                                    <Server className="h-4 w-4 text-indigo-400" />
+                                  )}
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="truncate text-xs font-semibold text-white group-hover:text-amber-200">
+                                      {sess.name}
+                                    </span>
+                                    {sess.protocol === 'vnc' && (
+                                      <span className="rounded bg-cyan-500/15 px-1 text-[9px] font-semibold text-cyan-300">
+                                        VNC
+                                      </span>
+                                    )}
+                                    {sess.protocol === 'rdp' && (
+                                      <span className="rounded bg-sky-500/15 px-1 text-[9px] font-semibold text-sky-300">
+                                        RDP
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="mt-0.5 truncate font-mono text-[11px] text-slate-400">
+                                    {sess.username ? `${sess.username}@${sess.host}` : sess.host}
+                                  </p>
+                                  <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                                    <span className="rounded bg-slate-800/90 px-1.5 py-0.2 text-[10px] text-slate-400">
+                                      {sess.folder_id || 'General'}
+                                    </span>
+                                    {tags.slice(0, 2).map((tag) => (
+                                      <span
+                                        key={tag.raw}
+                                        className={`rounded border px-1.5 py-0 text-[9px] font-medium leading-4 ${tag.badgeClass}`}
+                                      >
+                                        {tag.label}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              </div>
+                              <Star className="h-3.5 w-3.5 shrink-0 text-amber-400 fill-amber-400" />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
+
+                  {/* Saved Servers Section */}
+                  <section className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <Server className="h-4 w-4 text-indigo-400" />
+                        <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                          Workspace Hosts
+                        </h2>
+                        <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-400">
+                          {sessions.length}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowImportModal(true)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900/80 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:border-slate-700 hover:text-white"
+                      >
+                        <FileUp className="h-3 w-3 text-cyan-400" />
+                        <span>Import ~/.ssh/config</span>
+                      </button>
+                    </div>
+
+                    {sessions.length === 0 ? (
+                      <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-slate-800 bg-slate-900/35 px-6 py-10 text-center">
+                        <p className="text-sm font-medium text-slate-300">No saved hosts yet</p>
+                        <p className="max-w-md text-xs text-slate-400">
+                          Add an SSH, VNC, or RDP host, import an existing OpenSSH config file, or launch a Localhost shell to get started.
+                        </p>
+                        <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingSession(null)}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            <span>Add First Server</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowImportModal(true)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                          >
+                            <FileUp className="h-3.5 w-3.5" />
+                            <span>Import Config</span>
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                        {sessions.slice(0, 12).map((sess) => {
+                          const tags = parseSessionTags(sess.tags);
+                          return (
+                            <button
+                              key={`home-host-${sess.id}`}
+                              type="button"
+                              onClick={() => openSessionTab(sess)}
+                              className="group flex items-start justify-between gap-2.5 rounded-xl border border-slate-800/90 bg-slate-900/50 p-3 text-left transition-all hover:border-indigo-500/45 hover:bg-slate-800/75"
+                            >
+                              <div className="flex items-start gap-2.5 min-w-0">
+                                <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-800 bg-slate-950/80">
+                                  {sess.protocol === 'vnc' ? (
+                                    <Monitor className="h-3.5 w-3.5 text-cyan-400" />
+                                  ) : sess.protocol === 'rdp' ? (
+                                    <Monitor className="h-3.5 w-3.5 text-sky-400" />
+                                  ) : (
+                                    <Server className="h-3.5 w-3.5 text-indigo-400" />
+                                  )}
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="truncate text-xs font-semibold text-slate-100 group-hover:text-white">
+                                      {sess.name}
+                                    </span>
+                                    {sess.protocol === 'vnc' && (
+                                      <span className="rounded bg-cyan-500/15 px-1 text-[9px] font-semibold text-cyan-300">
+                                        VNC
+                                      </span>
+                                    )}
+                                    {sess.protocol === 'rdp' && (
+                                      <span className="rounded bg-sky-500/15 px-1 text-[9px] font-semibold text-sky-300">
+                                        RDP
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="mt-0.5 truncate font-mono text-[11px] text-slate-400">
+                                    {sess.username ? `${sess.username}@${sess.host}` : sess.host}
+                                  </p>
+                                  <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                                    <span className="rounded bg-slate-800/90 px-1.5 py-0.2 text-[10px] text-slate-400">
+                                      {sess.folder_id || 'General'}
+                                    </span>
+                                    {sess.jump_host_ids?.length ? (
+                                      <span className="rounded bg-indigo-500/15 px-1.5 py-0.2 text-[10px] text-indigo-300">
+                                        {sess.jump_host_ids.length} hop{sess.jump_host_ids.length === 1 ? '' : 's'}
+                                      </span>
+                                    ) : null}
+                                    {tags.slice(0, 1).map((tag) => (
+                                      <span
+                                        key={tag.raw}
+                                        className={`rounded border px-1.5 py-0 text-[9px] font-medium leading-4 ${tag.badgeClass}`}
+                                      >
+                                        {tag.label}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </section>
+
+                  {/* SSH Tunnels Section */}
+                  {tunnels.length > 0 && (
+                    <section className="space-y-3">
+                      <div className="flex items-center gap-2">
+                        <ArrowLeftRight className="h-4 w-4 text-cyan-400" />
+                        <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                          SSH Port-Forwarding Tunnels
+                        </h2>
+                        <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-400">
+                          {tunnels.filter((t) => t.running).length}/{tunnels.length} running
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        {tunnels.map((tun) => {
+                          const targetSess = sessions.find((s) => s.id === tun.session_id);
+                          const busy = togglingTunnelId === tun.id;
+                          return (
+                            <div
+                              key={`home-tun-${tun.id}`}
+                              className="flex items-center justify-between gap-3 rounded-xl border border-slate-800/90 bg-slate-900/55 px-3.5 py-2.5"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    className={`h-2 w-2 shrink-0 rounded-full ${
+                                      tun.running ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)]' : 'bg-slate-600'
+                                    }`}
+                                  />
+                                  <span className="truncate text-xs font-semibold text-slate-100">
+                                    {tun.name}
+                                  </span>
+                                  <span className="rounded bg-slate-800 px-1.5 py-0.2 font-mono text-[9px] uppercase text-cyan-300">
+                                    {tun.type === 'socks5' ? 'SOCKS5 -D' : 'Local -L'}
+                                  </span>
+                                </div>
+                                <p className="mt-0.5 truncate font-mono text-[11px] text-slate-400">
+                                  {tun.type === 'socks5'
+                                    ? `${tun.local_host || '127.0.0.1'}:${tun.local_port}`
+                                    : `${tun.local_host || '127.0.0.1'}:${tun.local_port} → ${tun.remote_host}:${tun.remote_port}`}
+                                  {targetSess ? ` via ${targetSess.name}` : ''}
+                                </p>
+                              </div>
+
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleQuickToggleTunnel(tun)}
+                                className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-50 ${
+                                  tun.running
+                                    ? 'border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
+                                    : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                                }`}
+                              >
+                                {tun.running ? (
+                                  <>
+                                    <Square className="h-3 w-3" />
+                                    <span>Stop</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Play className="h-3 w-3" />
+                                    <span>Start</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
                 </div>
               </div>
             ) : (
@@ -3044,6 +4144,58 @@ export default function App() {
                   const paneIndex = visiblePaneIds.indexOf(t.tabId);
                   const isVisible = paneIndex !== -1;
                   const label = t.customTitle || t.session.name;
+                  const resolvedPaneStyle = isVisible
+                    ? getSlotStyle(
+                        layoutMode,
+                        paneIndex,
+                        colSplitPct,
+                        rowSplitPct,
+                        visiblePaneIds.length + emptySlots.length
+                      )
+                    : undefined;
+
+                  if (t.session.protocol === 'vnc') {
+                    return (
+                      <VncTab
+                        key={t.tabId}
+                        sessionId={t.session.id}
+                        isVisible={isVisible}
+                        isFocused={t.tabId === activeTabId}
+                        paneStyle={resolvedPaneStyle}
+                        splitMode={isSplit}
+                        sessionLabel={label}
+                        sessionSubtitle={`${t.session.host}:${t.session.port || 5900}`}
+                        onFocusPane={() => {
+                          setActiveTabId(t.tabId);
+                          clearTabAlert(t.tabId);
+                        }}
+                        onMaximizePane={() => maximizePane(t.tabId)}
+                        onRemovePane={() => removePaneFromSplit(t.tabId)}
+                      />
+                    );
+                  }
+
+                  if (t.session.protocol === 'rdp') {
+                    return (
+                      <RdpTab
+                        key={t.tabId}
+                        sessionId={t.session.id}
+                        isVisible={isVisible}
+                        isFocused={t.tabId === activeTabId}
+                        paneStyle={resolvedPaneStyle}
+                        splitMode={isSplit}
+                        sessionLabel={label}
+                        sessionSubtitle={`${t.session.username ? `${t.session.username}@` : ''}${t.session.host}:${t.session.port || 3389}`}
+                        onFocusPane={() => {
+                          setActiveTabId(t.tabId);
+                          clearTabAlert(t.tabId);
+                        }}
+                        onMaximizePane={() => maximizePane(t.tabId)}
+                        onRemovePane={() => removePaneFromSplit(t.tabId)}
+                      />
+                    );
+                  }
+
                   return (
                     <TerminalTab
                       key={t.tabId}

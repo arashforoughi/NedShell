@@ -6,6 +6,8 @@ import {
   FolderPlus,
   KeyRound,
   List,
+  Monitor,
+  Terminal,
   Plus,
   Route,
   Send,
@@ -91,6 +93,9 @@ export function SessionModal({
       ? ''
       : initial.folder_id.trim();
 
+  const [protocol, setProtocol] = useState<'ssh' | 'vnc' | 'rdp'>(initial?.protocol ?? 'ssh');
+  const [domain, setDomain] = useState(initial?.domain ?? '');
+  const [ignoreCert, setIgnoreCert] = useState<boolean>(initial?.ignore_cert ?? true);
   const [name, setName] = useState(initial?.name ?? '');
   const [agentForward, setAgentForward] = useState<boolean>(!!initial?.agent_forward);
   const [folderId, setFolderId] = useState(normalizedInitialFolder);
@@ -283,6 +288,13 @@ export function SessionModal({
     setJumpHostIds((prev) => prev.filter((item) => item !== id));
   };
 
+  const handleProtocolChange = (nextProto: 'ssh' | 'vnc' | 'rdp') => {
+    setProtocol(nextProto);
+    if (port === 22 || port === 5900 || port === 3389) {
+      setPort(nextProto === 'vnc' ? 5900 : nextProto === 'rdp' ? 3389 : 22);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -298,16 +310,23 @@ export function SessionModal({
           ]
         : customTags;
 
+      const defaultPort = protocol === 'vnc' ? 5900 : protocol === 'rdp' ? 3389 : 22;
       await api.saveSession({
         id: initial?.id ?? '',
+        protocol,
         name: name.trim(),
         folder_id: folderId.trim() || 'General',
         environment: '',
         tags: finalTagList.map((t) => serializeSessionTag(t.label, t.color)),
-        agent_forward: agentForward,
+        agent_forward: protocol === 'ssh' ? agentForward : false,
         host: host.trim(),
-        port: Number(port) || 22,
-        username: username.trim() || 'root',
+        port: Number(port) || defaultPort,
+        username:
+          protocol === 'vnc'
+            ? username.trim()
+            : username.trim() || (protocol === 'rdp' ? 'Administrator' : 'root'),
+        domain: protocol === 'rdp' ? domain.trim() : '',
+        ignore_cert: protocol === 'rdp' ? ignoreCert : false,
         credential_id: credentialId,
         jump_host_ids: jumpHostIds,
         favorite: initial?.favorite ?? false,
@@ -330,7 +349,7 @@ export function SessionModal({
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5 shrink-0">
           <div className="flex items-center gap-2.5">
             <h2 className="font-semibold text-white">
-              {initial ? 'Edit SSH Session' : 'New SSH Session'}
+              {initial ? `Edit ${protocol.toUpperCase()} Session` : `New ${protocol.toUpperCase()} Session`}
             </h2>
           </div>
           <button
@@ -343,6 +362,48 @@ export function SessionModal({
         </div>
 
         <div className="p-5 space-y-4 overflow-y-auto">
+          {/* Protocol Selector: SSH | VNC | RDP */}
+          <div>
+            <label className="block text-xs text-slate-400 mb-1.5">Connection Protocol</label>
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => handleProtocolChange('ssh')}
+                className={`flex items-center justify-center gap-1.5 rounded-lg border py-2 text-xs font-semibold transition-colors ${
+                  protocol === 'ssh'
+                    ? 'border-indigo-500 bg-indigo-500/20 text-indigo-200'
+                    : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-white'
+                }`}
+              >
+                <Terminal className="h-3.5 w-3.5" />
+                <span>SSH (22)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleProtocolChange('vnc')}
+                className={`flex items-center justify-center gap-1.5 rounded-lg border py-2 text-xs font-semibold transition-colors ${
+                  protocol === 'vnc'
+                    ? 'border-cyan-500 bg-cyan-500/20 text-cyan-200'
+                    : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-white'
+                }`}
+              >
+                <Monitor className="h-3.5 w-3.5" />
+                <span>VNC (5900)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleProtocolChange('rdp')}
+                className={`flex items-center justify-center gap-1.5 rounded-lg border py-2 text-xs font-semibold transition-colors ${
+                  protocol === 'rdp'
+                    ? 'border-sky-500 bg-sky-500/20 text-sky-200'
+                    : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-white'
+                }`}
+              >
+                <Monitor className="h-3.5 w-3.5" />
+                <span>RDP (3389)</span>
+              </button>
+            </div>
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs text-slate-400 mb-1">Session Name</label>
@@ -442,10 +503,12 @@ export function SessionModal({
               />
             </div>
             <div className="col-span-4">
-              <label className="block text-xs text-slate-400 mb-1">Username</label>
+              <label className="block text-xs text-slate-400 mb-1">
+                {protocol === 'vnc' ? 'User (Opt)' : 'Username'}
+              </label>
               <input
-                required
-                placeholder="root"
+                required={protocol !== 'vnc'}
+                placeholder={protocol === 'rdp' ? 'Administrator' : protocol === 'vnc' ? '(none)' : 'root'}
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-white focus:border-indigo-500 focus:outline-none"
@@ -471,13 +534,15 @@ export function SessionModal({
             </div>
 
             <select
-              required
+              required={protocol !== 'vnc'}
               value={credentialId}
               onChange={(e) => setCredentialId(e.target.value)}
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
             >
-              <option value="" disabled>
-                Select a credential from Vault...
+              <option value="" disabled={protocol !== 'vnc'}>
+                {protocol === 'vnc'
+                  ? 'No VNC password (or select Vault password)...'
+                  : 'Select a credential from Vault...'}
               </option>
               {availableCredentials.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -486,7 +551,7 @@ export function SessionModal({
               ))}
             </select>
 
-            {initial?.id && keyCredentials.length > 0 && (
+            {protocol === 'ssh' && initial?.id && keyCredentials.length > 0 && (
               <div className="pt-0.5">
                 {!showCopyId ? (
                   <button
@@ -846,22 +911,56 @@ export function SessionModal({
             )}
           </div>
 
-          <label className="flex items-start justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2.5 cursor-pointer">
-            <div>
-              <div className="text-xs font-medium text-slate-200">
-                SSH Agent Forwarding <span className="font-mono text-cyan-300">(-A)</span>
+          {protocol === 'ssh' && (
+            <label className="flex items-start justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2.5 cursor-pointer">
+              <div>
+                <div className="text-xs font-medium text-slate-200">
+                  SSH Agent Forwarding <span className="font-mono text-cyan-300">(-A)</span>
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  Expose unlocked vault keys in memory (<code className="text-slate-300">$SSH_AUTH_SOCK</code>) for git pull &amp; multi-hop SSH
+                </div>
               </div>
-              <div className="text-[11px] text-slate-400">
-                Expose unlocked vault keys in memory (<code className="text-slate-300">$SSH_AUTH_SOCK</code>) for git pull &amp; multi-hop SSH
+              <input
+                type="checkbox"
+                checked={agentForward}
+                onChange={(e) => setAgentForward(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-700 bg-slate-900 text-indigo-600"
+              />
+            </label>
+          )}
+
+          {protocol === 'rdp' && (
+            <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-2.5">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  Active Directory / Windows Domain (Optional)
+                </label>
+                <input
+                  placeholder="CORP or WORKGROUP"
+                  value={domain}
+                  onChange={(e) => setDomain(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-white focus:border-sky-500 focus:outline-none"
+                />
               </div>
+              <label className="flex items-center justify-between gap-3 cursor-pointer">
+                <div>
+                  <div className="text-xs font-medium text-slate-200">
+                    Ignore self-signed TLS certificate
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    Recommended for internal Windows Server and xrdp hosts
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={ignoreCert}
+                  onChange={(e) => setIgnoreCert(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-700 bg-slate-900 text-sky-600"
+                />
+              </label>
             </div>
-            <input
-              type="checkbox"
-              checked={agentForward}
-              onChange={(e) => setAgentForward(e.target.checked)}
-              className="mt-0.5 h-4 w-4 rounded border-slate-700 bg-slate-900 text-indigo-600"
-            />
-          </label>
+          )}
 
           {error && <p className="text-xs text-rose-400">{error}</p>}
         </div>

@@ -2,10 +2,21 @@ import type { ITheme } from '@xterm/xterm';
 
 export type TerminalThemeId =
   | 'deep-slate'
+  | 'obsidian-oled'
   | 'tokyo-night'
   | 'dracula'
   | 'nord'
-  | 'gruvbox-dark';
+  | 'gruvbox-dark'
+  | 'daylight-light';
+
+export type AppThemeId =
+  | 'midnight-slate'
+  | 'obsidian-oled'
+  | 'tokyo-night'
+  | 'dracula'
+  | 'nord'
+  | 'gruvbox-dark'
+  | 'daylight-light';
 
 export type CursorStyleOption = 'block' | 'underline' | 'bar';
 
@@ -16,13 +27,77 @@ export interface TerminalThemePreset {
   theme: ITheme;
 }
 
+export interface AppThemePreset {
+  id: AppThemeId;
+  name: string;
+  description: string;
+  swatches: [string, string, string];
+  pairedTerminalTheme: TerminalThemeId;
+  isLight?: boolean;
+}
+
 export interface TerminalSettings {
+  appTheme: AppThemeId;
+  syncTerminalWithAppTheme: boolean;
   theme: TerminalThemeId;
   fontFamily: string;
   fontSize: number;
   cursorStyle: CursorStyleOption;
   cursorBlink: boolean;
 }
+
+export const APP_THEMES: Record<AppThemeId, AppThemePreset> = {
+  'midnight-slate': {
+    id: 'midnight-slate',
+    name: 'Midnight Slate',
+    description: 'Deep navy-slate workspace with indigo accents',
+    swatches: ['#090d16', '#0f172a', '#6366f1'],
+    pairedTerminalTheme: 'deep-slate',
+  },
+  'obsidian-oled': {
+    id: 'obsidian-oled',
+    name: 'Obsidian OLED',
+    description: 'Pure pitch-black contrast with crisp cyan highlights',
+    swatches: ['#000000', '#09090b', '#06b6d4'],
+    pairedTerminalTheme: 'obsidian-oled',
+  },
+  'tokyo-night': {
+    id: 'tokyo-night',
+    name: 'Tokyo Night',
+    description: 'Stormy indigo surfaces with electric blue accents',
+    swatches: ['#16161e', '#1a1b26', '#7aa2f7'],
+    pairedTerminalTheme: 'tokyo-night',
+  },
+  dracula: {
+    id: 'dracula',
+    name: 'Dracula',
+    description: 'Charcoal-violet surfaces with vivid purple accents',
+    swatches: ['#1e1f29', '#282a36', '#bd93f9'],
+    pairedTerminalTheme: 'dracula',
+  },
+  nord: {
+    id: 'nord',
+    name: 'Nordic Frost',
+    description: 'Arctic polar-night panels with frost-blue accents',
+    swatches: ['#242933', '#2e3440', '#88c0d0'],
+    pairedTerminalTheme: 'nord',
+  },
+  'gruvbox-dark': {
+    id: 'gruvbox-dark',
+    name: 'Gruvbox Dark',
+    description: 'Warm retro espresso surfaces with amber-gold accents',
+    swatches: ['#1d2021', '#282828', '#d79921'],
+    pairedTerminalTheme: 'gruvbox-dark',
+  },
+  'daylight-light': {
+    id: 'daylight-light',
+    name: 'Daylight Light',
+    description: 'Clean high-legibility light workspace for bright rooms',
+    swatches: ['#f1f5f9', '#ffffff', '#4f46e5'],
+    pairedTerminalTheme: 'daylight-light',
+    isLight: true,
+  },
+};
 
 export const FONT_OPTIONS: { label: string; value: string }[] = [
   { label: 'JetBrains Mono', value: '"JetBrains Mono", "Fira Code", monospace' },
@@ -58,6 +133,34 @@ export const TERMINAL_THEMES: Record<TerminalThemeId, TerminalThemePreset> = {
       brightMagenta: '#d8b4fe',
       brightCyan: '#67e8f9',
       brightWhite: '#f8fafc',
+    },
+  },
+  'obsidian-oled': {
+    id: 'obsidian-oled',
+    name: 'Obsidian OLED',
+    swatches: ['#000000', '#22d3ee', '#10b981'],
+    theme: {
+      background: '#000000',
+      foreground: '#f4f4f5',
+      cursor: '#22d3ee',
+      cursorAccent: '#000000',
+      selectionBackground: '#164e63',
+      black: '#18181b',
+      red: '#f87171',
+      green: '#34d399',
+      yellow: '#fbbf24',
+      blue: '#38bdf8',
+      magenta: '#c084fc',
+      cyan: '#22d3ee',
+      white: '#e4e4e7',
+      brightBlack: '#52525b',
+      brightRed: '#fca5a5',
+      brightGreen: '#6ee7b7',
+      brightYellow: '#fde68a',
+      brightBlue: '#7dd3fc',
+      brightMagenta: '#d8b4fe',
+      brightCyan: '#67e8f9',
+      brightWhite: '#ffffff',
     },
   },
   'tokyo-night': {
@@ -172,9 +275,39 @@ export const TERMINAL_THEMES: Record<TerminalThemeId, TerminalThemePreset> = {
       brightWhite: '#ebdbb2',
     },
   },
+  'daylight-light': {
+    id: 'daylight-light',
+    name: 'Daylight Light',
+    swatches: ['#f8fafc', '#4f46e5', '#059669'],
+    theme: {
+      background: '#f8fafc',
+      foreground: '#0f172a',
+      cursor: '#4f46e5',
+      cursorAccent: '#f8fafc',
+      selectionBackground: '#c7d2fe',
+      black: '#1e293b',
+      red: '#dc2626',
+      green: '#059669',
+      yellow: '#d97706',
+      blue: '#2563eb',
+      magenta: '#7c3aed',
+      cyan: '#0891b2',
+      white: '#f1f5f9',
+      brightBlack: '#64748b',
+      brightRed: '#ef4444',
+      brightGreen: '#10b981',
+      brightYellow: '#f59e0b',
+      brightBlue: '#3b82f6',
+      brightMagenta: '#8b5cf6',
+      brightCyan: '#06b6d4',
+      brightWhite: '#0f172a',
+    },
+  },
 };
 
 export const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
+  appTheme: 'midnight-slate',
+  syncTerminalWithAppTheme: true,
   theme: 'deep-slate',
   fontFamily: FONT_OPTIONS[0].value,
   fontSize: 14,
@@ -184,13 +317,32 @@ export const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
 
 const STORAGE_KEY = 'nedshell_terminal_settings';
 
+export function applyAppThemeToDocument(appTheme: AppThemeId): void {
+  if (typeof document === 'undefined') return;
+  const resolved: AppThemeId = appTheme in APP_THEMES ? appTheme : 'midnight-slate';
+  document.documentElement.setAttribute('data-app-theme', resolved);
+}
+
 export function loadTerminalSettings(): TerminalSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_TERMINAL_SETTINGS };
+    if (!raw) {
+      applyAppThemeToDocument(DEFAULT_TERMINAL_SETTINGS.appTheme);
+      return { ...DEFAULT_TERMINAL_SETTINGS };
+    }
     const parsed = JSON.parse(raw) as Partial<TerminalSettings>;
-    const themeId =
-      parsed.theme && parsed.theme in TERMINAL_THEMES ? parsed.theme : DEFAULT_TERMINAL_SETTINGS.theme;
+    const appTheme: AppThemeId =
+      parsed.appTheme && parsed.appTheme in APP_THEMES
+        ? parsed.appTheme
+        : DEFAULT_TERMINAL_SETTINGS.appTheme;
+    const syncTerminalWithAppTheme =
+      typeof parsed.syncTerminalWithAppTheme === 'boolean'
+        ? parsed.syncTerminalWithAppTheme
+        : true;
+    const themeId: TerminalThemeId =
+      parsed.theme && parsed.theme in TERMINAL_THEMES
+        ? parsed.theme
+        : APP_THEMES[appTheme].pairedTerminalTheme;
     const fontSize =
       typeof parsed.fontSize === 'number' && parsed.fontSize >= 12 && parsed.fontSize <= 18
         ? parsed.fontSize
@@ -200,7 +352,10 @@ export function loadTerminalSettings(): TerminalSettings {
         ? parsed.cursorStyle
         : DEFAULT_TERMINAL_SETTINGS.cursorStyle;
 
+    applyAppThemeToDocument(appTheme);
     return {
+      appTheme,
+      syncTerminalWithAppTheme,
       theme: themeId,
       fontFamily: typeof parsed.fontFamily === 'string' && parsed.fontFamily ? parsed.fontFamily : DEFAULT_TERMINAL_SETTINGS.fontFamily,
       fontSize,
@@ -208,11 +363,13 @@ export function loadTerminalSettings(): TerminalSettings {
       cursorBlink: typeof parsed.cursorBlink === 'boolean' ? parsed.cursorBlink : true,
     };
   } catch {
+    applyAppThemeToDocument(DEFAULT_TERMINAL_SETTINGS.appTheme);
     return { ...DEFAULT_TERMINAL_SETTINGS };
   }
 }
 
 export function saveTerminalSettings(settings: TerminalSettings): void {
+  applyAppThemeToDocument(settings.appTheme);
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
   } catch {

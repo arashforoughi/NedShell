@@ -1,10 +1,159 @@
 @import "tailwindcss";
 
+:root,
+:root[data-app-theme="midnight-slate"] {
+  --app-canvas-bg: #090d16;
+  --color-slate-950: #060a12;
+  --color-slate-900: #0f172a;
+  --color-slate-800: #1e293b;
+  --color-slate-700: #334155;
+  --color-slate-600: #475569;
+  --color-slate-500: #64748b;
+  --color-slate-400: #94a3b8;
+  --color-slate-300: #cbd5e1;
+  --color-slate-200: #e2e8f0;
+  --color-slate-100: #f1f5f9;
+  --color-indigo-600: #4f46e5;
+  --color-indigo-500: #6366f1;
+  --color-indigo-400: #818cf8;
+  --color-indigo-300: #a5b4fc;
+  --color-indigo-200: #c7d2fe;
+}
+
+:root[data-app-theme="obsidian-oled"] {
+  --app-canvas-bg: #000000;
+  --color-slate-950: #030304;
+  --color-slate-900: #09090b;
+  --color-slate-800: #18181b;
+  --color-slate-700: #27272a;
+  --color-slate-600: #3f3f46;
+  --color-slate-500: #71717a;
+  --color-slate-400: #a1a1aa;
+  --color-slate-300: #d4d4d8;
+  --color-slate-200: #f4f4f5;
+  --color-slate-100: #fafafa;
+  --color-indigo-600: #0891b2;
+  --color-indigo-500: #06b6d4;
+  --color-indigo-400: #22d3ee;
+  --color-indigo-300: #67e8f9;
+  --color-indigo-200: #a5f3fc;
+}
+
+:root[data-app-theme="tokyo-night"] {
+  --app-canvas-bg: #16161e;
+  --color-slate-950: #13131a;
+  --color-slate-900: #1a1b26;
+  --color-slate-800: #24283b;
+  --color-slate-700: #3b4261;
+  --color-slate-600: #545c7e;
+  --color-slate-500: #737aa2;
+  --color-slate-400: #9aa5ce;
+  --color-slate-300: #a9b1d6;
+  --color-slate-200: #c0caf5;
+  --color-slate-100: #dbe4ff;
+  --color-indigo-600: #5a82e0;
+  --color-indigo-500: #7aa2f7;
+  --color-indigo-400: #89b4fa;
+  --color-indigo-300: #b4f9f8;
+  --color-indigo-200: #c0caf5;
+}
+
+:root[data-app-theme="dracula"] {
+  --app-canvas-bg: #1e1f29;
+  --color-slate-950: #191a21;
+  --color-slate-900: #282a36;
+  --color-slate-800: #343746;
+  --color-slate-700: #44475a;
+  --color-slate-600: #6272a4;
+  --color-slate-500: #7c89b8;
+  --color-slate-400: #a4b0d8;
+  --color-slate-300: #d6d8e8;
+  --color-slate-200: #f8f8f2;
+  --color-slate-100: #ffffff;
+  --color-indigo-600: #9366d9;
+  --color-indigo-500: #bd93f9;
+  --color-indigo-400: #caa9fa;
+  --color-indigo-300: #e2d1fc;
+  --color-indigo-200: #f1e8fe;
+}
+
+:root[data-app-theme="nord"] {
+  --app-canvas-bg: #242933;
+  --color-slate-950: #1f242d;
+  --color-slate-900: #2e3440;
+  --color-slate-800: #3b4252;
+  --color-slate-700: #434c5e;
+  --color-slate-600: #4c566a;
+  --color-slate-500: #7b88a1;
+  --color-slate-400: #a5b1c5;
+  --color-slate-300: #d8dee9;
+  --color-slate-200: #e5e9f0;
+  --color-slate-100: #eceff4;
+  --color-indigo-600: #5e81ac;
+  --color-indigo-500: #81a1c1;
+  --color-indigo-400: #88c0d0;
+  --color-indigo-300: #8fbcbb;
+  --color-indigo-200: #d8dee9;
+}
+
+:root[data-app-theme="gruvbox-dark"] {
+  --app-canvas-bg: #1d2021;
+  --color-slate-950: #17191a;
+  --color-slate-900: #282828;
+  --color-slate-800: #3c3836;
+  --color-slate-700: #504945;
+  --color-slate-600: #665c54;
+  --color-slate-500: #928374;
+  --color-slate-400: #a89984;
+  --color-slate-300: #d5c4a1;
+  --color-slate-200: #ebdbb2;
+  --color-slate-100: #fbf1c7;
+  --color-indigo-600: #b57614;
+  --color-indigo-500: #d79921;
+  --color-indigo-400: #fabd2f;
+  --color-indigo-300: #fbd065;
+  --color-indigo-200: #fbf1c7;
+}
+
+:root[data-app-theme="daylight-light"] {
+  --app-canvas-bg: #f1f5f9;
+  --color-slate-950: #f8fafc;
+  --color-slate-900: #ffffff;
+  --color-slate-800: #e2e8f0;
+  --color-slate-700: #cbd5e1;
+  --color-slate-600: #94a3b8;
+  --color-slate-500: #64748b;
+  --color-slate-400: #475569;
+  --color-slate-300: #334155;
+  --color-slate-200: #1e293b;
+  --color-slate-100: #0f172a;
+  --color-indigo-600: #4f46e5;
+  --color-indigo-500: #4338ca;
+  --color-indigo-400: #3730a3;
+  --color-indigo-300: #312e81;
+  --color-indigo-200: #1e1b4b;
+}
+
+:root[data-app-theme="daylight-light"] h1.text-white,
+:root[data-app-theme="daylight-light"] h2.text-white,
+:root[data-app-theme="daylight-light"] h3.text-white,
+:root[data-app-theme="daylight-light"] span.text-white,
+:root[data-app-theme="daylight-light"] div.text-white,
+:root[data-app-theme="daylight-light"] input.text-white,
+:root[data-app-theme="daylight-light"] select.text-white,
+:root[data-app-theme="daylight-light"] textarea.text-white {
+  color: #0f172a;
+}
+
 html, body, #root {
   height: 100%;
   margin: 0;
-  background-color: #090d16;
-  color: #e2e8f0;
+  background-color: var(--app-canvas-bg);
+  color: var(--color-slate-200);
+}
+
+.nedshell-canvas-bg {
+  background-color: var(--app-canvas-bg);
 }
 
 .nedshell-tabs-scroll {

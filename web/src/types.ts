@@ -20,6 +20,9 @@ export interface Session {
   jump_host_ids?: string[];
   tags?: string[];
   favorite?: boolean;
+  protocol?: 'ssh' | 'vnc' | 'rdp';
+  domain?: string;
+  ignore_cert?: boolean;
 }
 
 export interface SessionsResponse {
