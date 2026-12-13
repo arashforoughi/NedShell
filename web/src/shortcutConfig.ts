@@ -9,7 +9,10 @@ export type ShortcutActionId =
   | 'shortcutsModal'
   | 'terminalSearch'
   | 'terminalCopy'
-  | 'terminalPaste';
+  | 'terminalPaste'
+  | 'fontZoomIn'
+  | 'fontZoomOut'
+  | 'fontZoomReset';
 
 export type TabJumpModifier = 'alt' | 'ctrl+alt' | 'off';
 
@@ -41,16 +44,16 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
     shift: false,
     alt: false,
     meta: false,
-    code: 'Backquote',
-    label: 'Ctrl + `',
+    code: 'Tab',
+    label: 'Ctrl + Tab',
   },
   prevTab: {
     ctrl: true,
     shift: true,
     alt: false,
     meta: false,
-    code: 'Backquote',
-    label: 'Ctrl + Shift + `',
+    code: 'Tab',
+    label: 'Ctrl + Shift + Tab',
   },
   newTab: {
     ctrl: false,
@@ -124,6 +127,30 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
     code: 'KeyV',
     label: 'Ctrl + Shift + V',
   },
+  fontZoomIn: {
+    ctrl: true,
+    shift: false,
+    alt: false,
+    meta: false,
+    code: 'Equal',
+    label: 'Ctrl + +',
+  },
+  fontZoomOut: {
+    ctrl: true,
+    shift: false,
+    alt: false,
+    meta: false,
+    code: 'Minus',
+    label: 'Ctrl + -',
+  },
+  fontZoomReset: {
+    ctrl: true,
+    shift: false,
+    alt: false,
+    meta: false,
+    code: 'Digit0',
+    label: 'Ctrl + 0',
+  },
 };
 
 export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
@@ -192,6 +219,24 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     category: 'Terminal',
     title: 'Paste Clipboard',
     description: 'Paste clipboard text into the active terminal',
+  },
+  {
+    id: 'fontZoomIn',
+    category: 'Terminal',
+    title: 'Increase Terminal Font Size',
+    description: 'Zoom terminal font larger without zooming the browser window',
+  },
+  {
+    id: 'fontZoomOut',
+    category: 'Terminal',
+    title: 'Decrease Terminal Font Size',
+    description: 'Zoom terminal font smaller without zooming the browser window',
+  },
+  {
+    id: 'fontZoomReset',
+    category: 'Terminal',
+    title: 'Reset Terminal Font Size',
+    description: 'Restore default 14px terminal font size',
   },
 ];
 
@@ -310,20 +355,23 @@ export function loadShortcuts(): ShortcutMap {
         };
       }
     }
-    let migrated = false;
-    if (merged.nextTab.code === 'Tab' && merged.nextTab.ctrl && !merged.nextTab.alt) {
-      merged.nextTab = { ...DEFAULT_SHORTCUTS.nextTab };
-      migrated = true;
-    }
-    if (merged.prevTab.code === 'Tab' && merged.prevTab.ctrl && !merged.prevTab.alt) {
-      merged.prevTab = { ...DEFAULT_SHORTCUTS.prevTab };
-      migrated = true;
-    }
-    if (migrated) {
-      try {
-        localStorage.setItem(SHORTCUTS_STORAGE_KEY, JSON.stringify(merged));
-      } catch {
-        // Ignore storage quota errors
+    if (!localStorage.getItem('nedshell_ctrl_tab_restored_v1')) {
+      localStorage.setItem('nedshell_ctrl_tab_restored_v1', '1');
+      let migrated = false;
+      if (merged.nextTab.code === 'Backquote' && merged.nextTab.ctrl && !merged.nextTab.shift && !merged.nextTab.alt) {
+        merged.nextTab = { ...DEFAULT_SHORTCUTS.nextTab };
+        migrated = true;
+      }
+      if (merged.prevTab.code === 'Backquote' && merged.prevTab.ctrl && merged.prevTab.shift && !merged.prevTab.alt) {
+        merged.prevTab = { ...DEFAULT_SHORTCUTS.prevTab };
+        migrated = true;
+      }
+      if (migrated) {
+        try {
+          localStorage.setItem(SHORTCUTS_STORAGE_KEY, JSON.stringify(merged));
+        } catch {
+          // Ignore storage quota errors
+        }
       }
     }
     return merged;

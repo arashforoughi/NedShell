@@ -208,8 +208,8 @@ export function TerminalAppearancePopover({
               <div className="flex items-center justify-between rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5">
                 <button
                   type="button"
-                  disabled={settings.fontSize <= 12}
-                  onClick={() => update({ fontSize: Math.max(12, settings.fontSize - 1) })}
+                  disabled={settings.fontSize <= 10}
+                  onClick={() => update({ fontSize: Math.max(10, settings.fontSize - 1) })}
                   className="px-1.5 text-sm font-bold text-slate-300 hover:text-white disabled:opacity-30"
                 >
                   −
@@ -217,8 +217,8 @@ export function TerminalAppearancePopover({
                 <span className="font-mono text-xs text-white">{settings.fontSize}px</span>
                 <button
                   type="button"
-                  disabled={settings.fontSize >= 18}
-                  onClick={() => update({ fontSize: Math.min(18, settings.fontSize + 1) })}
+                  disabled={settings.fontSize >= 28}
+                  onClick={() => update({ fontSize: Math.min(28, settings.fontSize + 1) })}
                   className="px-1.5 text-sm font-bold text-slate-300 hover:text-white disabled:opacity-30"
                 >
                   +

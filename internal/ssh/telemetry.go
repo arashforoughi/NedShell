@@ -14,21 +14,27 @@ import (
 )
 
 type HostTelemetry struct {
-	Supported      bool      `json:"supported"`
-	Load1          float64   `json:"load_1"`
-	Load5          float64   `json:"load_5"`
-	Load15         float64   `json:"load_15"`
-	CPUCores       int       `json:"cpu_cores"`
-	CPUPercent     float64   `json:"cpu_percent"`
-	MemUsedBytes   uint64    `json:"mem_used_bytes"`
-	MemTotalBytes  uint64    `json:"mem_total_bytes"`
-	MemPercent     float64   `json:"mem_percent"`
-	DiskUsedBytes  uint64    `json:"disk_used_bytes"`
-	DiskTotalBytes uint64    `json:"disk_total_bytes"`
-	DiskPercent    float64   `json:"disk_percent"`
-	UptimeSeconds  uint64    `json:"uptime_seconds"`
-	CollectedAt    time.Time `json:"collected_at"`
-	Error          string    `json:"error,omitempty"`
+	Supported        bool      `json:"supported"`
+	Load1            float64   `json:"load_1"`
+	Load5            float64   `json:"load_5"`
+	Load15           float64   `json:"load_15"`
+	CPUCores         int       `json:"cpu_cores"`
+	CPUPercent       float64   `json:"cpu_percent"`
+	MemUsedBytes     uint64    `json:"mem_used_bytes"`
+	MemTotalBytes    uint64    `json:"mem_total_bytes"`
+	MemPercent       float64   `json:"mem_percent"`
+	DiskUsedBytes    uint64    `json:"disk_used_bytes"`
+	DiskTotalBytes   uint64    `json:"disk_total_bytes"`
+	DiskPercent      float64   `json:"disk_percent"`
+	NetRxBytesPerSec float64   `json:"net_rx_bytes_per_sec"`
+	NetTxBytesPerSec float64   `json:"net_tx_bytes_per_sec"`
+	NetSupported     bool      `json:"net_supported"`
+	UptimeSeconds    uint64    `json:"uptime_seconds"`
+	CollectedAt      time.Time `json:"collected_at"`
+	Error            string    `json:"error,omitempty"`
+	rawNetRx         uint64
+	rawNetTx         uint64
+	hasRawNet        bool
 }
 
 type pooledTelemetryClient struct {
@@ -37,6 +43,9 @@ type pooledTelemetryClient struct {
 	lastUsed   time.Time
 	lastSample *HostTelemetry
 	sampledAt  time.Time
+	prevNetRx  uint64
+	prevNetTx  uint64
+	prevNetAt  time.Time
 }
 
 type TelemetryManager struct {
@@ -45,6 +54,9 @@ type TelemetryManager struct {
 	hostKeyCallback gossh.HostKeyCallback
 	localSample     *HostTelemetry
 	localSampledAt  time.Time
+	localPrevNetRx  uint64
+	localPrevNetTx  uint64
+	localPrevNetAt  time.Time
 }
 
 func NewTelemetryManager(hostKeyCallback gossh.HostKeyCallback) *TelemetryManager {
@@ -109,6 +121,12 @@ elif command -v sysctl >/dev/null 2>&1; then
 fi
 echo "===DISK==="
 df -Pk / 2>/dev/null | tail -n 1 || true
+echo "===NET==="
+if [ -r /proc/net/dev ]; then
+  awk "NR>2 {gsub(/^[ \t]+/, \"\"); sub(/:/, \" \"); if (\$1 != \"\" && \$1 != \"lo\") {rx+=\$2; tx+=\$10; found=1}} END {if (found) printf \"%.0f %.0f\\n\", rx, tx}" /proc/net/dev 2>/dev/null || true
+elif command -v netstat >/dev/null 2>&1; then
+  netstat -ibn 2>/dev/null | awk "NR>1 && \$1 !~ /^lo/ && \$7 ~ /^[0-9]+$/ && \$10 ~ /^[0-9]+$/ {rx+=\$7; tx+=\$10; found=1} END {if (found) printf \"%.0f %.0f\\n\", rx, tx}" || true
+fi
 '`
 
 
@@ -194,6 +212,7 @@ func (m *TelemetryManager) CollectLocal() HostTelemetry {
 
 	sample := parseTelemetryOutput(string(out))
 	m.mu.Lock()
+	m.localPrevNetRx, m.localPrevNetTx, m.localPrevNetAt = applyNetDelta(&sample, m.localPrevNetRx, m.localPrevNetTx, m.localPrevNetAt)
 	m.localSample = &sample
 	m.localSampledAt = time.Now()
 	m.mu.Unlock()
@@ -246,6 +265,7 @@ func (m *TelemetryManager) Collect(sessionID string, hops []Hop) HostTelemetry {
 	sample := parseTelemetryOutput(raw)
 	m.mu.Lock()
 	if cur, exists := m.conns[sessionID]; exists && cur == entry {
+		cur.prevNetRx, cur.prevNetTx, cur.prevNetAt = applyNetDelta(&sample, cur.prevNetRx, cur.prevNetTx, cur.prevNetAt)
 		cur.lastUsed = time.Now()
 		cur.lastSample = &sample
 		cur.sampledAt = time.Now()
@@ -428,5 +448,36 @@ func parseTelemetryOutput(raw string) HostTelemetry {
 		}
 	}
 
+	// 6. Network cumulative RX/TX bytes
+	if netFields := strings.Fields(sections["NET"]); len(netFields) >= 2 {
+		rx, errRx := strconv.ParseUint(netFields[0], 10, 64)
+		tx, errTx := strconv.ParseUint(netFields[1], 10, 64)
+		if errRx == nil && errTx == nil {
+			out.rawNetRx = rx
+			out.rawNetTx = tx
+			out.hasRawNet = true
+			out.NetSupported = true
+		}
+	}
+
 	return out
+}
+
+func applyNetDelta(sample *HostTelemetry, prevRx, prevTx uint64, prevAt time.Time) (uint64, uint64, time.Time) {
+	if !sample.hasRawNet {
+		return prevRx, prevTx, prevAt
+	}
+	now := sample.CollectedAt
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if !prevAt.IsZero() {
+		dt := now.Sub(prevAt).Seconds()
+		if dt >= 0.5 && dt <= 60 && sample.rawNetRx >= prevRx && sample.rawNetTx >= prevTx {
+			sample.NetRxBytesPerSec = float64(sample.rawNetRx-prevRx) / dt
+			sample.NetTxBytesPerSec = float64(sample.rawNetTx-prevTx) / dt
+		}
+	}
+	sample.NetSupported = true
+	return sample.rawNetRx, sample.rawNetTx, now
 }

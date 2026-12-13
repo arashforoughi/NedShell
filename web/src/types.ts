@@ -148,6 +148,9 @@ export interface HostTelemetry {
   disk_used_bytes: number;
   disk_total_bytes: number;
   disk_percent: number;
+  net_rx_bytes_per_sec?: number;
+  net_tx_bytes_per_sec?: number;
+  net_supported?: boolean;
   uptime_seconds: number;
   collected_at: string;
   error?: string;

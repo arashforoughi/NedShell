@@ -40,6 +40,7 @@ import { Activity,
   Layers,
   LayoutGrid,
   Lock,
+  Unlock,
   LogOut,
   Menu,
   MinusSquare,
@@ -174,38 +175,41 @@ const DEFAULT_SIDEBAR_WIDTH = 288;
 const MIN_SIDEBAR_WIDTH = 220;
 const MAX_SIDEBAR_WIDTH = 560;
 const PINNED_TOOLBAR_KEY = 'nedshell_pinned_toolbar';
+const TOOLBAR_LOCKED_KEY = 'nedshell_toolbar_locked_v1';
 
 type LayoutMode = 'single' | 'cols' | 'rows' | 'grid';
 
 type ToolbarItemId =
   | 'layout'
+  | 'theme'
+  | 'shortcuts'
+  | 'snippets'
+  | 'sftp'
+  | 'tunnels'
   | 'broadcast'
   | 'recording'
   | 'replay'
   | 'stats'
   | 'alerts'
   | 'audit'
-  | 'theme'
-  | 'tunnels'
-  | 'find'
-  | 'snippets'
-  | 'sftp';
+  | 'find';
 
-const DEFAULT_PINNED_ITEMS: ToolbarItemId[] = ['layout', 'tunnels', 'snippets', 'sftp'];
+const DEFAULT_PINNED_ITEMS: ToolbarItemId[] = ['layout', 'theme', 'shortcuts', 'snippets', 'sftp'];
 
 const ALL_TOOLBAR_IDS: ToolbarItemId[] = [
   'layout',
+  'theme',
+  'shortcuts',
+  'snippets',
+  'sftp',
+  'tunnels',
   'broadcast',
   'recording',
   'replay',
   'stats',
   'alerts',
   'audit',
-  'theme',
-  'tunnels',
   'find',
-  'snippets',
-  'sftp',
 ];
 
 interface TabRecordingState {
@@ -251,13 +255,10 @@ function loadPinnedToolbar(): ToolbarItemId[] {
     const valid = parsed.filter((id): id is ToolbarItemId =>
       ALL_TOOLBAR_IDS.includes(id as ToolbarItemId)
     );
-    if (!localStorage.getItem('nedshell_layout_default_v1')) {
-      localStorage.setItem('nedshell_layout_default_v1', '1');
-      if (!valid.includes('layout')) {
-        const next = ALL_TOOLBAR_IDS.filter((id) => id === 'layout' || valid.includes(id));
-        localStorage.setItem(PINNED_TOOLBAR_KEY, JSON.stringify(next));
-        return next;
-      }
+    if (!localStorage.getItem('nedshell_pinned_toolbar_v2')) {
+      localStorage.setItem('nedshell_pinned_toolbar_v2', '1');
+      localStorage.setItem(PINNED_TOOLBAR_KEY, JSON.stringify(DEFAULT_PINNED_ITEMS));
+      return DEFAULT_PINNED_ITEMS;
     }
     return valid;
   } catch {
@@ -444,9 +445,29 @@ export default function App() {
     };
   }, [isResizingSidebar]);
 
-  // Top bar pinned items & 3-line menu popover
+  // Top bar pinned items, drag lock, drag-and-drop reorder & 3-line menu popover
   const [pinnedItems, setPinnedItems] = useState<ToolbarItemId[]>(loadPinnedToolbar);
+  const [toolbarLocked, setToolbarLocked] = useState<boolean>(() =>
+    loadBoolStorage(TOOLBAR_LOCKED_KEY, false)
+  );
+  const [draggedToolbarId, setDraggedToolbarId] = useState<ToolbarItemId | null>(null);
+  const [dragOverToolbarId, setDragOverToolbarId] = useState<ToolbarItemId | null>(null);
+  const [hoveredRailServer, setHoveredRailServer] = useState<{ session: Session; top: number } | null>(null);
   const [showToolsMenu, setShowToolsMenu] = useState(false);
+
+  const toggleToolbarLock = () => {
+    setToolbarLocked((prev) => {
+      const next = !prev;
+      setDraggedToolbarId(null);
+      setDragOverToolbarId(null);
+      try {
+        localStorage.setItem(TOOLBAR_LOCKED_KEY, String(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  };
 
   const [terminalSettings, setTerminalSettings] = useState<TerminalSettings>(loadTerminalSettings);
   const [showAppearanceModal, setShowAppearanceModal] = useState(false);
@@ -994,6 +1015,58 @@ export default function App() {
           e.stopPropagation();
           closeTab(activeTabId);
         }
+        return;
+      }
+
+      // Terminal Font Zoom (Ctrl++ / Ctrl+= / Ctrl+- / Ctrl+0) — zoom terminal font only, never browser zoom
+      const isZoomIn =
+        matchesShortcut(e, shortcuts.fontZoomIn) ||
+        ((e.ctrlKey || e.metaKey) &&
+          !e.altKey &&
+          (e.code === 'Equal' || e.code === 'NumpadAdd' || e.key === '+' || e.key === '='));
+      if (isZoomIn) {
+        e.preventDefault();
+        e.stopPropagation();
+        setTerminalSettings((prev) => {
+          const nextSize = Math.min(28, prev.fontSize + 1);
+          const next = { ...prev, fontSize: nextSize };
+          saveTerminalSettings(next);
+          return next;
+        });
+        return;
+      }
+
+      const isZoomOut =
+        matchesShortcut(e, shortcuts.fontZoomOut) ||
+        ((e.ctrlKey || e.metaKey) &&
+          !e.altKey &&
+          (e.code === 'Minus' || e.code === 'NumpadSubtract' || e.key === '-' || e.key === '_'));
+      if (isZoomOut) {
+        e.preventDefault();
+        e.stopPropagation();
+        setTerminalSettings((prev) => {
+          const nextSize = Math.max(10, prev.fontSize - 1);
+          const next = { ...prev, fontSize: nextSize };
+          saveTerminalSettings(next);
+          return next;
+        });
+        return;
+      }
+
+      const isZoomReset =
+        matchesShortcut(e, shortcuts.fontZoomReset) ||
+        ((e.ctrlKey || e.metaKey) &&
+          !e.altKey &&
+          !e.shiftKey &&
+          (e.code === 'Digit0' || e.code === 'Numpad0'));
+      if (isZoomReset) {
+        e.preventDefault();
+        e.stopPropagation();
+        setTerminalSettings((prev) => {
+          const next = { ...prev, fontSize: 14 };
+          saveTerminalSettings(next);
+          return next;
+        });
         return;
       }
 
@@ -2204,6 +2277,17 @@ export default function App() {
             setShowToolsMenu(false);
           },
         },
+        {
+          id: 'shortcuts',
+          label: 'Keyboard Shortcuts',
+          subtitle: 'View and customize workspace & terminal hotkeys',
+          icon: <Keyboard className="h-4 w-4 text-indigo-400" />,
+          onTrigger: () => {
+            setShowToolsMenu(false);
+            setTabContextMenu(null);
+            setShowShortcutsModal((v) => !v);
+          },
+        },
       ],
     },
   ];
@@ -2464,14 +2548,268 @@ export default function App() {
 
   return (
     <div className="relative flex h-screen w-screen overflow-hidden nedshell-canvas-bg text-slate-200">
-      {/* Unpinned left-edge hover trigger strip */}
-      {!sidebarPinned && !sidebarOpen && status.authenticated && status.unlocked && (
-        <div
-          onMouseEnter={() => updateSidebarOpen(true)}
-          title="Hover or press Ctrl+B to open Session Manager"
-          className="fixed inset-y-0 left-0 z-30 w-1.5 cursor-e-resize bg-transparent hover:bg-indigo-500/40 transition-colors"
-        />
-      )}
+      {/* Gemini-style slim left rail when Session Manager is collapsed */}
+      {!sidebarOpen && status.authenticated && status.unlocked && (() => {
+        const connectedIds = new Set(tabs.map((t) => t.session.id));
+        const orderedQuickServers = [...sessions]
+          .sort((a, b) => {
+            const aConn = connectedIds.has(a.id) ? 1 : 0;
+            const bConn = connectedIds.has(b.id) ? 1 : 0;
+            if (aConn !== bConn) return bConn - aConn;
+            const aFav = a.favorite ? 1 : 0;
+            const bFav = b.favorite ? 1 : 0;
+            if (aFav !== bFav) return bFav - aFav;
+            return a.name.localeCompare(b.name);
+          })
+          .slice(0, 10);
+
+        const getEnvVisual = (env?: string) => {
+          const v = (env || '').toLowerCase();
+          if (v === 'prod' || v === 'production') {
+            return {
+              bar: 'bg-rose-400',
+              icon: 'text-rose-300',
+              tile: 'border-rose-500/25 bg-rose-500/[0.07] hover:border-rose-400/50 hover:bg-rose-500/15',
+              badge: 'border-rose-500/40 bg-rose-500/15 text-rose-300',
+            };
+          }
+          if (v === 'staging' || v === 'stage') {
+            return {
+              bar: 'bg-amber-400',
+              icon: 'text-amber-300',
+              tile: 'border-amber-500/25 bg-amber-500/[0.07] hover:border-amber-400/50 hover:bg-amber-500/15',
+              badge: 'border-amber-500/40 bg-amber-500/15 text-amber-300',
+            };
+          }
+          if (v === 'dev' || v === 'development') {
+            return {
+              bar: 'bg-emerald-400',
+              icon: 'text-emerald-300',
+              tile: 'border-emerald-500/25 bg-emerald-500/[0.07] hover:border-emerald-400/50 hover:bg-emerald-500/15',
+              badge: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
+            };
+          }
+          return {
+            bar: 'bg-slate-500',
+            icon: 'text-slate-300',
+            tile: 'border-slate-800/90 bg-slate-900/75 hover:border-slate-700 hover:bg-slate-800/90',
+            badge: 'border-indigo-500/40 bg-indigo-500/15 text-indigo-300',
+          };
+        };
+
+        return (
+          <aside
+            onMouseEnter={() => {
+              if (!sidebarPinned) {
+                setHoveredRailServer(null);
+                updateSidebarOpen(true);
+              }
+            }}
+            onMouseMove={() => {
+              if (!sidebarPinned) {
+                setHoveredRailServer(null);
+                updateSidebarOpen(true);
+              }
+            }}
+            onMouseLeave={() => setHoveredRailServer(null)}
+            className="relative flex w-12 shrink-0 flex-col items-center justify-between border-r border-slate-800 bg-slate-900/75 py-2.5 select-none z-20 transition-colors"
+          >
+
+            {/* Top: Luminous GitLab-style Brand Tile + Primary Actions */}
+            <div className="relative flex flex-col items-center gap-2 w-full px-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setHoveredRailServer(null);
+                  updateSidebarOpen(true);
+                }}
+                className="group/brand relative flex h-9 w-9 items-center justify-center rounded-xl text-slate-200 hover:bg-slate-800/80 transition-colors"
+                title="Expand Session Manager (Ctrl+B)"
+                aria-label="Expand Session Manager"
+              >
+                <span className="flex items-center justify-center transition-all duration-150 group-hover/brand:scale-75 group-hover/brand:opacity-0">
+                  <BrandLogo size={32} animated />
+                </span>
+                <PanelLeft className="pointer-events-none absolute h-4 w-4 text-slate-100 opacity-0 scale-75 transition-all duration-150 group-hover/brand:opacity-100 group-hover/brand:scale-100" />
+              </button>
+
+              <div className="w-5 border-t border-slate-800/90" />
+
+              <div className="flex flex-col items-center gap-1 w-full">
+                <button
+                  type="button"
+                  onClick={() => setShowPalette(true)}
+                  className="group/nav relative flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800/80 hover:text-white transition-all"
+                  title="Quick Connect & Search (Ctrl+K)"
+                  aria-label="Quick Connect & Search"
+                >
+                  <span className="absolute -left-1.5 h-4 w-[3px] rounded-r-full bg-indigo-400 opacity-0 transition-opacity group-hover/nav:opacity-100" />
+                  <Search className="h-4 w-4" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setEditingSession(null)}
+                  className="group/nav relative flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-b from-indigo-500/25 to-indigo-600/15 text-indigo-300 border border-indigo-400/30 shadow-[0_0_10px_rgba(99,102,241,0.18)] hover:from-indigo-500 hover:to-indigo-600 hover:text-white transition-all"
+                  title="New SSH Server"
+                  aria-label="New SSH Server"
+                >
+                  <Plus className="h-4 w-4" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => openHostTerminal(false)}
+                  className="group/nav relative flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800/80 hover:text-cyan-300 transition-all"
+                  title="New Localhost Terminal"
+                  aria-label="New Localhost Terminal"
+                >
+                  <span className="absolute -left-1.5 h-4 w-[3px] rounded-r-full bg-cyan-400 opacity-0 transition-opacity group-hover/nav:opacity-100" />
+                  <TerminalIcon className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Middle: Sleek Server Nodes with GitLab Left Indicator & Hover Preview Card */}
+            {orderedQuickServers.length > 0 && (
+              <div className="my-2 flex flex-1 min-h-0 w-full flex-col items-center gap-1.5 overflow-y-auto px-1.5 py-2 border-y border-slate-800/80">
+                {orderedQuickServers.map((s) => {
+                  const isConnected = connectedIds.has(s.id);
+                  const envVis = getEnvVisual(s.environment);
+                  const isHovered = hoveredRailServer?.session.id === s.id;
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => openSessionTab(s)}
+                      onMouseEnter={(e) => {
+                        if (!sidebarPinned) return;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        setHoveredRailServer({
+                          session: s,
+                          top: rect.top + rect.height / 2,
+                        });
+                      }}
+                      onMouseLeave={() => setHoveredRailServer(null)}
+                      className={`group/srv relative flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-xl border transition-all duration-150 ${
+                        isConnected
+                          ? 'border-cyan-400/50 bg-gradient-to-br from-cyan-500/20 to-indigo-500/20 text-white shadow-[0_0_12px_rgba(34,211,238,0.18)]'
+                          : envVis.tile
+                      } ${isHovered ? 'scale-105' : ''}`}
+                      aria-label={`Connect to ${s.name || s.host}`}
+                    >
+                      {/* GitLab-style left status pill */}
+                      <span
+                        className={`absolute -left-[7px] rounded-r-full transition-all duration-150 ${
+                          isConnected
+                            ? 'h-4 w-[3px] bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)]'
+                            : `h-2.5 w-[2.5px] opacity-65 group-hover/srv:h-4 group-hover/srv:opacity-100 ${envVis.bar}`
+                        }`}
+                      />
+
+                      <Server
+                        className={`h-4 w-4 transition-colors ${
+                          isConnected ? 'text-cyan-300' : `${envVis.icon} group-hover/srv:text-white`
+                        }`}
+                      />
+
+                      {s.favorite && (
+                        <Star className="absolute -top-1 -right-1 h-2.5 w-2.5 fill-amber-400 text-amber-400 drop-shadow" />
+                      )}
+                      {isConnected && (
+                        <span className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-slate-900" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Bottom: Vault, Cloud Backup/Sync & Lock Vault */}
+            <div className="flex flex-col items-center gap-1 w-full px-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowVaultModal(true)}
+                className="group/nav relative flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800/80 hover:text-indigo-300 transition-all"
+                title="SSH Keys & Vault"
+                aria-label="SSH Keys & Vault"
+              >
+                <span className="absolute -left-1.5 h-4 w-[3px] rounded-r-full bg-indigo-400 opacity-0 transition-opacity group-hover/nav:opacity-100" />
+                <KeyRound className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowStorageModal(true)}
+                className="group/nav relative flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800/80 hover:text-sky-300 transition-all"
+                title="Cloud Backup & Sync Settings"
+                aria-label="Cloud Backup & Sync"
+              >
+                <span className="absolute -left-1.5 h-4 w-[3px] rounded-r-full bg-sky-400 opacity-0 transition-opacity group-hover/nav:opacity-100" />
+                <CloudCog className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleLock()}
+                className="group/nav relative flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-500/15 hover:text-rose-300 transition-all"
+                title="Lock Vault Now"
+                aria-label="Lock Vault Now"
+              >
+                <span className="absolute -left-1.5 h-4 w-[3px] rounded-r-full bg-rose-400 opacity-0 transition-opacity group-hover/nav:opacity-100" />
+                <Lock className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Instant Floating Server Preview Card on Hover (when pinned & collapsed) */}
+            {sidebarPinned && hoveredRailServer && (
+              <div
+                style={{ top: hoveredRailServer.top }}
+                className="pointer-events-none fixed left-[54px] z-50 -translate-y-1/2 min-w-[205px] max-w-[280px] rounded-xl border border-slate-700/90 bg-slate-900/98 px-3.5 py-2.5 shadow-[0_14px_34px_rgba(0,0,0,0.85)] backdrop-blur-md"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="truncate text-xs font-semibold text-white">
+                      {hoveredRailServer.session.name || hoveredRailServer.session.host}
+                    </span>
+                    {hoveredRailServer.session.favorite && (
+                      <Star className="h-3 w-3 shrink-0 fill-amber-400 text-amber-400" />
+                    )}
+                  </div>
+                  {hoveredRailServer.session.environment && (
+                    <span
+                      className={`shrink-0 rounded border px-1.5 py-0.2 text-[9px] font-semibold uppercase tracking-wider ${
+                        getEnvVisual(hoveredRailServer.session.environment).badge
+                      }`}
+                    >
+                      {hoveredRailServer.session.environment}
+                    </span>
+                  )}
+                </div>
+                <div className="mt-1 truncate font-mono text-[11px] text-slate-400">
+                  {hoveredRailServer.session.username}@{hoveredRailServer.session.host}
+                  {hoveredRailServer.session.port && hoveredRailServer.session.port !== 22
+                    ? `:${hoveredRailServer.session.port}`
+                    : ''}
+                </div>
+                <div className="mt-2 flex items-center gap-1.5 border-t border-slate-800/90 pt-1.5 text-[10px]">
+                  {connectedIds.has(hoveredRailServer.session.id) ? (
+                    <>
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]" />
+                      <span className="text-emerald-300 font-medium">Active session · Click to focus</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="h-1.5 w-1.5 rounded-full bg-cyan-400/70" />
+                      <span className="text-slate-400">Click to open SSH session</span>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+          </aside>
+        );
+      })()}
 
       {/* Session Manager Sidebar */}
       {sidebarOpen && (
@@ -2501,7 +2839,7 @@ export default function App() {
           <div className="border-b border-slate-800 bg-gradient-to-b from-slate-900 to-slate-900/40 px-4 pt-3.5 pb-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-3 min-w-0">
-                <BrandLogo size={42} />
+                <BrandLogo size={42} animated />
                 <div className="min-w-0">
                   <div className="flex items-baseline gap-0.5 leading-none">
                     <span className="text-2xl font-extrabold tracking-tight text-white">Ned</span>
@@ -3425,7 +3763,7 @@ export default function App() {
         <header className="relative flex h-10 items-center justify-between border-b border-slate-800 bg-slate-900/40 px-2 gap-2">
           {/* Left: Sidebar reveal button + Draggable Single-Line Tabs */}
           <div className="flex flex-1 items-center gap-1.5 min-w-0">
-            {(!sidebarOpen || !sidebarPinned) && (
+            {sidebarOpen && !sidebarPinned && (
               <button
                 type="button"
                 onClick={() => updateSidebarOpen(!sidebarOpen)}
@@ -3622,222 +3960,330 @@ export default function App() {
           {/* Right: Pinned Toolbar Items + Active State Auto-Pills + 3-Line Menu */}
           <div className="flex items-center gap-1.5 shrink-0">
 
-            {isPinned('layout') && activeTab && (
-              <div
-                className="flex items-center rounded-md border border-slate-700 bg-slate-800/60 p-0.5 shrink-0"
-                title="Terminal Split Layout"
-              >
-                <button
-                  type="button"
-                  onClick={() => changeLayoutMode('single')}
-                  className={`rounded px-1.5 py-0.5 ${
-                    layoutMode === 'single'
-                      ? 'bg-indigo-600 text-white'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                  title="Single Pane"
-                >
-                  <Square className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => changeLayoutMode('cols')}
-                  className={`rounded px-1.5 py-0.5 ${
-                    layoutMode === 'cols'
-                      ? 'bg-indigo-600 text-white'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                  title="Split Side-by-Side (Columns)"
-                >
-                  <Columns className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => changeLayoutMode('rows')}
-                  className={`rounded px-1.5 py-0.5 ${
-                    layoutMode === 'rows'
-                      ? 'bg-indigo-600 text-white'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                  title="Split Stacked (Rows)"
-                >
-                  <Rows className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => changeLayoutMode('grid')}
-                  className={`rounded px-1.5 py-0.5 ${
-                    layoutMode === 'grid'
-                      ? 'bg-indigo-600 text-white'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                  title="Cluster Grid (Unlimited Tiled Panes)"
-                >
-                  <LayoutGrid className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            )}
+            {(() => {
+              const orderedToolbarIds: ToolbarItemId[] = [...pinnedItems];
+              if (activeTab && tabs.length >= 2 && broadcastMode && !orderedToolbarIds.includes('broadcast')) {
+                orderedToolbarIds.push('broadcast');
+              }
+              if (
+                activeTab &&
+                (activeRec?.isRecording || activeRec?.hasRecording) &&
+                !orderedToolbarIds.includes('recording')
+              ) {
+                orderedToolbarIds.push('recording');
+              }
 
-            {activeTab &&
-              tabs.length >= 2 &&
-              (isPinned('broadcast') || broadcastMode) && (
-                <button
-                  onClick={() => setBroadcastMode((v) => !v)}
-                  className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
-                    broadcastMode
-                      ? 'border-amber-500 bg-amber-500/20 text-amber-300'
-                      : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:text-white'
-                  }`}
-                  title="Send keystrokes and snippets to all open tabs simultaneously"
-                >
-                  <Radio className="h-3.5 w-3.5" />
-                  {broadcastMode ? `Broadcast (${broadcastTargetIds.length})` : 'Broadcast'}
-                </button>
-              )}
-
-            {activeTab &&
-              (isPinned('recording') || activeRec?.isRecording || activeRec?.hasRecording) &&
-              renderRecordingControls()}
-
-            {isPinned('replay') && (
-              <button
-                onClick={() =>
-                  setReplayModal({
-                    castData:
-                      activeTab && activeRec?.hasRecording
-                        ? tabRefs.current[activeTab.tabId]?.getCastData() ?? null
-                        : null,
-                    title: activeTab ? activeTabTitle : 'Session Replay',
-                  })
+              const renderToolbarNode = (id: ToolbarItemId): React.ReactNode => {
+                switch (id) {
+                  case 'layout':
+                    if (!activeTab) return null;
+                    return (
+                      <div
+                        className="flex items-center rounded-md border border-slate-700 bg-slate-800/60 p-0.5 shrink-0"
+                        title="Terminal Split Layout (drag to reorder)"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => changeLayoutMode('single')}
+                          className={`rounded px-1.5 py-0.5 ${
+                            layoutMode === 'single'
+                              ? 'bg-indigo-600 text-white'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                          title="Single Pane"
+                        >
+                          <Square className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => changeLayoutMode('cols')}
+                          className={`rounded px-1.5 py-0.5 ${
+                            layoutMode === 'cols'
+                              ? 'bg-indigo-600 text-white'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                          title="Split Side-by-Side (Columns)"
+                        >
+                          <Columns className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => changeLayoutMode('rows')}
+                          className={`rounded px-1.5 py-0.5 ${
+                            layoutMode === 'rows'
+                              ? 'bg-indigo-600 text-white'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                          title="Split Stacked (Rows)"
+                        >
+                          <Rows className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => changeLayoutMode('grid')}
+                          className={`rounded px-1.5 py-0.5 ${
+                            layoutMode === 'grid'
+                              ? 'bg-indigo-600 text-white'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                          title="Cluster Grid (Unlimited Tiled Panes)"
+                        >
+                          <LayoutGrid className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    );
+                  case 'theme':
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setShowAppearanceModal(true)}
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                          showAppearanceModal
+                            ? 'border-indigo-500 bg-indigo-600/25 text-white'
+                            : 'border-slate-700 bg-slate-800/70 text-slate-300 hover:border-indigo-500/50 hover:text-white'
+                        }`}
+                        title={toolbarLocked ? 'Terminal Themes, Font & Cursor Settings' : 'Terminal Themes, Font & Cursor Settings (drag to reorder)'}
+                        aria-label="Themes"
+                      >
+                        <Palette className="h-3.5 w-3.5" />
+                      </button>
+                    );
+                  case 'shortcuts':
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowToolsMenu(false);
+                          setTabContextMenu(null);
+                          setShowShortcutsModal((v) => !v);
+                        }}
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                          showShortcutsModal
+                            ? 'border-indigo-500 bg-indigo-600/25 text-white'
+                            : 'border-slate-700 bg-slate-800/70 text-slate-300 hover:border-indigo-500/50 hover:text-white'
+                        }`}
+                        title={`Keyboard Shortcuts (${shortcuts.shortcutsModal.label}) — drag to reorder`}
+                        aria-label="Keyboard Shortcuts"
+                      >
+                        <Keyboard className="h-3.5 w-3.5" />
+                      </button>
+                    );
+                  case 'snippets':
+                    if (!activeTab) return null;
+                    return (
+                      <button
+                        type="button"
+                        data-drawer-toggle="true"
+                        onClick={() => setRightDrawer((d) => (d === 'snippets' ? 'none' : 'snippets'))}
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                          rightDrawer === 'snippets'
+                            ? 'border-indigo-500 bg-indigo-600/25 text-white'
+                            : 'border-slate-700 bg-slate-800/70 text-slate-300 hover:border-indigo-500/50 hover:text-white'
+                        }`}
+                        title={toolbarLocked ? 'Command Snippets' : 'Command Snippets (drag to reorder)'}
+                        aria-label="Command Snippets"
+                      >
+                        <Code2 className="h-3.5 w-3.5" />
+                      </button>
+                    );
+                  case 'sftp':
+                    if (!activeTab || isLocalhostTab) return null;
+                    return (
+                      <button
+                        type="button"
+                        data-drawer-toggle="true"
+                        onClick={() => setRightDrawer((d) => (d === 'sftp' ? 'none' : 'sftp'))}
+                        className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
+                          rightDrawer === 'sftp'
+                            ? 'border-indigo-500 bg-indigo-500/20 text-indigo-300'
+                            : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:text-white'
+                        }`}
+                        title="SFTP File Browser & Editor (drag to reorder)"
+                      >
+                        <HardDrive className="h-3.5 w-3.5" /> SFTP
+                      </button>
+                    );
+                  case 'broadcast':
+                    if (!activeTab || tabs.length < 2) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setBroadcastMode((v) => !v)}
+                        className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
+                          broadcastMode
+                            ? 'border-amber-500 bg-amber-500/20 text-amber-300'
+                            : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:text-white'
+                        }`}
+                        title="Send keystrokes and snippets to all open tabs simultaneously"
+                      >
+                        <Radio className="h-3.5 w-3.5" />
+                        {broadcastMode ? `Broadcast (${broadcastTargetIds.length})` : 'Broadcast'}
+                      </button>
+                    );
+                  case 'recording':
+                    if (!activeTab) return null;
+                    return renderRecordingControls();
+                  case 'replay':
+                    return (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setReplayModal({
+                            castData:
+                              activeTab && activeRec?.hasRecording
+                                ? tabRefs.current[activeTab.tabId]?.getCastData() ?? null
+                                : null,
+                            title: activeTab ? activeTabTitle : 'Session Replay',
+                          })
+                        }
+                        className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/60 px-2.5 py-1 text-xs text-slate-300 hover:text-white whitespace-nowrap"
+                        title="Open Session Replay Player (.cast)"
+                      >
+                        <Play className="h-3.5 w-3.5 text-cyan-400" /> Replay
+                      </button>
+                    );
+                  case 'stats':
+                    return (
+                      <button
+                        type="button"
+                        onClick={toggleTelemetry}
+                        className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
+                          telemetryEnabled
+                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:text-white'
+                            : 'border-slate-700 bg-slate-800/60 text-slate-400 hover:text-white'
+                        }`}
+                        title="Toggle Live Host Health Footer Bar"
+                      >
+                        <Activity className="h-3.5 w-3.5" /> Stats
+                      </button>
+                    );
+                  case 'alerts':
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setShowAlertModal(true)}
+                        className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
+                          alertSettings.enabled
+                            ? 'border-amber-500/40 bg-amber-500/15 text-amber-300 hover:text-white'
+                            : 'border-slate-700 bg-slate-800/60 text-slate-400 hover:text-white'
+                        }`}
+                        title="Configure Background Tab Output Alerts & Bell"
+                      >
+                        <Bell className="h-3.5 w-3.5" /> Alerts
+                      </button>
+                    );
+                  case 'audit':
+                    return (
+                      <button
+                        type="button"
+                        data-drawer-toggle="true"
+                        onClick={() => setRightDrawer((d) => (d === 'audit' ? 'none' : 'audit'))}
+                        className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
+                          rightDrawer === 'audit'
+                            ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
+                            : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:text-white'
+                        }`}
+                        title="Open Activity & Connection Audit Log"
+                      >
+                        <ScrollText className="h-3.5 w-3.5 text-emerald-400" /> Audit
+                      </button>
+                    );
+                  case 'tunnels':
+                    return (
+                      <button
+                        type="button"
+                        data-drawer-toggle="true"
+                        onClick={() => setRightDrawer((d) => (d === 'tunnels' ? 'none' : 'tunnels'))}
+                        className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
+                          rightDrawer === 'tunnels'
+                            ? 'border-cyan-500 bg-cyan-500/20 text-cyan-300'
+                            : activeTunnelCount > 0
+                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:text-white'
+                            : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        <ArrowLeftRight className="h-3.5 w-3.5" />
+                        {activeTunnelCount > 0 ? `Tunnels (${activeTunnelCount})` : 'Tunnels'}
+                      </button>
+                    );
+                  case 'find':
+                    if (!activeTab) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => tabRefs.current[activeTab.tabId]?.openSearch()}
+                        className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/60 px-2.5 py-1 text-xs text-slate-300 hover:text-white whitespace-nowrap"
+                        title="Search Terminal Buffer (Ctrl+Shift+F)"
+                      >
+                        <Search className="h-3.5 w-3.5" /> Find
+                      </button>
+                    );
+                  default:
+                    return null;
                 }
-                className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/60 px-2.5 py-1 text-xs text-slate-300 hover:text-white whitespace-nowrap"
-                title="Open Session Replay Player (.cast)"
-              >
-                <Play className="h-3.5 w-3.5 text-cyan-400" /> Replay
-              </button>
-            )}
+              };
 
-            {isPinned('stats') && (
-              <button
-                onClick={toggleTelemetry}
-                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
-                  telemetryEnabled
-                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:text-white'
-                    : 'border-slate-700 bg-slate-800/60 text-slate-400 hover:text-white'
-                }`}
-                title="Toggle Live Host Health Footer Bar"
-              >
-                <Activity className="h-3.5 w-3.5" /> Stats
-              </button>
-            )}
-
-            {isPinned('alerts') && (
-              <button
-                onClick={() => setShowAlertModal(true)}
-                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
-                  alertSettings.enabled
-                    ? 'border-amber-500/40 bg-amber-500/15 text-amber-300 hover:text-white'
-                    : 'border-slate-700 bg-slate-800/60 text-slate-400 hover:text-white'
-                }`}
-                title="Configure Background Tab Output Alerts & Bell"
-              >
-                <Bell className="h-3.5 w-3.5" /> Alerts
-              </button>
-            )}
-
-            {isPinned('audit') && (
-              <button
-                data-drawer-toggle="true" onClick={() => setRightDrawer((d) => (d === 'audit' ? 'none' : 'audit'))}
-                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
-                  rightDrawer === 'audit'
-                    ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
-                    : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:text-white'
-                }`}
-                title="Open Activity & Connection Audit Log"
-              >
-                <ScrollText className="h-3.5 w-3.5 text-emerald-400" /> Audit
-              </button>
-            )}
-
-            {isPinned('theme') && (
-              <button
-                onClick={() => setShowAppearanceModal(true)}
-                className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/60 px-2.5 py-1 text-xs text-slate-300 hover:text-white whitespace-nowrap"
-                title="Terminal Themes, Font & Cursor Settings"
-              >
-                <Palette className="h-3.5 w-3.5 text-cyan-400" /> Theme
-              </button>
-            )}
-
-            {isPinned('tunnels') && (
-              <button
-                data-drawer-toggle="true" onClick={() => setRightDrawer((d) => (d === 'tunnels' ? 'none' : 'tunnels'))}
-                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
-                  rightDrawer === 'tunnels'
-                    ? 'border-cyan-500 bg-cyan-500/20 text-cyan-300'
-                    : activeTunnelCount > 0
-                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:text-white'
-                    : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:text-white'
-                }`}
-              >
-                <ArrowLeftRight className="h-3.5 w-3.5" />
-                {activeTunnelCount > 0 ? `Tunnels (${activeTunnelCount})` : 'Tunnels'}
-              </button>
-            )}
-
-            {isPinned('find') && activeTab && (
-              <button
-                onClick={() => tabRefs.current[activeTab.tabId]?.openSearch()}
-                className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/60 px-2.5 py-1 text-xs text-slate-300 hover:text-white whitespace-nowrap"
-                title="Search Terminal Buffer (Ctrl+Shift+F)"
-              >
-                <Search className="h-3.5 w-3.5" /> Find
-              </button>
-            )}
-
-            {isPinned('snippets') && activeTab && (
-              <button
-                data-drawer-toggle="true" onClick={() => setRightDrawer((d) => (d === 'snippets' ? 'none' : 'snippets'))}
-                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
-                  rightDrawer === 'snippets'
-                    ? 'border-indigo-500 bg-indigo-500/20 text-indigo-300'
-                    : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:text-white'
-                }`}
-              >
-                <Code2 className="h-3.5 w-3.5" /> Snippets
-              </button>
-            )}
-
-            {isPinned('sftp') && activeTab && !isLocalhostTab && (
-              <button
-                data-drawer-toggle="true" onClick={() => setRightDrawer((d) => (d === 'sftp' ? 'none' : 'sftp'))}
-                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
-                  rightDrawer === 'sftp'
-                    ? 'border-indigo-500 bg-indigo-500/20 text-indigo-300'
-                    : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:text-white'
-                }`}
-              >
-                <HardDrive className="h-3.5 w-3.5" /> SFTP
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => {
-                setShowToolsMenu(false);
-                setTabContextMenu(null);
-                setShowShortcutsModal((v) => !v);
-              }}
-              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors ${
-                showShortcutsModal
-                  ? 'border-indigo-500 bg-indigo-600/25 text-white'
-                  : 'border-slate-700 bg-slate-800/70 text-slate-300 hover:border-indigo-500/50 hover:text-white'
-              }`}
-              title={`Keyboard Shortcuts (${shortcuts.shortcutsModal.label})`}
-              aria-label="Keyboard Shortcuts"
-            >
-              <Keyboard className="h-3.5 w-3.5" />
-            </button>
+              return orderedToolbarIds.map((id) => {
+                const node = renderToolbarNode(id);
+                if (!node) return null;
+                const canDrag = !toolbarLocked && pinnedItems.includes(id);
+                const isDragging = draggedToolbarId === id;
+                const isOver = dragOverToolbarId === id && draggedToolbarId !== null && draggedToolbarId !== id;
+                return (
+                  <div
+                    key={id}
+                    draggable={canDrag}
+                    onDragStart={(e) => {
+                      if (!canDrag) return;
+                      setDraggedToolbarId(id);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', id);
+                    }}
+                    onDragOver={(e) => {
+                      if (!canDrag || !draggedToolbarId || draggedToolbarId === id) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dragOverToolbarId !== id) setDragOverToolbarId(id);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverToolbarId === id) setDragOverToolbarId(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const sourceId = (draggedToolbarId || e.dataTransfer.getData('text/plain')) as ToolbarItemId;
+                      setDraggedToolbarId(null);
+                      setDragOverToolbarId(null);
+                      if (!sourceId || sourceId === id) return;
+                      setPinnedItems((prev) => {
+                        const fromIdx = prev.indexOf(sourceId);
+                        const toIdx = prev.indexOf(id);
+                        if (fromIdx === -1 || toIdx === -1) return prev;
+                        const next = [...prev];
+                        next.splice(fromIdx, 1);
+                        next.splice(toIdx, 0, sourceId);
+                        try {
+                          localStorage.setItem(PINNED_TOOLBAR_KEY, JSON.stringify(next));
+                        } catch {
+                          // Ignore storage quota errors
+                        }
+                        return next;
+                      });
+                    }}
+                    onDragEnd={() => {
+                      setDraggedToolbarId(null);
+                      setDragOverToolbarId(null);
+                    }}
+                    className={`flex items-center rounded-md transition-all ${
+                      canDrag ? 'cursor-grab active:cursor-grabbing' : ''
+                    } ${isDragging ? 'opacity-40' : ''} ${
+                      isOver ? 'ring-2 ring-indigo-400/80 ring-offset-1 ring-offset-slate-900' : ''
+                    }`}
+                  >
+                    {node}
+                  </div>
+                );
+              });
+            })()}
 
             <button
               ref={toolsBtnRef} data-drawer-toggle="true"
@@ -3867,22 +4313,50 @@ export default function App() {
               ref={toolsMenuRef}
               className="absolute right-2 top-11 z-50 w-80 max-h-[calc(100vh-3.5rem)] flex flex-col rounded-xl border border-slate-700/90 bg-slate-900/98 shadow-2xl shadow-black/80 backdrop-blur-md overflow-hidden"
             >
-              <div className="flex items-center justify-between border-b border-slate-800 bg-slate-950/70 px-3.5 py-2.5">
-                <div>
-                  <div className="text-xs font-semibold text-white">Workspace Tools</div>
-                  <div className="text-[10px] text-slate-400">
-                    Click <span className="text-indigo-300 font-medium">Pin</span> to keep tools on
-                    the top bar
-                  </div>
+              <div className="flex items-center justify-between border-b border-slate-800/90 bg-slate-950/85 px-3.5 py-2.5">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold tracking-tight text-white">Workspace Tools</span>
+                  {toolbarLocked && (
+                    <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-amber-300">
+                      Locked
+                    </span>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  onClick={resetPinnedItems}
-                  className="flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 px-2 py-1 text-[10px] text-slate-400 hover:border-slate-700 hover:text-slate-200"
-                  title="Restore default pinned top bar buttons"
-                >
-                  <RotateCcw className="h-2.5 w-2.5" /> Reset
-                </button>
+                <div className="flex items-center rounded-lg border border-slate-800 bg-slate-900/90 p-0.5 shadow-inner">
+                  <button
+                    type="button"
+                    onClick={toggleToolbarLock}
+                    className={`flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-medium transition-all ${
+                      toolbarLocked
+                        ? 'bg-amber-500/20 text-amber-300 shadow-sm'
+                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                    }`}
+                    title={
+                      toolbarLocked
+                        ? 'Unlock top bar icons so you can drag and reorder them'
+                        : 'Lock top bar icons to prevent accidental dragging'
+                    }
+                  >
+                    {toolbarLocked ? (
+                      <>
+                        <Lock className="h-3 w-3 text-amber-300" /> Locked
+                      </>
+                    ) : (
+                      <>
+                        <Unlock className="h-3 w-3 text-slate-400" /> Lock
+                      </>
+                    )}
+                  </button>
+                  <div className="mx-0.5 h-3.5 w-px bg-slate-800" />
+                  <button
+                    type="button"
+                    onClick={resetPinnedItems}
+                    className="flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-medium text-slate-400 transition-all hover:bg-slate-800 hover:text-slate-100"
+                    title="Reset pinned icons and order to default"
+                  >
+                    <RotateCcw className="h-3 w-3" /> Reset
+                  </button>
+                </div>
               </div>
 
               <div className="flex-1 overflow-y-auto divide-y divide-slate-800/80">

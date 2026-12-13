@@ -344,7 +344,7 @@ export function loadTerminalSettings(): TerminalSettings {
         ? parsed.theme
         : APP_THEMES[appTheme].pairedTerminalTheme;
     const fontSize =
-      typeof parsed.fontSize === 'number' && parsed.fontSize >= 12 && parsed.fontSize <= 18
+      typeof parsed.fontSize === 'number' && parsed.fontSize >= 10 && parsed.fontSize <= 28
         ? parsed.fontSize
         : DEFAULT_TERMINAL_SETTINGS.fontSize;
     const cursorStyle =

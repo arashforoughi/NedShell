@@ -5,6 +5,8 @@ import { SessionRecorder } from "../sessionRecorder";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type CSSProperties } from "react";
 import {
   Activity,
+  ArrowDown,
+  ArrowUp,
   ChevronDown,
   ChevronUp,
   Cpu,
@@ -15,6 +17,14 @@ import {
   Search,
   X,
   RefreshCw } from "lucide-react";
+
+function formatNetRate(bytesPerSec = 0): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '0 B/s';
+  if (bytesPerSec < 1024) return `${Math.round(bytesPerSec)} B/s`;
+  if (bytesPerSec < 1024 * 1024) return `${(bytesPerSec / 1024).toFixed(1)} KB/s`;
+  if (bytesPerSec < 1024 * 1024 * 1024) return `${(bytesPerSec / (1024 * 1024)).toFixed(2)} MB/s`;
+  return `${(bytesPerSec / (1024 * 1024 * 1024)).toFixed(2)} GB/s`;
+}
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
@@ -439,7 +449,7 @@ return () => window.removeEventListener("keydown", onKey);
         const sc = shortcutsRef.current;
         const jumpMod = tabJumpModRef.current;
 
-        // Intercept workspace-level shortcuts so xterm never leaks escape sequences to the remote shell
+        // Intercept workspace-level & font-zoom shortcuts so xterm never leaks escape sequences
         const workspaceBindings = [
           sc.nextTab,
           sc.prevTab,
@@ -449,9 +459,28 @@ return () => window.removeEventListener("keydown", onKey);
           sc.toggleSidebar,
           sc.toggleBroadcast,
           sc.shortcutsModal,
+          sc.fontZoomIn,
+          sc.fontZoomOut,
+          sc.fontZoomReset,
         ];
         if (workspaceBindings.some((b) => matchesShortcut(ev, b))) {
           return false;
+        }
+        if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
+          if (
+            ev.code === 'Equal' ||
+            ev.code === 'Minus' ||
+            ev.code === 'NumpadAdd' ||
+            ev.code === 'NumpadSubtract' ||
+            ev.key === '+' ||
+            ev.key === '=' ||
+            ev.key === '-' ||
+            ev.key === '_' ||
+            (ev.code === 'Digit0' && !ev.shiftKey) ||
+            (ev.code === 'Numpad0' && !ev.shiftKey)
+          ) {
+            return false;
+          }
         }
 
         // Direct tab jump (1..9)
@@ -965,6 +994,22 @@ return () => window.removeEventListener("keydown", onKey);
                       ({formatGiB(telemetry.disk_used_bytes)}/{formatGiB(telemetry.disk_total_bytes)})
                     </span>
                   </span>
+
+                  {telemetry.net_supported && (
+                    <span
+                      className="flex items-center gap-2 shrink-0"
+                      title="Server Network Download (RX) / Upload (TX)"
+                    >
+                      <span className="flex items-center gap-0.5 text-emerald-400">
+                        <ArrowDown className="h-3 w-3" />
+                        <span>{formatNetRate(telemetry.net_rx_bytes_per_sec)}</span>
+                      </span>
+                      <span className="flex items-center gap-0.5 text-sky-400">
+                        <ArrowUp className="h-3 w-3" />
+                        <span>{formatNetRate(telemetry.net_tx_bytes_per_sec)}</span>
+                      </span>
+                    </span>
+                  )}
                 </div>
 
                 <div className="hidden sm:flex items-center gap-2 shrink-0 text-slate-500">
