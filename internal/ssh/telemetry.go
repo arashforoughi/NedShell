@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,6 +43,8 @@ type TelemetryManager struct {
 	mu              sync.Mutex
 	conns           map[string]*pooledTelemetryClient
 	hostKeyCallback gossh.HostKeyCallback
+	localSample     *HostTelemetry
+	localSampledAt  time.Time
 }
 
 func NewTelemetryManager(hostKeyCallback gossh.HostKeyCallback) *TelemetryManager {
@@ -78,16 +81,73 @@ func (m *TelemetryManager) CloseAll() {
 
 const telemetryProbeCmd = `LC_ALL=C sh -c '
 echo "===LOAD==="
-cat /proc/loadavg 2>/dev/null || true
+if [ -r /proc/loadavg ]; then
+  cat /proc/loadavg 2>/dev/null || true
+elif command -v sysctl >/dev/null 2>&1; then
+  sysctl -n vm.loadavg 2>/dev/null | tr -d "{}" || true
+fi
 echo "===NPROC==="
-nproc 2>/dev/null || grep -c "^processor" /proc/cpuinfo 2>/dev/null || echo 1
+nproc 2>/dev/null || grep -c "^processor" /proc/cpuinfo 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1
 echo "===MEM==="
-cat /proc/meminfo 2>/dev/null || true
+if [ -r /proc/meminfo ]; then
+  cat /proc/meminfo 2>/dev/null || true
+elif command -v sysctl >/dev/null 2>&1 && command -v vm_stat >/dev/null 2>&1; then
+  total_bytes=$(sysctl -n hw.memsize 2>/dev/null || echo 0)
+  page_size=$(vm_stat 2>/dev/null | awk "/page size of/ {print \$8}")
+  [ -z "$page_size" ] && page_size=4096
+  avail_pages=$(vm_stat 2>/dev/null | awk -F: "/Pages (free|inactive|speculative)/ {gsub(/[^0-9]/, \"\", \$2); sum += \$2} END {print sum+0}")
+  echo "MemTotal: $((total_bytes / 1024)) kB"
+  echo "MemAvailable: $((avail_pages * page_size / 1024)) kB"
+fi
 echo "===UPTIME==="
-cat /proc/uptime 2>/dev/null || true
+if [ -r /proc/uptime ]; then
+  cat /proc/uptime 2>/dev/null || true
+elif command -v sysctl >/dev/null 2>&1; then
+  boot=$(sysctl -n kern.boottime 2>/dev/null | awk -F"sec = |," "{print \$2}")
+  now=$(date +%s)
+  [ -n "$boot" ] && echo $((now - boot))
+fi
 echo "===DISK==="
 df -Pk / 2>/dev/null | tail -n 1 || true
 '`
+
+
+func (m *TelemetryManager) CollectLocal() HostTelemetry {
+	m.mu.Lock()
+	if m.localSample != nil && time.Since(m.localSampledAt) < 3*time.Second {
+		cached := *m.localSample
+		m.mu.Unlock()
+		return cached
+	}
+	m.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+
+	var cmd *exec.Cmd
+	if canEnterHostNamespace() {
+		cmd = exec.CommandContext(ctx, "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "/bin/sh", "-c", telemetryProbeCmd)
+	} else {
+		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", telemetryProbeCmd)
+	}
+
+	out, err := cmd.Output()
+	if err != nil {
+		return HostTelemetry{
+			Supported:   false,
+			CollectedAt: time.Now().UTC(),
+			Error:       err.Error(),
+		}
+	}
+
+	sample := parseTelemetryOutput(string(out))
+	m.mu.Lock()
+	m.localSample = &sample
+	m.localSampledAt = time.Now()
+	m.mu.Unlock()
+
+	return sample
+}
 
 func (m *TelemetryManager) Collect(sessionID string, hops []Hop) HostTelemetry {
 	m.mu.Lock()

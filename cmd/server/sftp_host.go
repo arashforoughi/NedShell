@@ -12,20 +12,10 @@ import (
 var resolveSFTPHops func(sessionID string) ([]ssh.Hop, error)
 
 func initExtraSFTPRoutes(mux *http.ServeMux, store *vault.Store, kh *ssh.KnownHostsStore, mgr *ssh.SFTPManager, al *audit.Logger) {
+	_ = kh
 	resolveSFTPHops = func(sessionID string) ([]ssh.Hop, error) {
-		if sessionID == "__host__" {
-			host, port, user := ssh.HostTargetConfig()
-			cands, err := store.BuildHostMachineHops("Localhost", host, port, user)
-			if err != nil {
-				return nil, err
-			}
-			for _, h := range cands {
-				if _, cl, e := ssh.DialChain([]ssh.Hop{h}, kh.Verify); e == nil {
-					cl()
-					return []ssh.Hop{h}, nil
-				}
-			}
-			return []ssh.Hop{cands[0]}, nil
+		if sessionID == "__local__" || sessionID == "__host__" {
+			return nil, nil
 		}
 		return store.ResolveHops(sessionID)
 	}

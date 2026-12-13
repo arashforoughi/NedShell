@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +28,112 @@ func IsRunningInContainer() bool {
 	return false
 }
 
+
+// ResolvePrimaryHostUser auto-detects the primary non-root human user (UID >= 1000) when HOST_SSH_USER is unset.
+func ResolvePrimaryHostUser() string {
+	if envUser := strings.TrimSpace(os.Getenv("HOST_SSH_USER")); envUser != "" {
+		return envUser
+	}
+
+	if IsRunningInContainer() {
+		var passwdBytes []byte
+		if b, err := os.ReadFile("/proc/1/root/etc/passwd"); err == nil {
+			passwdBytes = b
+		} else if b, err := exec.Command("nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "cat", "/etc/passwd").Output(); err == nil {
+			passwdBytes = b
+		}
+		if len(passwdBytes) > 0 {
+			bestUser := ""
+			bestUID := 1 << 30
+			fallbackUser := ""
+			fallbackUID := 1 << 30
+
+			for _, line := range strings.Split(string(passwdBytes), "\n") {
+				line = strings.TrimSpace(line)
+				if line == "" || strings.HasPrefix(line, "#") {
+					continue
+				}
+				parts := strings.Split(line, ":")
+				if len(parts) < 7 {
+					continue
+				}
+				name := parts[0]
+				if name == "nobody" || name == "nfsnobody" {
+					continue
+				}
+				uid, err := strconv.Atoi(parts[2])
+				if err != nil || uid < 1000 || uid >= 65534 {
+					continue
+				}
+				shell := parts[6]
+				isNoLogin := strings.HasSuffix(shell, "/nologin") || strings.HasSuffix(shell, "/false")
+				if !isNoLogin && uid < bestUID {
+					bestUID = uid
+					bestUser = name
+				}
+				if uid < fallbackUID {
+					fallbackUID = uid
+					fallbackUser = name
+				}
+			}
+			if bestUser != "" {
+				return bestUser
+			}
+			if fallbackUser != "" {
+				return fallbackUser
+			}
+		}
+	}
+
+	if u := strings.TrimSpace(os.Getenv("USER")); u != "" && u != "root" {
+		return u
+	}
+	if cur, err := user.Current(); err == nil && cur.Username != "" && cur.Username != "root" {
+		return cur.Username
+	}
+	return "root"
+}
+
+// ResolveHostUserHome returns the home directory, UID, and GID for a host user.
+func ResolveHostUserHome(username string) (string, int, int) {
+	if username == "" {
+		username = ResolvePrimaryHostUser()
+	}
+	var passwdBytes []byte
+	if IsRunningInContainer() {
+		if b, err := os.ReadFile("/proc/1/root/etc/passwd"); err == nil {
+			passwdBytes = b
+		} else if b, err := exec.Command("nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "cat", "/etc/passwd").Output(); err == nil {
+			passwdBytes = b
+		}
+	} else {
+		passwdBytes, _ = os.ReadFile("/etc/passwd")
+	}
+
+	for _, line := range strings.Split(string(passwdBytes), "\n") {
+		parts := strings.Split(strings.TrimSpace(line), ":")
+		if len(parts) >= 6 && parts[0] == username {
+			uid, _ := strconv.Atoi(parts[2])
+			gid, _ := strconv.Atoi(parts[3])
+			home := strings.TrimSpace(parts[5])
+			if home == "" {
+				home = filepath.Join("/home", username)
+			}
+			return home, uid, gid
+		}
+	}
+
+	if !IsRunningInContainer() {
+		if h, err := os.UserHomeDir(); err == nil && h != "" {
+			return h, os.Getuid(), os.Getgid()
+		}
+	}
+	if username == "root" {
+		return "/root", 0, 0
+	}
+	return filepath.Join("/home", username), 1000, 1000
+}
+
 // HostTargetConfig resolves the host machine SSH address, port, and username from environment variables.
 func HostTargetConfig() (host string, port int, username string) {
 	host = strings.TrimSpace(os.Getenv("HOST_SSH_ADDR"))
@@ -35,13 +144,7 @@ func HostTargetConfig() (host string, port int, username string) {
 	if p, err := strconv.Atoi(strings.TrimSpace(os.Getenv("HOST_SSH_PORT"))); err == nil && p > 0 && p <= 65535 {
 		port = p
 	}
-	username = strings.TrimSpace(os.Getenv("HOST_SSH_USER"))
-	if username == "" {
-		username = strings.TrimSpace(os.Getenv("USER"))
-	}
-	if username == "" {
-		username = "arash"
-	}
+	username = ResolvePrimaryHostUser()
 	return host, port, username
 }
 

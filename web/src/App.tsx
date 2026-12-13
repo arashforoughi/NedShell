@@ -664,12 +664,12 @@ export default function App() {
 
   const openHostTerminal = (_splitPane = false) => {
     openSessionTab({
-      id: '__host__',
+      id: '__local__',
       type: 'local',
       name: 'Localhost',
-      host: 'host.docker.internal',
-      port: 22,
-      username: 'arash',
+      host: 'localhost',
+      port: 0,
+      username: 'local',
       credential_id: '',
     });
   };

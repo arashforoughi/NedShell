@@ -53,7 +53,9 @@ type Credential struct {
 	Type       string `json:"type"` // "password" or "key"
 	Password   string `json:"password,omitempty"`
 	PrivateKey string `json:"private_key,omitempty"`
-	Passphrase string `json:"passphrase,omitempty"`
+	Passphrase  string `json:"passphrase,omitempty"`
+	PublicKey   string `json:"public_key,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 type VaultData struct {

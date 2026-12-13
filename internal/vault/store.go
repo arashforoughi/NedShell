@@ -353,13 +353,38 @@ func (s *Store) ListCredentials() ([]model.Credential, error) {
 	s.lastActivity = time.Now()
 	out := make([]model.Credential, 0, len(s.vault.Credentials))
 	for _, c := range s.vault.Credentials {
+		pubKey := c.PublicKey
+		fp := c.Fingerprint
+		if c.Type == "key" && pubKey == "" && c.PrivateKey != "" {
+			pubKey, fp = DerivePublicKeyInfo(c.PrivateKey, c.Passphrase)
+		}
 		out = append(out, model.Credential{
-			ID:   c.ID,
-			Name: c.Name,
-			Type: c.Type,
+			ID:          c.ID,
+			Name:        c.Name,
+			Type:        c.Type,
+			PublicKey:   pubKey,
+			Fingerprint: fp,
 		})
 	}
 	return out, nil
+}
+
+func (s *Store) GetCredential(id string) (model.Credential, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if !s.unlocked {
+		return model.Credential{}, ErrVaultLocked
+	}
+	s.lastActivity = time.Now()
+	c, ok := s.vault.Credentials[id]
+	if !ok {
+		return model.Credential{}, fmt.Errorf("%w: %s", ErrCredentialMissing, id)
+	}
+	if c.Type == "key" && c.PublicKey == "" && c.PrivateKey != "" {
+		c.PublicKey, c.Fingerprint = DerivePublicKeyInfo(c.PrivateKey, c.Passphrase)
+	}
+	return c, nil
 }
 
 func (s *Store) UpsertCredential(cred model.Credential) error {

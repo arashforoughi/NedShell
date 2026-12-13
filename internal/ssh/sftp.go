@@ -110,6 +110,9 @@ func (m *SFTPManager) getClient(sessionID string, hops []Hop) (*sftp.Client, err
 }
 
 func (m *SFTPManager) ListDir(sessionID string, hops []Hop, dir string) (string, []FileEntry, error) {
+	if isLocalHostSession(sessionID) {
+		return localListDir(dir)
+	}
 	sc, err := m.getClient(sessionID, hops)
 	if err != nil {
 		return "", nil, err
@@ -159,6 +162,9 @@ func (m *SFTPManager) ListDir(sessionID string, hops []Hop, dir string) (string,
 }
 
 func (m *SFTPManager) OpenDownload(sessionID string, hops []Hop, remotePath string) (io.ReadCloser, int64, error) {
+	if isLocalHostSession(sessionID) {
+		return localOpenDownload(remotePath)
+	}
 	sc, err := m.getClient(sessionID, hops)
 	if err != nil {
 		return nil, 0, err
@@ -175,6 +181,9 @@ func (m *SFTPManager) OpenDownload(sessionID string, hops []Hop, remotePath stri
 }
 
 func (m *SFTPManager) Upload(sessionID string, hops []Hop, remotePath string, src io.Reader) error {
+	if isLocalHostSession(sessionID) {
+		return localUpload(remotePath, src)
+	}
 	sc, err := m.getClient(sessionID, hops)
 	if err != nil {
 		return err
@@ -190,6 +199,9 @@ func (m *SFTPManager) Upload(sessionID string, hops []Hop, remotePath string, sr
 }
 
 func (m *SFTPManager) ReadTextFile(sessionID string, hops []Hop, remotePath string) (string, string, error) {
+	if isLocalHostSession(sessionID) {
+		return localReadTextFile(remotePath)
+	}
 	sc, err := m.getClient(sessionID, hops)
 	if err != nil {
 		return "", "", err
@@ -224,6 +236,9 @@ func (m *SFTPManager) ReadTextFile(sessionID string, hops []Hop, remotePath stri
 }
 
 func (m *SFTPManager) WriteTextFile(sessionID string, hops []Hop, remotePath, content string) error {
+	if isLocalHostSession(sessionID) {
+		return localWriteTextFile(remotePath, content)
+	}
 	sc, err := m.getClient(sessionID, hops)
 	if err != nil {
 		return err
@@ -258,6 +273,9 @@ func (m *SFTPManager) WriteTextFile(sessionID string, hops []Hop, remotePath, co
 }
 
 func (m *SFTPManager) Mkdir(sessionID string, hops []Hop, remotePath string) error {
+	if isLocalHostSession(sessionID) {
+		return localMkdir(remotePath)
+	}
 	sc, err := m.getClient(sessionID, hops)
 	if err != nil {
 		return err
@@ -266,6 +284,9 @@ func (m *SFTPManager) Mkdir(sessionID string, hops []Hop, remotePath string) err
 }
 
 func (m *SFTPManager) Rename(sessionID string, hops []Hop, oldPath, newPath string) error {
+	if isLocalHostSession(sessionID) {
+		return localRename(oldPath, newPath)
+	}
 	sc, err := m.getClient(sessionID, hops)
 	if err != nil {
 		return err
@@ -274,6 +295,9 @@ func (m *SFTPManager) Rename(sessionID string, hops []Hop, oldPath, newPath stri
 }
 
 func (m *SFTPManager) Chmod(sessionID string, hops []Hop, remotePath string, mode uint32) error {
+	if isLocalHostSession(sessionID) {
+		return localChmod(remotePath, mode)
+	}
 	sc, err := m.getClient(sessionID, hops)
 	if err != nil {
 		return err
@@ -282,6 +306,9 @@ func (m *SFTPManager) Chmod(sessionID string, hops []Hop, remotePath string, mod
 }
 
 func (m *SFTPManager) Delete(sessionID string, hops []Hop, remotePath string) error {
+	if isLocalHostSession(sessionID) {
+		return localDelete(remotePath)
+	}
 	if remotePath == "" || remotePath == "/" {
 		return errors.New("refusing to delete root directory")
 	}

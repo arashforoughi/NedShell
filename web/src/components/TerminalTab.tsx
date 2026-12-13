@@ -11,7 +11,6 @@ import {
   HardDrive,
   Maximize2,
   MemoryStick,
-  RotateCw,
   Search,
   X,
   RefreshCw } from "lucide-react";
@@ -169,7 +168,7 @@ return () => window.removeEventListener("keydown", onKey);
 
     const [connected, setConnected] = useState(false);
     const [disconnected, setDisconnected] = useState(false);
-    const [attempt, setAttempt] = useState(0);
+    const [attempt] = useState(0);
     const [telemetry, setTelemetry] = useState<HostTelemetry | null>(null);
 
     const [searchOpen, setSearchOpen] = useState(false);
@@ -241,6 +240,28 @@ return () => window.removeEventListener("keydown", onKey);
       return recorderRef.current.hasData() ? recorderRef.current.toCast() : null;
     },
   }));
+
+    // nedshell-enter-reconnect
+    const disconnectedRef = useRef(false);
+    disconnectedRef.current = disconnected || Boolean(disconnectedMsg);
+
+    useEffect(() => {
+      if (!disconnected && !disconnectedMsg) return;
+      if (!isVisible) return;
+      const onWinKeyDown = (e: KeyboardEvent) => {
+        if (e.key !== "Enter" || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+        if (!isFocusedRef.current) return;
+        const target = e.target as HTMLElement | null;
+        if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        triggerReconnect();
+      };
+      window.addEventListener("keydown", onWinKeyDown, true);
+      return () => window.removeEventListener("keydown", onWinKeyDown, true);
+    }, [disconnected, disconnectedMsg, isVisible]);
 
     const fetchTelemetry = useCallback(async () => {
       try {
@@ -315,6 +336,11 @@ return () => window.removeEventListener("keydown", onKey);
       termRef.current = term;
 
       term.attachCustomKeyEventHandler((ev) => {
+        if (ev.type === 'keydown' && ev.key === 'Enter' && disconnectedRef.current) {
+          ev.preventDefault();
+          triggerReconnect();
+          return false;
+        }
         if (
           ev.type === 'keydown' &&
           (ev.ctrlKey || ev.metaKey) &&
@@ -391,7 +417,7 @@ return () => window.removeEventListener("keydown", onKey);
 
       ws.onclose = () => {
       setDisconnectedMsg(sessionId === '__host__' ? 'Localhost terminal disconnected' : sessionId === '__local__' ? 'Local terminal exited' : 'SSH session disconnected');
-        term.write('\r\n\x1b[33m[SSH connection closed]\x1b[0m\r\n');
+        term.write(sessionId === '__local__' || sessionId === '__host__' ? '\r\n\x1b[33m[Local session exited]\x1b[0m\r\n' : '\r\n\x1b[33m[SSH connection closed]\x1b[0m\r\n');
         setConnected(false);
         setDisconnected(true);
       };
@@ -654,24 +680,6 @@ return () => window.removeEventListener("keydown", onKey);
               title="Close (Esc)"
             >
               <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        )}
-
-        {/* Reconnect Banner */}
-        {disconnected && (
-          <div
-            className={`absolute right-3 ${
-              splitMode ? 'top-9' : 'top-3'
-            } z-20 flex items-center gap-3 rounded-lg border border-amber-500/40 bg-slate-900/95 px-3 py-1.5 text-xs shadow-lg backdrop-blur`}
-          >
-            <span className="text-amber-300">Session disconnected</span>
-            <button
-              type="button"
-              onClick={() => setAttempt((a) => a + 1)}
-              className="flex items-center gap-1.5 rounded-md bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-500"
-            >
-              <RotateCw className="h-3.5 w-3.5" /> Reconnect
             </button>
           </div>
         )}

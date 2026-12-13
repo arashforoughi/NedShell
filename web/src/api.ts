@@ -131,6 +131,21 @@ export const api = {
       body: JSON.stringify(session),
     }),
 
+  deployPublicKey: (
+    sessionId: string,
+    payload: { credential_id: string; switch_credential: boolean }
+  ) =>
+    request<{
+      deployed: boolean;
+      already_present: boolean;
+      switched_credential: boolean;
+      session?: Session;
+    }>(`/api/sessions/${encodeURIComponent(sessionId)}/copy-id`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
   deleteSession: (id: string) =>
     request<{ deleted: string }>(`/api/sessions/${id}`, { method: 'DELETE' }),
 
@@ -141,6 +156,18 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(cred),
+    }),
+
+  generateCredential: (payload: {
+    name: string;
+    algorithm: 'ed25519' | 'rsa';
+    passphrase?: string;
+    comment?: string;
+  }) =>
+    request<CredentialMeta>('/api/credentials/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
     }),
 
   deleteCredential: (id: string) =>

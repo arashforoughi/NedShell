@@ -4,7 +4,7 @@
   <p><strong>Self-Hosted Web SSH Workspace, SFTP Browser &amp; Port-Forwarding Controller</strong></p>
 
   <p>
-    <a href="https://github.com/arashforoughi/NedShell/releases/tag/v0.4.0"><img src="https://img.shields.io/badge/version-v0.4.0-6366f1?style=flat-square" alt="Version v0.4.0" /></a>
+    <a href="https://github.com/arashforoughi/NedShell/releases/tag/v0.6.0"><img src="https://img.shields.io/badge/version-v0.6.0-6366f1?style=flat-square" alt="Version v0.6.0" /></a>
     <img src="https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.26" />
     <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 19" />
     <img src="https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript 5" />
@@ -22,7 +22,13 @@
 
 ---
 
-## What's New in `v0.4.0`
+## What's New in `v0.6.0`
+
+* **Native Host Terminal & Live Host Telemetry:** Open a `Localhost` tab with zero SSH configuration, automatic `UID >= 1000` host user detection, and live CPU, RAM, root disk, and uptime telemetry.
+* **Host File Browser, Inline Editor & Dual-Pane Commander:** Browse, edit, chmod, and drag-and-drop files directly between your local workstation and any remote SSH server.
+* **Vault SSH Keypair Generator & `.pub` Copy:** Generate `Ed25519` or `RSA-4096` keypairs inside the encrypted Vault with one-click OpenSSH public key export.
+
+### Previous Highlights
 
 - **Live Host Health Telemetry:** Lightweight 5-second footer bar polling remote CPU load, RAM, `/` filesystem usage, and system uptime (toggleable from the top bar or Command Palette).
 - **Command Palette (`Ctrl+K`) & Quick Connect:** Fuzzy launcher for servers, snippets, tunnels, and split layouts, plus RAM-only ephemeral SSH sessions that leave zero trace on disk.

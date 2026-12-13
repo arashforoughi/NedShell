@@ -757,9 +757,13 @@ export function SftpCommanderModal({
 
   useEscapeKey(onClose, !editorTarget);
 
+  const isLocalOrigin = sessionId === '__local__' || sessionId === '__host__';
+  const [rightSessionId, setRightSessionId] = useState<string>(() =>
+    isLocalOrigin ? (sessions[0]?.id || '__local__') : sessionId
+  );
   const activeRemoteSession = useMemo(
-    () => sessions.find((s) => s.id === sessionId),
-    [sessions, sessionId]
+    () => sessions.find((s) => s.id === rightSessionId),
+    [sessions, rightSessionId]
   );
 
 
@@ -794,9 +798,18 @@ export function SftpCommanderModal({
           <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
             DEVICE:
           </span>
-          <span className="text-xs font-bold text-white">
-            {activeRemoteSession?.name || sessionId}
-          </span>
+          <select
+            value={rightSessionId}
+            onChange={(e) => setRightSessionId(e.target.value)}
+            className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-semibold text-white focus:border-indigo-500 focus:outline-none"
+          >
+            <option value="__local__">Localhost</option>
+            {sessions.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name} ({s.username}@{s.host})
+              </option>
+            ))}
+          </select>
           <span className="hidden xl:inline text-[11px] text-slate-400 ml-2">
             (Drag &amp; drop between Local and Remote panes, or double-click files to edit)
           </span>
@@ -841,7 +854,7 @@ export function SftpCommanderModal({
           cwd={localCwd}
           onCwdChange={setLocalCwd}
           otherPaneCwd={remoteCwd}
-          otherSessionId={sessionId}
+          otherSessionId={rightSessionId}
           draggedItem={draggedItem}
           onStartDrag={setDraggedItem}
           onEndDrag={() => setDraggedItem(null)}
@@ -857,7 +870,7 @@ export function SftpCommanderModal({
           side="remote"
           titleLabel="Remote"
           subtitleLabel={activeRemoteSession?.host}
-          targetSessionId={sessionId}
+          targetSessionId={rightSessionId}
           quickJumpPaths={[
             { label: 'Home (~)', path: '.' },
             { label: '/etc', path: '/etc' },

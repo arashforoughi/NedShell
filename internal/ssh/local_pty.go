@@ -11,10 +11,32 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/coder/websocket"
 	"github.com/creack/pty"
 )
+
+var (
+	hostNsOnce sync.Once
+	hostNsOK   bool
+)
+
+// canEnterHostNamespace checks if NedShell is running in a container with host PID/namespace access.
+func canEnterHostNamespace() bool {
+	hostNsOnce.Do(func() {
+		if !IsRunningInContainer() {
+			return
+		}
+		if _, err := exec.LookPath("nsenter"); err != nil {
+			return
+		}
+		if err := exec.Command("nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "true").Run(); err == nil {
+			hostNsOK = true
+		}
+	})
+	return hostNsOK
+}
 
 // IsLocalPTYEnabled returns true unless ENABLE_LOCAL_PTY is explicitly set to false/0.
 func IsLocalPTYEnabled() bool {
@@ -41,7 +63,61 @@ func ResolveLocalShell() string {
 	return "/bin/sh"
 }
 
-// ServeLocalTerminalWS spawns a local interactive PTY shell bridged over WebSocket.
+func buildLocalShellCommand() *exec.Cmd {
+	if canEnterHostNamespace() {
+		_, _, targetUser := HostTargetConfig()
+		script := `TARGET_USER="$1"
+if [ -n "$TARGET_USER" ] && id -u "$TARGET_USER" >/dev/null 2>&1; then
+  exec su - "$TARGET_USER"
+fi
+if [ -x /bin/bash ]; then
+  exec /bin/bash -l
+fi
+exec /bin/sh -l`
+		cmd := exec.Command("nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "/bin/sh", "-c", script, "nedshell-host", targetUser)
+		cmd.Env = []string{
+			"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+			"TERM=xterm-256color",
+			"COLORTERM=truecolor",
+		}
+		return cmd
+	}
+
+	shellPath := ResolveLocalShell()
+	cmd := exec.Command(shellPath)
+	cmd.Env = append(os.Environ(),
+		"TERM=xterm-256color",
+		"COLORTERM=truecolor",
+		"SHELL="+shellPath,
+	)
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		cmd.Dir = home
+	}
+	return cmd
+}
+
+func runLocalOrHostCommand(args ...string) ([]byte, error) {
+	if canEnterHostNamespace() {
+		_, _, targetUser := HostTargetConfig()
+		nsArgs := []string{"-t", "1", "-m", "-u", "-i", "-n", "-p"}
+		if targetUser != "" {
+			// Run as targetUser on host if the user exists, otherwise root
+			quoted := make([]string, len(args))
+			for i, a := range args {
+				quoted[i] = "'" + strings.ReplaceAll(a, "'", "'\\''") + "'"
+			}
+			cmdStr := strings.Join(quoted, " ")
+			script := fmt.Sprintf(`if id -u %q >/dev/null 2>&1; then exec su - %q -c %q; else exec %s; fi`, targetUser, targetUser, cmdStr, cmdStr)
+			nsArgs = append(nsArgs, "/bin/sh", "-c", script)
+		} else {
+			nsArgs = append(nsArgs, args...)
+		}
+		return exec.Command("nsenter", nsArgs...).CombinedOutput()
+	}
+	return exec.Command(args[0], args[1:]...).CombinedOutput()
+}
+
+// ServeLocalTerminalWS spawns a host/local interactive PTY shell bridged over WebSocket.
 func ServeLocalTerminalWS(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -70,17 +146,7 @@ func ServeLocalTerminalWS(
 		defer registry.unregister(regID)
 	}
 
-	shellPath := ResolveLocalShell()
-	cmd := exec.Command(shellPath)
-	cmd.Env = append(os.Environ(),
-		"TERM=xterm-256color",
-		"COLORTERM=truecolor",
-		"SHELL="+shellPath,
-	)
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		cmd.Dir = home
-	}
-
+	cmd := buildLocalShellCommand()
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 24, Cols: 80})
 	if err != nil {
 		_ = wsConn.Write(ctx, websocket.MessageBinary, []byte("\r\n\x1b[31mFailed to start local PTY: "+err.Error()+"\x1b[0m\r\n"))
@@ -150,17 +216,17 @@ func ServeLocalTerminalWS(
 	_ = wsConn.Close(websocket.StatusNormalClosure, "local shell exited")
 }
 
-// ListLocalTmuxSessions inspects local tmux sessions when using the tmux bar on a Localhost tab.
+// ListLocalTmuxSessions inspects local/host tmux sessions when using the tmux bar on a Localhost tab.
 func ListLocalTmuxSessions() TmuxSessionsResult {
-	if _, err := exec.LookPath("tmux"); err != nil {
+	out, err := runLocalOrHostCommand("tmux", "list-sessions", "-F", "#{session_name}|#{session_windows}|#{session_attached}|#{session_created}")
+	trimmed := strings.TrimSpace(string(out))
+	if err != nil && (strings.Contains(trimmed, "not found") || strings.Contains(trimmed, "No such file")) && !strings.Contains(trimmed, "error connecting to") {
 		return TmuxSessionsResult{
 			Installed: false,
 			Sessions:  []TmuxSession{},
-			Error:     "tmux is not installed locally",
+			Error:     "tmux is not installed on host",
 		}
 	}
-	out, _ := exec.Command("tmux", "list-sessions", "-F", "#{session_name}|#{session_windows}|#{session_attached}|#{session_created}").CombinedOutput()
-	trimmed := strings.TrimSpace(string(out))
 	if trimmed == "" ||
 		strings.Contains(trimmed, "no server running") ||
 		strings.Contains(trimmed, "error connecting to") ||
@@ -190,10 +256,10 @@ func ListLocalTmuxSessions() TmuxSessionsResult {
 	return TmuxSessionsResult{Installed: true, Sessions: sessions}
 }
 
-// KillLocalTmuxSessions terminates selected local tmux sessions or the local tmux server.
+// KillLocalTmuxSessions terminates selected local/host tmux sessions or the tmux server.
 func KillLocalTmuxSessions(names []string, killServer bool) error {
 	if killServer {
-		out, err := exec.Command("tmux", "kill-server").CombinedOutput()
+		out, err := runLocalOrHostCommand("tmux", "kill-server")
 		if err != nil && !strings.Contains(string(out), "no server running") {
 			return fmt.Errorf("tmux kill-server: %s (%w)", strings.TrimSpace(string(out)), err)
 		}
@@ -204,7 +270,7 @@ func KillLocalTmuxSessions(names []string, killServer bool) error {
 		if clean == "" {
 			continue
 		}
-		out, err := exec.Command("tmux", "kill-session", "-t", clean).CombinedOutput()
+		out, err := runLocalOrHostCommand("tmux", "kill-session", "-t", clean)
 		if err != nil && !strings.Contains(string(out), "no server running") && !strings.Contains(string(out), "can't find session") {
 			return fmt.Errorf("kill tmux session %s: %s (%w)", clean, strings.TrimSpace(string(out)), err)
 		}

@@ -295,6 +295,80 @@ func main() {
 		writeJSON(w, http.StatusOK, sess)
 	})
 
+	mux.HandleFunc("POST /api/sessions/{id}/copy-id", func(w http.ResponseWriter, r *http.Request) {
+		if !store.IsUnlocked() {
+			writeErr(w, http.StatusLocked, vault.ErrVaultLocked)
+			return
+		}
+		sessionID := r.PathValue("id")
+		var req struct {
+			CredentialID     string `json:"credential_id"`
+			SwitchCredential bool   `json:"switch_credential"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if strings.TrimSpace(req.CredentialID) == "" {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("credential_id is required"))
+			return
+		}
+
+		cred, err := store.GetCredential(req.CredentialID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if cred.Type != "key" || strings.TrimSpace(cred.PublicKey) == "" {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("selected credential does not contain a valid SSH public key"))
+			return
+		}
+
+		hops, err := store.ResolveHops(sessionID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+
+		alreadyPresent, err := ssh.DeployPublicKey(hops, knownHosts.Verify, cred.PublicKey)
+		if err != nil {
+			auditLog.Record("ssh", "key.copy_id", sessionID, "key="+cred.Name+" err="+err.Error(), "error")
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+
+		var updatedSess *model.Session
+		switched := false
+		for _, s := range store.GetSessions().Sessions {
+			if s.ID == sessionID {
+				copySess := s
+				if req.SwitchCredential && copySess.CredentialID != cred.ID {
+					copySess.CredentialID = cred.ID
+					if saveErr := store.UpsertSession(copySess); saveErr != nil {
+						writeErr(w, http.StatusInternalServerError, saveErr)
+						return
+					}
+					switched = true
+					autoPush("chore(sessions): switch " + copySess.Name + " to key " + cred.Name)
+				}
+				updatedSess = &copySess
+				break
+			}
+		}
+
+		targetLabel := sessionID
+		if updatedSess != nil {
+			targetLabel = updatedSess.Name
+		}
+		auditLog.Record("ssh", "key.copy_id", targetLabel, fmt.Sprintf("key=%s already_present=%v switched=%v", cred.Name, alreadyPresent, switched), "ok")
+		writeJSON(w, http.StatusOK, map[string]any{
+			"deployed":            true,
+			"already_present":     alreadyPresent,
+			"switched_credential": switched,
+			"session":             updatedSess,
+		})
+	})
+
 	mux.HandleFunc("DELETE /api/sessions/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if err := store.DeleteSession(id); err != nil {
@@ -564,6 +638,41 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]string{"id": cred.ID, "name": cred.Name, "type": cred.Type})
 	})
 
+	mux.HandleFunc("POST /api/credentials/generate", func(w http.ResponseWriter, r *http.Request) {
+		if !store.IsUnlocked() {
+			writeErr(w, http.StatusLocked, vault.ErrVaultLocked)
+			return
+		}
+		var req struct {
+			Name       string `json:"name"`
+			Algorithm  string `json:"algorithm"`
+			Passphrase string `json:"passphrase"`
+			Comment    string `json:"comment"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		cred, err := vault.GenerateSSHKeypair(req.Name, req.Algorithm, req.Passphrase, req.Comment)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := store.UpsertCredential(cred); err != nil {
+			writeErr(w, http.StatusLocked, err)
+			return
+		}
+		autoPush("chore(vault): generate SSH keypair " + cred.Name)
+		auditLog.Record("vault", "key.generate", cred.Name, cred.Fingerprint, "ok")
+		writeJSON(w, http.StatusOK, map[string]string{
+			"id":          cred.ID,
+			"name":        cred.Name,
+			"type":        cred.Type,
+			"public_key":  cred.PublicKey,
+			"fingerprint": cred.Fingerprint,
+		})
+	})
+
 	mux.HandleFunc("DELETE /api/credentials/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if err := store.DeleteCredential(id); err != nil {
@@ -643,7 +752,7 @@ func main() {
 	mux.HandleFunc("GET /api/telemetry/{id}", func(w http.ResponseWriter, r *http.Request) {
 		sessionID := r.PathValue("id")
 		if sessionID == "__local__" || sessionID == "__host__" {
-			writeJSON(w, http.StatusOK, map[string]any{"supported": false, "error": "Host terminal"})
+			writeJSON(w, http.StatusOK, telemetryMgr.CollectLocal())
 			return
 		}
 		hops, err := store.ResolveHopsPassive(sessionID)

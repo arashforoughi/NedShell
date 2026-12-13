@@ -8,6 +8,7 @@ import {
   List,
   Plus,
   Route,
+  Send,
   Tag,
   X,
 } from 'lucide-react';
@@ -123,6 +124,18 @@ export function SessionModal({
   const [vaultPassphrase, setVaultPassphrase] = useState('');
   const [vaultSaving, setVaultSaving] = useState(false);
   const [vaultError, setVaultError] = useState('');
+  const keyCredentials = useMemo(
+    () => availableCredentials.filter((c) => c.type === 'key'),
+    [availableCredentials]
+  );
+  const [showCopyId, setShowCopyId] = useState(false);
+  const [copyIdKeyId, setCopyIdKeyId] = useState<string>(() => {
+    const curIsKey = credentials.find((c) => c.id === initial?.credential_id && c.type === 'key');
+    return curIsKey?.id ?? credentials.find((c) => c.type === 'key')?.id ?? '';
+  });
+  const [switchCredOnCopy, setSwitchCredOnCopy] = useState(true);
+  const [copyIdBusy, setCopyIdBusy] = useState(false);
+  const [copyIdResult, setCopyIdResult] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Custom user-defined colored tags
   const [customTags, setCustomTags] = useState<Array<{ label: string; color: TagColorId }>>(() =>
@@ -168,6 +181,41 @@ export function SessionModal({
 
   const handleRemoveTag = (labelToRemove: string) => {
     setCustomTags((prev) => prev.filter((t) => t.label !== labelToRemove));
+  };
+
+  const handleDeployPublicKey = async () => {
+    if (!initial?.id) return;
+    const targetKeyId = copyIdKeyId || keyCredentials[0]?.id || '';
+    if (!targetKeyId) {
+      setCopyIdResult({ ok: false, text: 'Select an SSH key from Vault first.' });
+      return;
+    }
+    setCopyIdBusy(true);
+    setCopyIdResult(null);
+    try {
+      const res = await api.deployPublicKey(initial.id, {
+        credential_id: targetKeyId,
+        switch_credential: switchCredOnCopy,
+      });
+      const keyObj = availableCredentials.find((c) => c.id === targetKeyId);
+      if (switchCredOnCopy) {
+        setCredentialId(targetKeyId);
+      }
+      onSaved();
+      const baseMsg = res.already_present
+        ? `Key "${keyObj?.name || targetKeyId}" is already in ~/.ssh/authorized_keys.`
+        : `Deployed "${keyObj?.name || targetKeyId}" to ~/.ssh/authorized_keys (0600).`;
+      setCopyIdResult({
+        ok: true,
+        text: res.switched_credential
+          ? `${baseMsg} Session login switched to this key.`
+          : baseMsg,
+      });
+    } catch (err) {
+      setCopyIdResult({ ok: false, text: (err as Error).message });
+    } finally {
+      setCopyIdBusy(false);
+    }
   };
 
   const handleQuickSaveVaultCredential = async () => {
@@ -436,6 +484,86 @@ export function SessionModal({
                 </option>
               ))}
             </select>
+
+            {initial?.id && keyCredentials.length > 0 && (
+              <div className="pt-0.5">
+                {!showCopyId ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCopyIdResult(null);
+                      if (!copyIdKeyId && keyCredentials[0]) {
+                        setCopyIdKeyId(keyCredentials[0].id);
+                      }
+                      setShowCopyId(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-300 hover:bg-sky-500/20 transition-colors"
+                  >
+                    <Send className="h-3 w-3" />
+                    <span>Deploy Public Key to Server (ssh-copy-id)</span>
+                  </button>
+                ) : (
+                  <div className="rounded-lg border border-sky-500/30 bg-slate-950/90 p-3 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-sky-300">
+                        Push Public Key (~/.ssh/authorized_keys)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowCopyId(false)}
+                        className="text-slate-400 hover:text-white"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    <select
+                      value={copyIdKeyId || keyCredentials[0]?.id || ''}
+                      onChange={(e) => setCopyIdKeyId(e.target.value)}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
+                    >
+                      {keyCredentials.map((k) => (
+                        <option key={k.id} value={k.id}>
+                          {k.name} {k.fingerprint ? `(${k.fingerprint})` : ''}
+                        </option>
+                      ))}
+                    </select>
+
+                    <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={switchCredOnCopy}
+                        onChange={(e) => setSwitchCredOnCopy(e.target.checked)}
+                        className="rounded border-slate-700 bg-slate-900 text-sky-500"
+                      />
+                      <span>Switch this session&apos;s login credential to this key after deploy</span>
+                    </label>
+
+                    {copyIdResult && (
+                      <p
+                        className={`text-[11px] ${
+                          copyIdResult.ok ? 'text-emerald-300' : 'text-rose-400'
+                        }`}
+                      >
+                        {copyIdResult.text}
+                      </p>
+                    )}
+
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={copyIdBusy}
+                        onClick={() => void handleDeployPublicKey()}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        <span>{copyIdBusy ? 'Deploying...' : 'Deploy Key'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {showAddVault && (
               <div className="rounded-lg border border-emerald-500/30 bg-slate-950/90 p-3 space-y-2.5">
