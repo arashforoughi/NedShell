@@ -4,7 +4,7 @@
   <p><strong>Self-Hosted Web SSH Workspace, SFTP Browser &amp; Port-Forwarding Controller</strong></p>
 
   <p>
-    <a href="https://github.com/arashforoughi/NedShell/releases/tag/v0.8.0"><img src="https://img.shields.io/badge/version-v0.8.0-6366f1?style=flat-square" alt="Version v0.8.0" /></a>
+    <a href="https://github.com/arashforoughi/NedShell/releases"><img src="https://img.shields.io/badge/releases-v0.8.0-6366f1?style=flat-square&logo=github" alt="GitHub Releases" /></a>
     <img src="https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.26" />
     <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 19" />
     <img src="https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript 5" />
@@ -46,36 +46,46 @@
 
 ---
 
-## Quick Start (Prebuilt Image — No Build Required)
+## Download & Installation
 
-1. **Start NedShell:**
+All versions, `.deb` packages, and standalone binaries are published together on the **[GitHub Releases](https://github.com/arashforoughi/NedShell/releases)** page.
 
-   ```bash
-   docker compose up -d
-   ```
+### 1. Docker Compose (Prebuilt Container — Recommended)
 
-   To pin a specific release instead of `:latest`, set `image: ghcr.io/arashforoughi/nedshell:v0.8.0` in `docker-compose.yml`.
+No local build required—pulls the multi-arch image directly from GitHub Container Registry:
 
-2. **Initialize your vault:**
-   - Open `http://127.0.0.1:8080` in your browser.
-   - Create your **Master Vault Password** to initialize `/data/vault.enc`.
-   - Click **New Server** (or **Import** for `~/.ssh/config`) to add your hosts, and configure Git, S3, or WebDAV encrypted sync from the sidebar toolbar.
+```bash
+docker compose up -d
+```
 
-3. **Debian / Ubuntu (`.deb` Package):**
+To pin a specific version instead of `:latest`, set `image: ghcr.io/arashforoughi/nedshell:v0.8.0` in `docker-compose.yml`.
 
-   Download the latest `.deb` from [GitHub Releases](https://github.com/arashforoughi/NedShell/releases) (or build locally with `./scripts/build-deb.sh`) and install:
+### 2. Debian / Ubuntu (`.deb` Package)
 
-   ```bash
-   sudo apt install ./nedshell_0.8.0_amd64.deb
-   ```
+Download `nedshell_0.8.0_amd64.deb` (or `arm64`) from **[GitHub Releases](https://github.com/arashforoughi/NedShell/releases)** and install:
 
-   NedShell starts automatically as a `systemd` service on `http://127.0.0.1:8080` (vault data in `/var/lib/nedshell`, config in `/etc/nedshell/nedshell.env`).
+```bash
+sudo apt install ./nedshell_0.8.0_amd64.deb
+```
 
-4. **Local development build (optional):**
+NedShell starts automatically as a `systemd` service on `http://127.0.0.1:8080` (vault data in `/var/lib/nedshell`, config in `/etc/nedshell/nedshell.env`).
 
-   ```bash
-   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
-   ```
+### 3. Standalone Binaries (Linux / macOS / Windows)
+
+Download the archive for your OS from **[GitHub Releases](https://github.com/arashforoughi/NedShell/releases)**, extract it, and run:
+
+```bash
+./nedshell --data-dir ./data --listen 127.0.0.1:8080
+```
+
+### 4. First-Time Vault Setup & Local Dev Build
+
+- Open `http://127.0.0.1:8080`, create your **Master Vault Password** to initialize `vault.enc`, and optionally connect a Git, S3, or WebDAV backup target in the sidebar.
+- To build locally from source during development:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+```
 
 ---
 
