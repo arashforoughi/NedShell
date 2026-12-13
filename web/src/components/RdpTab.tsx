@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import {
+  ChevronRight,
   Clipboard,
   Maximize2,
+  Minimize2,
   Monitor,
   RefreshCw,
   Send,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 // @ts-expect-error guacamole-common-js ships ESM without bundled TypeScript declarations
@@ -35,6 +38,7 @@ export function RdpTab({
   onMaximizePane,
   onRemovePane,
 }: RdpTabProps) {
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const displayHostRef = useRef<HTMLDivElement | null>(null);
   const clientRef = useRef<any>(null);
@@ -45,7 +49,29 @@ export function RdpTab({
   const [statusMessage, setStatusMessage] = useState('Negotiating RDP session...');
   const [showClipboard, setShowClipboard] = useState(false);
   const [clipboardText, setClipboardText] = useState('');
+  const [pillExpanded, setPillExpanded] = useState(true);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [connectSeq, setConnectSeq] = useState(0);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(document.fullscreenElement === wrapperRef.current);
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    try {
+      if (document.fullscreenElement === wrapperRef.current) {
+        await document.exitFullscreen();
+      } else if (wrapperRef.current?.requestFullscreen) {
+        await wrapperRef.current.requestFullscreen();
+      }
+    } catch {
+      // Ignore fullscreen permission errors
+    }
+  }, []);
 
   const handleReconnect = useCallback(() => {
     setConnectSeq((n) => n + 1);
@@ -192,8 +218,20 @@ export function RdpTab({
     setShowClipboard(false);
   };
 
+  const handlePasteFromLocalClipboard = async () => {
+    try {
+      if (navigator.clipboard?.readText) {
+        const text = await navigator.clipboard.readText();
+        if (text) setClipboardText(text);
+      }
+    } catch {
+      // Ignore clipboard read denial on non-HTTPS origins
+    }
+  };
+
   return (
     <div
+      ref={wrapperRef}
       style={paneStyle}
       onMouseDown={onFocusPane}
       className={`${isVisible ? 'flex' : 'hidden'} flex-col min-h-0 min-w-0 bg-slate-950 ${
@@ -308,6 +346,115 @@ export function RdpTab({
         className="relative flex-1 min-h-0 min-w-0 overflow-auto bg-black flex items-center justify-center"
       >
         <div ref={displayHostRef} className="cursor-none" />
+
+        {/* Collapsible Floating Action Pill */}
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          className="absolute top-3 right-3 z-20 flex flex-col items-end gap-1.5"
+        >
+          {pillExpanded ? (
+            <div className="flex items-center gap-1 rounded-full border border-slate-700/90 bg-slate-900/90 px-2 py-1 text-[11px] text-slate-200 shadow-2xl shadow-black/80 backdrop-blur-md">
+              <button
+                type="button"
+                onClick={handleSendCtrlAltDel}
+                disabled={status !== 'connected'}
+                className="rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-200 hover:bg-slate-800 disabled:opacity-40"
+                title="Send Ctrl+Alt+Del"
+              >
+                Ctrl+Alt+Del
+              </button>
+              <span className="h-3.5 w-px bg-slate-700/80" />
+              <button
+                type="button"
+                onClick={() => setShowClipboard((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                  showClipboard
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-200 hover:bg-slate-800'
+                }`}
+                title="RDP Clipboard Sync"
+              >
+                <Clipboard className="h-3 w-3 text-sky-400" />
+                <span>Clipboard</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleReconnect}
+                className="rounded-full p-1 text-slate-200 hover:bg-slate-800"
+                title="Reconnect RDP session"
+              >
+                <RefreshCw className="h-3 w-3 text-emerald-400" />
+              </button>
+              <button
+                type="button"
+                onClick={() => void toggleFullscreen()}
+                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium text-slate-200 hover:bg-slate-800"
+                title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Remote Desktop'}
+              >
+                {isFullscreen ? (
+                  <Minimize2 className="h-3 w-3 text-sky-400" />
+                ) : (
+                  <Maximize2 className="h-3 w-3 text-sky-400" />
+                )}
+                <span>{isFullscreen ? 'Exit' : 'Fullscreen'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPillExpanded(false)}
+                className="rounded-full p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                title="Collapse floating controls"
+              >
+                <ChevronRight className="h-3 w-3" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setPillExpanded(true)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-slate-700/90 bg-slate-900/85 px-2.5 py-1 text-[11px] font-medium text-slate-200 shadow-xl backdrop-blur-md hover:border-sky-500/50 hover:text-white"
+              title="Expand RDP Quick Controls"
+            >
+              <SlidersHorizontal className="h-3 w-3 text-sky-400" />
+              <span>Controls</span>
+            </button>
+          )}
+
+          {pillExpanded && showClipboard && (
+            <div
+              onKeyDown={(e) => e.stopPropagation()}
+              className="flex w-80 max-w-[90vw] flex-col gap-2 rounded-xl border border-slate-700/90 bg-slate-900/95 p-2.5 text-xs shadow-2xl shadow-black/80 backdrop-blur-md"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-slate-200">
+                  RDP Remote Clipboard
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handlePasteFromLocalClipboard()}
+                  className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[10px] text-sky-300 hover:bg-slate-700"
+                >
+                  Read Local
+                </button>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={clipboardText}
+                  onChange={(e) => setClipboardText(e.target.value)}
+                  placeholder="Text to push to remote..."
+                  className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-white focus:border-sky-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handlePushClipboard}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-sky-500"
+                >
+                  <Send className="h-3 w-3" /> Push
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
 
         {status !== 'connected' && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/85 p-6 text-center backdrop-blur-xs">

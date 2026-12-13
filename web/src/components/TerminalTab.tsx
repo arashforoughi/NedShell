@@ -10,6 +10,7 @@ import {
   Cpu,
   HardDrive,
   Maximize2,
+  Radio,
   MemoryStick,
   Search,
   X,
@@ -52,6 +53,8 @@ interface TerminalTabProps {
   settings: TerminalSettings;
   telemetryEnabled?: boolean;
   broadcastMode?: boolean;
+  broadcastMuted?: boolean;
+  onToggleBroadcastMute?: () => void;
   onBroadcastData?: (data: string) => void;
   onFocusPane?: () => void;
   onMaximizePane?: () => void;
@@ -102,6 +105,8 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
       settings,
       telemetryEnabled = true,
       broadcastMode = false,
+      broadcastMuted = false,
+      onToggleBroadcastMute,
       onBroadcastData,
       onFocusPane,
       onMaximizePane,
@@ -163,6 +168,8 @@ return () => window.removeEventListener("keydown", onKey);
     const initialSettingsRef = useRef(settings);
     const broadcastRef = useRef(broadcastMode);
     broadcastRef.current = broadcastMode;
+    const broadcastMutedRef = useRef(broadcastMuted);
+    broadcastMutedRef.current = broadcastMuted;
     const onBroadcastRef = useRef(onBroadcastData);
     onBroadcastRef.current = onBroadcastData;
 
@@ -281,6 +288,29 @@ return () => window.removeEventListener("keydown", onKey);
       return () => clearInterval(timer);
     }, [isVisible, telemetryEnabled, connected, disconnected, fetchTelemetry]);
 
+    const [clipboardHint, setClipboardHint] = useState<string | null>(null);
+    const clipboardHintTimerRef = useRef<number | null>(null);
+    const lastCopiedRef = useRef<string>('');
+
+    const flashClipboardHint = useCallback((label: string) => {
+      setClipboardHint(label);
+      if (clipboardHintTimerRef.current !== null) {
+        window.clearTimeout(clipboardHintTimerRef.current);
+      }
+      clipboardHintTimerRef.current = window.setTimeout(() => {
+        setClipboardHint(null);
+        clipboardHintTimerRef.current = null;
+      }, 1200);
+    }, []);
+
+    useEffect(() => {
+      return () => {
+        if (clipboardHintTimerRef.current !== null) {
+          window.clearTimeout(clipboardHintTimerRef.current);
+        }
+      };
+    }, []);
+
     useEffect(() => {
       if (!containerRef.current) return;
       setDisconnected(false);
@@ -335,6 +365,61 @@ return () => window.removeEventListener("keydown", onKey);
       searchAddonRef.current = searchAddon;
       termRef.current = term;
 
+      const copyTextToClipboard = async (text: string): Promise<boolean> => {
+        if (!text) return false;
+        try {
+          if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(text);
+            return true;
+          }
+        } catch {
+          // Fall through to execCommand fallback
+        }
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.left = '-9999px';
+          ta.style.top = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          const ok = document.execCommand('copy');
+          document.body.removeChild(ta);
+          return ok;
+        } catch {
+          return false;
+        }
+      };
+
+      const pasteFromClipboard = async () => {
+        try {
+          if (navigator.clipboard?.readText) {
+            const text = await navigator.clipboard.readText();
+            if (text) {
+              if (term.hasSelection()) {
+                term.clearSelection();
+              }
+              term.paste(text);
+              term.focus();
+              return;
+            }
+          }
+        } catch {
+          // Browser may block OS clipboard read on non-HTTPS origins
+        }
+        if (lastCopiedRef.current) {
+          if (term.hasSelection()) {
+            term.clearSelection();
+          }
+          term.paste(lastCopiedRef.current);
+          term.focus();
+          flashClipboardHint('Pasted selection');
+        } else {
+          flashClipboardHint('Clipboard blocked on HTTP — use Ctrl+Shift+V');
+        }
+      };
+
       term.attachCustomKeyEventHandler((ev) => {
         if (ev.type === 'keydown' && ev.key === 'Enter' && disconnectedRef.current) {
           ev.preventDefault();
@@ -348,6 +433,33 @@ return () => window.removeEventListener("keydown", onKey);
           ev.key.toLowerCase() === 'f'
         ) {
           openSearchBar();
+          return false;
+        }
+        if (
+          ev.type === 'keydown' &&
+          (ev.ctrlKey || ev.metaKey) &&
+          ev.shiftKey &&
+          ev.key.toLowerCase() === 'c'
+        ) {
+          if (term.hasSelection()) {
+            const selected = term.getSelection();
+            if (selected) {
+              lastCopiedRef.current = selected;
+              void copyTextToClipboard(selected).then((ok) => {
+                if (ok) flashClipboardHint('Copied');
+              });
+            }
+          }
+          return false;
+        }
+        if (
+          ev.type === 'keydown' &&
+          (ev.ctrlKey || ev.metaKey) &&
+          ev.shiftKey &&
+          ev.key.toLowerCase() === 'v'
+        ) {
+          ev.preventDefault();
+          void pasteFromClipboard();
           return false;
         }
         return true;
@@ -423,7 +535,7 @@ return () => window.removeEventListener("keydown", onKey);
       };
 
       const onDataDispose = term.onData((data) => {
-        if (broadcastRef.current && onBroadcastRef.current) {
+        if (broadcastRef.current && !broadcastMutedRef.current && onBroadcastRef.current) {
           onBroadcastRef.current(data);
           return;
         }
@@ -432,10 +544,39 @@ return () => window.removeEventListener("keydown", onKey);
         }
       });
 
+      const containerEl = containerRef.current;
+
+      const handleMouseUp = (ev: MouseEvent) => {
+        if (ev.button !== 0) return;
+        window.setTimeout(() => {
+          if (!term.hasSelection()) return;
+          const selected = term.getSelection();
+          if (!selected) return;
+          lastCopiedRef.current = selected;
+          void copyTextToClipboard(selected).then((ok) => {
+            if (ok) {
+              flashClipboardHint('Copied');
+            }
+          });
+        }, 0);
+      };
+
+      const handleContextMenu = (ev: MouseEvent) => {
+        if (ev.shiftKey) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        void pasteFromClipboard();
+      };
+
+      containerEl.addEventListener('mouseup', handleMouseUp);
+      containerEl.addEventListener('contextmenu', handleContextMenu);
+
       const resizeObserver = new ResizeObserver(() => sendResize());
-      resizeObserver.observe(containerRef.current);
+      resizeObserver.observe(containerEl);
 
       return () => {
+        containerEl.removeEventListener('mouseup', handleMouseUp);
+        containerEl.removeEventListener('contextmenu', handleContextMenu);
         resizeObserver.disconnect();
         onDataDispose.dispose();
         ws.close();
@@ -568,6 +709,28 @@ return () => window.removeEventListener("keydown", onKey);
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
+              {broadcastMode && onToggleBroadcastMute && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleBroadcastMute();
+                  }}
+                  className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
+                    broadcastMuted
+                      ? 'border-slate-700 bg-slate-800/90 text-slate-400 hover:border-amber-500/40 hover:text-amber-300'
+                      : 'border-amber-500/45 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
+                  }`}
+                  title={
+                    broadcastMuted
+                      ? 'Broadcast Muted for this pane — Click to include in broadcast'
+                      : 'Receiving Broadcast Input — Click to mute this pane'
+                  }
+                >
+                  <Radio className="h-2.5 w-2.5" />
+                  <span>{broadcastMuted ? 'Muted' : 'Live'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={(e) => {
@@ -707,6 +870,16 @@ return () => window.removeEventListener("keydown", onKey);
             onFocusTerminal={() => termRef.current?.focus()}
             onClose={() => setTmuxBarOpen(false)}
           />
+        )}
+
+        {clipboardHint && (
+          <div
+            className={`pointer-events-none absolute right-14 ${
+              splitMode ? 'top-8' : 'top-2'
+            } z-20 rounded-md border border-cyan-500/40 bg-slate-900/90 px-2 py-0.5 text-[10px] font-medium text-cyan-200 shadow-lg backdrop-blur`}
+          >
+            {clipboardHint}
+          </div>
         )}
 
         <div ref={containerRef} className="flex-1 min-h-0 min-w-0 p-2" />

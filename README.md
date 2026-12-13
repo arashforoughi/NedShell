@@ -4,7 +4,7 @@
   <p><strong>Self-Hosted Web SSH Workspace, SFTP Browser &amp; Port-Forwarding Controller</strong></p>
 
   <p>
-    <a href="https://github.com/arashforoughi/NedShell/releases/tag/v0.6.0"><img src="https://img.shields.io/badge/version-v0.6.0-6366f1?style=flat-square" alt="Version v0.6.0" /></a>
+    <a href="https://github.com/arashforoughi/NedShell/releases/tag/v0.7.0"><img src="https://img.shields.io/badge/version-v0.7.0-6366f1?style=flat-square" alt="Version v0.7.0" /></a>
     <img src="https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.26" />
     <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 19" />
     <img src="https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript 5" />
@@ -22,7 +22,14 @@
 
 ---
 
-## What's New in `v0.6.0`
+## What's New in `v0.7.0`
+
+- **Multi-Protocol Remote Desktop (`VNC` & `RDP`):** Launch native browser-based VNC (`noVNC`) and Windows/Linux RDP (`Guacamole` + embedded `guacd`) sessions alongside SSH—complete with SSH `ProxyJump` bastion tunneling, floating remote action pills (`Ctrl+Alt+Del`, clipboard sync, viewport scaling, and fullscreen mode), and multi-pane tiling.
+- **Full Workspace & Terminal Themes:** Switch between 7 coordinated workspace and terminal themes (**Midnight Slate**, **Obsidian OLED**, **Tokyo Night**, **Dracula**, **Nordic Frost**, **Gruvbox Dark**, and **Daylight Light**) with optional independent terminal color presets.
+- **Quick-Launch Workspace Home:** Zero-tab launchpad featuring **Recent Connections**, **Pinned Favorites**, color-coded **Folder Cards** (`Connect All` in tiled broadcast mode), and one-click `Localhost`, `Quick Connect`, and Command Palette (`Ctrl+K`) actions.
+- **Streamlined Right-Click Menus & Folder Drag-and-Drop:** Color-coded collapsible sidebar folders with drag-and-drop folder and server reordering, right-click context menus across folders, servers, and open tabs (`Duplicate`, `Open SFTP`, `Mute/Unmute Broadcast`, `Reconnect`), Copy-on-Select + Right-Click Paste in terminals, and per-pane **Live / Muted** broadcast isolation.
+
+### Previous Releases (`v0.6.0`)
 
 - **Cross-Platform `Localhost` Host Terminal:** Open a `Localhost` tab with zero SSH configuration—automatically routing to your native workstation shell across Linux, macOS, and Windows Docker Desktop/VM runtimes with `UID >= 1000` user detection.
 - **`cssh` Cluster Multi-Open & Unlimited Grid Tiling:** Click **Open All** on any folder (or multi-select servers across folders) to launch all sessions simultaneously in an auto-balanced `cols × rows` interactive terminal grid with **Broadcast** keystroke mirroring.

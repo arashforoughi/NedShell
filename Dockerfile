@@ -19,7 +19,11 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /nedshell ./cmd/server
 
 # Stage 3: Minimal runtime image with guacd (RDP proxy)
 FROM ${REGISTRY}alpine:3.21
-RUN apk add --no-cache ca-certificates tzdata guacamole-server guacamole-server-rdp
+ARG APK_MIRROR=https://mirror.arvancloud.ir/alpine
+RUN if [ -n "$APK_MIRROR" ]; then \
+      sed -i -E "s#https?://dl-cdn.alpinelinux.org/alpine#${APK_MIRROR%/}#g" /etc/apk/repositories; \
+    fi && \
+    apk add --no-cache ca-certificates tzdata guacamole-server guacamole-server-rdp
 WORKDIR /data
 COPY --from=go-builder /nedshell /usr/local/bin/nedshell
 RUN printf '#!/bin/sh\nset -e\nif command -v guacd >/dev/null 2>&1; then\n  guacd -b 127.0.0.1 -l 4822 &\nfi\nexec nedshell "$@"\n' > /usr/local/bin/nedshell-entrypoint.sh && \

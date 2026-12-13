@@ -29,7 +29,6 @@ import { Activity,
   Menu,
   MinusSquare,
   Monitor,
-  MoreVertical,
   Palette,
   PanelLeft,
   PanelLeftClose,
@@ -48,10 +47,10 @@ import { Activity,
   Square,
   Star,
   Terminal as TerminalIcon,
-  GripVertical,
   Trash2,
   X,
-  Zap, } from 'lucide-react';
+  Zap,   Clock,
+} from 'lucide-react';
 import { loadAlertSettings, saveAlertSettings, type AlertSettings } from './alertConfig';
 import { api } from './api';
 import { AlertSettingsModal } from './components/AlertSettingsModal';
@@ -85,6 +84,7 @@ import {
 import type { CredentialMeta, Folder as FolderItem, OpenTab, Session, Snippet, TunnelItem, VaultStatus } from './types';
 
 const COLLAPSED_FOLDERS_KEY = 'nedshell_collapsed_folders';
+const RECENT_SESSIONS_KEY = 'nedshell_recent_sessions';
 
 const FOLDER_PALETTES = [
   {
@@ -454,6 +454,38 @@ export default function App() {
     }
   });
 
+  const [recentSessionIds, setRecentSessionIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(RECENT_SESSIONS_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string').slice(0, 8) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const recordRecentSession = useCallback((sessionId: string) => {
+    if (!sessionId || sessionId === '__host__' || sessionId === '__local__') return;
+    setRecentSessionIds((prev) => {
+      const next = [sessionId, ...prev.filter((id) => id !== sessionId)].slice(0, 8);
+      try {
+        localStorage.setItem(RECENT_SESSIONS_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
+
+  const clearRecentSessions = useCallback(() => {
+    setRecentSessionIds([]);
+    try {
+      localStorage.removeItem(RECENT_SESSIONS_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('single');
@@ -483,6 +515,7 @@ export default function App() {
 
   const [rightDrawer, setRightDrawer] = useState<'none' | 'sftp' | 'snippets' | 'tunnels' | 'audit'>('none');
   const [broadcastMode, setBroadcastMode] = useState(false);
+  const [mutedBroadcastTabIds, setMutedBroadcastTabIds] = useState<string[]>([]);
 
   const [showPalette, setShowPalette] = useState(false);
   const [quickConnectPrefill, setQuickConnectPrefill] = useState<string | null>(null);
@@ -927,6 +960,9 @@ export default function App() {
   };
 
   const openSessionTab = (session: Session) => {
+    if (session.type !== 'local') {
+      recordRecentSession(session.id);
+    }
     const tabId = `${session.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     setTabs((prev) => [...prev, { tabId, session }]);
     setActiveTabId(tabId);
@@ -1098,14 +1134,35 @@ export default function App() {
     window.addEventListener('mouseup', onUp);
   };
 
-  const broadcastTargetIds = useMemo(() => {
-    if (layoutMode === 'single') {
-      return tabs.map((t) => t.tabId);
-    }
-    const valid = paneTabIds.filter((id) => tabs.some((t) => t.tabId === id));
-    if (valid.length === 0 && activeTabId) return [activeTabId];
-    return valid;
+  const eligibleBroadcastTabs = useMemo(() => {
+    const candidateIds =
+      layoutMode === 'single'
+        ? tabs.map((t) => t.tabId)
+        : (() => {
+            const valid = paneTabIds.filter((id) => tabs.some((t) => t.tabId === id));
+            return valid.length === 0 && activeTabId ? [activeTabId] : valid;
+          })();
+    const candidateSet = new Set(candidateIds);
+    return tabs.filter(
+      (t) =>
+        candidateSet.has(t.tabId) &&
+        t.session.protocol !== 'vnc' &&
+        t.session.protocol !== 'rdp'
+    );
   }, [layoutMode, paneTabIds, activeTabId, tabs]);
+
+  const broadcastTargetIds = useMemo(() => {
+    const mutedSet = new Set(mutedBroadcastTabIds);
+    return eligibleBroadcastTabs
+      .filter((t) => !mutedSet.has(t.tabId))
+      .map((t) => t.tabId);
+  }, [eligibleBroadcastTabs, mutedBroadcastTabIds]);
+
+  const toggleTabBroadcastMute = useCallback((tabId: string) => {
+    setMutedBroadcastTabIds((prev) =>
+      prev.includes(tabId) ? prev.filter((id) => id !== tabId) : [...prev, tabId]
+    );
+  }, []);
 
   const broadcastData = useCallback(
     (raw: string) => {
@@ -1549,6 +1606,13 @@ export default function App() {
     const validSet = new Set(selectedSessionIds);
     return sessions.filter((s) => validSet.has(s.id));
   }, [sessions, selectedSessionIds]);
+
+  const recentSessions = useMemo(() => {
+    const byId = new Map(sessions.map((s) => [s.id, s]));
+    return recentSessionIds
+      .map((id) => byId.get(id))
+      .filter((s): s is Session => Boolean(s));
+  }, [recentSessionIds, sessions]);
 
   const unassignedTabs = useMemo(
     () => tabs.filter((t) => !visiblePaneIds.includes(t.tabId)),
@@ -2445,12 +2509,6 @@ export default function App() {
                     }}
                   >
                     <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                      <span
-                        className="shrink-0 cursor-grab active:cursor-grabbing text-slate-600 opacity-0 group-hover:opacity-100 hover:text-slate-300 transition-opacity"
-                        title="Drag to reorder or move to another folder"
-                      >
-                        <GripVertical className="h-3.5 w-3.5" />
-                      </span>
                       <button
                         type="button"
                         onClick={(e) => {
@@ -2520,24 +2578,6 @@ export default function App() {
                       className="relative shrink-0"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          const rect = e.currentTarget.getBoundingClientRect();
-                          setSessionMenuUpward(rect.bottom > window.innerHeight - 175);
-                          setOpenSessionMenuId((prev) => (prev === menuKey ? null : menuKey));
-                        }}
-                        className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors ${
-                          isMenuOpen
-                            ? 'bg-slate-700 text-white opacity-100'
-                            : 'text-slate-400 opacity-50 group-hover:opacity-100 hover:bg-slate-700/80 hover:text-white'
-                        }`}
-                        title="Session actions"
-                        aria-label={`Actions for ${sess.name}`}
-                      >
-                        <MoreVertical className="h-3.5 w-3.5" />
-                      </button>
-
                       {isMenuOpen && (
                         <div
                           className={`absolute right-0 z-50 w-44 rounded-lg border border-slate-700/90 bg-slate-900/98 p-1 text-xs shadow-xl shadow-black/80 backdrop-blur-md ${
@@ -2866,12 +2906,6 @@ export default function App() {
                               }}
                               className="flex flex-1 items-center gap-1.5 min-w-0 py-0.5 text-left text-[11px] font-bold uppercase tracking-wider text-slate-200 hover:text-white"
                             >
-                              <span
-                                className="shrink-0 cursor-grab active:cursor-grabbing text-slate-500 opacity-0 group-hover/folder:opacity-100 hover:text-slate-200 transition-opacity"
-                                title="Drag to reorder folder"
-                              >
-                                <GripVertical className="h-3.5 w-3.5" />
-                              </span>
                               {showCheckboxes && (
                                 <span
                                   role="checkbox"
@@ -2920,25 +2954,6 @@ export default function App() {
                             >
                               {items.length}
                             </span>
-
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                const rect = e.currentTarget.getBoundingClientRect();
-                                setFolderMenuUpward(rect.bottom > window.innerHeight - 165);
-                                setOpenSessionMenuId(null);
-                                setOpenFolderMenu((prev) => (prev === folder ? null : folder));
-                              }}
-                              className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors ${
-                                isFolderMenuOpen
-                                  ? 'bg-slate-700 text-white opacity-100'
-                                  : 'text-slate-400 opacity-60 group-hover/folder:opacity-100 hover:bg-slate-700/80 hover:text-white'
-                              }`}
-                              title={`Manage folder "${folder}"`}
-                              aria-label={`Folder actions for ${folder}`}
-                            >
-                              <MoreVertical className="h-3.5 w-3.5" />
-                            </button>
 
                             {isFolderMenuOpen && (
                               <div
@@ -3180,10 +3195,14 @@ export default function App() {
                     className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-xs cursor-pointer border transition-colors select-none ${isDropTarget ? 'border-l-2 border-l-cyan-400' : ''} ${
                       draggedTabId === t.tabId ? 'opacity-50' : ''
                     } ${
-                      focused || broadcastMode
-                        ? broadcastMode
-                          ? 'border-amber-500/50 bg-slate-800 text-white'
-                          : tabTheme
+                      broadcastMode
+                        ? broadcastTargetIds.includes(t.tabId)
+                          ? 'border-amber-500/60 bg-amber-500/15 text-amber-100'
+                          : focused
+                          ? 'border-slate-600/80 bg-slate-900/70 text-slate-400 opacity-75'
+                          : 'border-slate-800/70 bg-slate-950/40 text-slate-500 opacity-60 hover:opacity-80'
+                        : focused
+                        ? tabTheme
                           ? tabTheme.tabFocusedClass
                           : 'border-indigo-500/50 bg-slate-800 text-white'
                         : tabAlert
@@ -3198,7 +3217,9 @@ export default function App() {
                     <TerminalIcon
                       className={`h-3.5 w-3.5 shrink-0 ${
                         broadcastMode
-                          ? 'text-amber-400'
+                          ? broadcastTargetIds.includes(t.tabId)
+                            ? 'text-amber-400'
+                            : 'text-slate-500'
                           : tabTheme
                           ? tabTheme.tabIconClass
                           : focused
@@ -3663,6 +3684,52 @@ export default function App() {
                   <span>Duplicate Tab</span>
                 </button>
 
+                {contextTab.session.id !== '__host__' &&
+                  contextTab.session.id !== '__local__' &&
+                  contextTab.session.type !== 'local' &&
+                  contextTab.session.protocol !== 'vnc' &&
+                  contextTab.session.protocol !== 'rdp' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTabId(contextTab.tabId);
+                        clearTabAlert(contextTab.tabId);
+                        setRightDrawer('sftp');
+                        setTabContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800"
+                    >
+                      <HardDrive className="h-3.5 w-3.5 text-sky-400" />
+                      <span>Open SFTP Browser</span>
+                    </button>
+                  )}
+
+                {broadcastMode &&
+                  contextTab.session.protocol !== 'vnc' &&
+                  contextTab.session.protocol !== 'rdp' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        toggleTabBroadcastMute(contextTab.tabId);
+                        setTabContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800"
+                    >
+                      <Radio
+                        className={`h-3.5 w-3.5 ${
+                          mutedBroadcastTabIds.includes(contextTab.tabId)
+                            ? 'text-amber-400'
+                            : 'text-slate-400'
+                        }`}
+                      />
+                      <span>
+                        {mutedBroadcastTabIds.includes(contextTab.tabId)
+                          ? 'Unmute Broadcast'
+                          : 'Mute Broadcast'}
+                      </span>
+                    </button>
+                  )}
+
                 <button
                   type="button"
                   onClick={() => {
@@ -3725,21 +3792,6 @@ export default function App() {
                 </button>
               </>
             )}
-          </div>
-        )}
-
-        {broadcastMode && tabs.length >= 2 && (
-          <div className="flex items-center justify-between border-b border-amber-500/30 bg-amber-950/50 px-3 py-1 text-xs text-amber-200">
-            <span>
-              <strong>Broadcast Input Active:</strong> Keystrokes are being sent to all{' '}
-              {broadcastTargetIds.length} active {isSplit ? 'tiled panes' : 'open tabs'} simultaneously.
-            </span>
-            <button
-              onClick={() => setBroadcastMode(false)}
-              className="rounded bg-amber-500/20 px-2 py-0.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/30"
-            >
-              Disable
-            </button>
           </div>
         )}
 
@@ -3814,7 +3866,72 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Pinned Favorites Section */}
+                  {/* Recent Connections Section */}
+                  {recentSessions.length > 0 && (
+                    <section className="space-y-3">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <Clock className="h-4 w-4 text-cyan-400" />
+                          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                            Recent Connections
+                          </h2>
+                          <span className="rounded-full bg-cyan-500/15 px-2 py-0.5 font-mono text-[10px] text-cyan-300">
+                            {recentSessions.length}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={clearRecentSessions}
+                          className="text-[11px] text-slate-400 hover:text-slate-200"
+                        >
+                          Clear History
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                        {recentSessions.slice(0, 8).map((sess) => (
+                          <button
+                            key={`home-recent-${sess.id}`}
+                            type="button"
+                            onClick={() => openSessionTab(sess)}
+                            className="group flex items-center gap-2.5 rounded-xl border border-slate-800/90 bg-slate-900/60 p-3 text-left transition-all hover:border-cyan-500/45 hover:bg-slate-800/80 hover:shadow-lg"
+                          >
+                            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-800 bg-slate-950/90">
+                              {sess.protocol === 'vnc' ? (
+                                <Monitor className="h-4 w-4 text-cyan-400" />
+                              ) : sess.protocol === 'rdp' ? (
+                                <Monitor className="h-4 w-4 text-sky-400" />
+                              ) : (
+                                <Server className="h-4 w-4 text-indigo-400" />
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate text-xs font-semibold text-white group-hover:text-cyan-200">
+                                  {sess.name}
+                                </span>
+                                {sess.protocol === 'vnc' && (
+                                  <span className="rounded bg-cyan-500/15 px-1 text-[9px] font-semibold text-cyan-300">
+                                    VNC
+                                  </span>
+                                )}
+                                {sess.protocol === 'rdp' && (
+                                  <span className="rounded bg-sky-500/15 px-1 text-[9px] font-semibold text-sky-300">
+                                    RDP
+                                  </span>
+                                )}
+                              </div>
+                              <p className="mt-0.5 truncate font-mono text-[10px] text-slate-400">
+                                {sess.username ? `${sess.username}@${sess.host}` : sess.host}
+                              </p>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                                    {/* Pinned Favorites Section */}
                   {favoriteSessions.length > 0 && (
                     <section className="space-y-3">
                       <div className="flex items-center justify-between">
@@ -3901,7 +4018,89 @@ export default function App() {
                     </section>
                   )}
 
-                  {/* Saved Servers Section */}
+                  {/* Folder Cards Section */}
+                  {Object.keys(groupedSessions).length > 0 && (
+                    <section className="space-y-3">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <FolderOpen className="h-4 w-4 text-indigo-400" />
+                          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                            Folders &amp; Clusters
+                          </h2>
+                          <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-400">
+                            {Object.keys(groupedSessions).length}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                        {Object.entries(groupedSessions).map(([folderName, items]) => {
+                          const style = getFolderStyle(folderName);
+                          return (
+                            <div
+                              key={`home-folder-${folderName}`}
+                              className={`flex flex-col justify-between gap-3 rounded-xl border p-3.5 transition-all ${style.headerBg}`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span
+                                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${style.iconWrap}`}
+                                  >
+                                    <FolderOpen className={`h-4 w-4 ${style.iconOpen}`} />
+                                  </span>
+                                  <span className="truncate text-xs font-bold uppercase tracking-wider text-white">
+                                    {folderName}
+                                  </span>
+                                </div>
+                                <span
+                                  className={`shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${style.badge}`}
+                                >
+                                  {items.length}
+                                </span>
+                              </div>
+
+                              {items.length > 0 ? (
+                                <div className="flex flex-wrap gap-1">
+                                  {items.slice(0, 3).map((s) => (
+                                    <button
+                                      key={`home-folder-item-${s.id}`}
+                                      type="button"
+                                      onClick={() => openSessionTab(s)}
+                                      className="max-w-full truncate rounded-md border border-slate-700/80 bg-slate-950/75 px-2 py-0.5 text-[10px] font-medium text-slate-300 hover:border-indigo-400/60 hover:text-white"
+                                      title={`Connect to ${s.name}`}
+                                    >
+                                      {s.name}
+                                    </button>
+                                  ))}
+                                  {items.length > 3 && (
+                                    <span className="rounded-md px-1.5 py-0.5 text-[10px] text-slate-400">
+                                      +{items.length - 3} more
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <p className="text-[11px] text-slate-500">Empty folder</p>
+                              )}
+
+                              <button
+                                type="button"
+                                disabled={items.length === 0}
+                                onClick={() => openClusterSessions(items, true)}
+                                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-700/90 bg-slate-950/80 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 transition-colors hover:border-indigo-500/60 hover:bg-indigo-600/20 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                              >
+                                <Layers className="h-3.5 w-3.5 text-cyan-400" />
+                                <span>
+                                  Connect All{items.length > 0 ? ` (${items.length})` : ''}
+                                </span>
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
+
+                                    {/* Saved Servers Section */}
                   <section className="space-y-3">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
@@ -4217,6 +4416,8 @@ export default function App() {
                       alertSettings={alertSettings}
                       telemetryEnabled={telemetryEnabled}
                       broadcastMode={broadcastMode}
+                      broadcastMuted={mutedBroadcastTabIds.includes(t.tabId)}
+                      onToggleBroadcastMute={() => toggleTabBroadcastMute(t.tabId)}
                       onBroadcastData={broadcastData}
                       onBackgroundAlert={(alert) => handleBackgroundAlert(t.tabId, label, alert)}
                       onFocusPane={() => {
