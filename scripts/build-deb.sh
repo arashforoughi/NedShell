@@ -1,0 +1,209 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
+VERSION="${1:-$(node -p "require('./web/package.json').version")}"
+VERSION="${VERSION#v}"
+TARGET_ARCH="${2:-amd64}" # amd64 | arm64 | all
+
+if ! command -v dpkg-deb >/dev/null 2>&1; then
+  echo "Error: dpkg-deb is required (install with: sudo apt-get install -y dpkg)" >&2
+  exit 1
+fi
+
+echo "==> Building NedShell frontend (v${VERSION})..."
+if [ ! -d web/node_modules ]; then
+  npm --prefix web ci
+fi
+npm --prefix web run build
+
+mkdir -p cmd/server/dist
+find cmd/server/dist -mindepth 1 ! -name '.gitkeep' -delete
+cp -r web/dist/. cmd/server/dist/
+
+mkdir -p dist
+
+build_one_arch() {
+  local arch="$1"
+  local stage_dir
+  stage_dir="$(mktemp -d)"
+  trap 'rm -rf "$stage_dir"' RETURN
+
+  local pkg_root="${stage_dir}/nedshell_${VERSION}_${arch}"
+  mkdir -p \
+    "${pkg_root}/DEBIAN" \
+    "${pkg_root}/usr/bin" \
+    "${pkg_root}/usr/lib/systemd/system" \
+    "${pkg_root}/etc/nedshell" \
+    "${pkg_root}/usr/share/applications" \
+    "${pkg_root}/usr/share/icons/hicolor/512x512/apps"
+
+  echo "==> Compiling static Go binary for linux/${arch}..."
+  CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" \
+    go build -ldflags="-s -w" -o "${pkg_root}/usr/bin/nedshell" ./cmd/server
+  chmod 0755 "${pkg_root}/usr/bin/nedshell"
+
+  # Default systemd environment configuration
+  cat << 'ENVEOF' > "${pkg_root}/etc/nedshell/nedshell.env"
+# NedShell systemd service configuration
+NEDSHELL_LISTEN=127.0.0.1:8080
+NEDSHELL_DATA_DIR=/var/lib/nedshell
+
+# Optional built-in login credentials (when not behind an SSO reverse proxy)
+# NEDSHELL_AUTH_USER=admin
+# NEDSHELL_AUTH_PASS=change-me-strong-password
+
+# Optional reverse-proxy SSO settings (Authentik / Authelia / Cloudflare Access)
+# NEDSHELL_TRUSTED_PROXIES=127.0.0.1/32,172.16.0.0/12
+# NEDSHELL_PROXY_HEADER=Remote-User
+# NEDSHELL_PROXY_LOGOUT_URL=
+
+# Optional comma-separated CORS allowed origins
+# ALLOWED_ORIGINS=
+ENVEOF
+  chmod 0640 "${pkg_root}/etc/nedshell/nedshell.env"
+
+  # systemd service unit
+  cat << 'SVCEOF' > "${pkg_root}/usr/lib/systemd/system/nedshell.service"
+[Unit]
+Description=NedShell — Web SSH Workspace, SFTP Browser & Encrypted Vault
+Documentation=https://github.com/arashforoughi/NedShell
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nedshell
+Group=nedshell
+Environment=NEDSHELL_LISTEN=127.0.0.1:8080
+Environment=NEDSHELL_DATA_DIR=/var/lib/nedshell
+EnvironmentFile=-/etc/nedshell/nedshell.env
+WorkingDirectory=/var/lib/nedshell
+ExecStart=/usr/bin/nedshell --data-dir ${NEDSHELL_DATA_DIR} --listen ${NEDSHELL_LISTEN}
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
+SVCEOF
+  chmod 0644 "${pkg_root}/usr/lib/systemd/system/nedshell.service"
+
+  # Desktop application launcher & icon
+  if [ -f web/public/icon-512.png ]; then
+    cp web/public/icon-512.png "${pkg_root}/usr/share/icons/hicolor/512x512/apps/nedshell.png"
+  elif [ -f web/public/logo.png ]; then
+    cp web/public/logo.png "${pkg_root}/usr/share/icons/hicolor/512x512/apps/nedshell.png"
+  fi
+
+  cat << 'DESKEOF' > "${pkg_root}/usr/share/applications/nedshell.desktop"
+[Desktop Entry]
+Type=Application
+Name=NedShell
+Comment=Self-Hosted Web SSH Workspace, SFTP Browser & Encrypted Vault
+Exec=xdg-open http://127.0.0.1:8080
+Icon=nedshell
+Terminal=false
+Categories=Network;System;Utility;
+Keywords=ssh;sftp;terminal;vault;rdp;vnc;
+DESKEOF
+  chmod 0644 "${pkg_root}/usr/share/applications/nedshell.desktop"
+
+  # Debian control metadata
+  local installed_kb
+  installed_kb="$(du -sk "${pkg_root}/usr" "${pkg_root}/etc" | awk '{sum+=$1} END {print sum}')"
+
+  cat << CTRLEOF > "${pkg_root}/DEBIAN/control"
+Package: nedshell
+Version: ${VERSION}
+Section: net
+Priority: optional
+Architecture: ${arch}
+Installed-Size: ${installed_kb}
+Maintainer: Arash Foroughi <arash@arashforoughi.com>
+Depends: ca-certificates, adduser
+Recommends: guacd
+Homepage: https://github.com/arashforoughi/NedShell
+Description: Self-hosted Web SSH, SFTP, VNC/RDP Workspace & Encrypted Vault
+ NedShell compiles into a single static binary with an embedded web interface,
+ Argon2id + AES-256-GCM encrypted vault, multi-pane cluster terminals,
+ SFTP browser, and auto-reconnecting SSH port-forwarding controller.
+CTRLEOF
+
+  cat << 'CONFEOF' > "${pkg_root}/DEBIAN/conffiles"
+/etc/nedshell/nedshell.env
+CONFEOF
+
+  cat << 'POSTINST' > "${pkg_root}/DEBIAN/postinst"
+#!/bin/sh
+set -e
+
+if [ "$1" = "configure" ]; then
+  if ! getent group nedshell >/dev/null 2>&1; then
+    addgroup --system nedshell >/dev/null
+  fi
+  if ! getent passwd nedshell >/dev/null 2>&1; then
+    adduser --system --ingroup nedshell \
+      --home /var/lib/nedshell \
+      --shell /bin/bash \
+      --gecos "NedShell Service" \
+      nedshell >/dev/null
+  fi
+
+  install -d -o nedshell -g nedshell -m 0750 /var/lib/nedshell
+  chown root:nedshell /etc/nedshell/nedshell.env
+  chmod 0640 /etc/nedshell/nedshell.env
+
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+    systemctl enable nedshell.service >/dev/null 2>&1 || true
+    systemctl restart nedshell.service || true
+  fi
+fi
+
+exit 0
+POSTINST
+  chmod 0755 "${pkg_root}/DEBIAN/postinst"
+
+  cat << 'PRERM' > "${pkg_root}/DEBIAN/prerm"
+#!/bin/sh
+set -e
+
+if [ "$1" = "remove" ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  systemctl stop nedshell.service >/dev/null 2>&1 || true
+  systemctl disable nedshell.service >/dev/null 2>&1 || true
+fi
+
+exit 0
+PRERM
+  chmod 0755 "${pkg_root}/DEBIAN/prerm"
+
+  cat << 'POSTRM' > "${pkg_root}/DEBIAN/postrm"
+#!/bin/sh
+set -e
+
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  systemctl daemon-reload || true
+fi
+
+if [ "$1" = "purge" ]; then
+  rm -rf /var/lib/nedshell /etc/nedshell
+fi
+
+exit 0
+POSTRM
+  chmod 0755 "${pkg_root}/DEBIAN/postrm"
+
+  local out_deb="dist/nedshell_${VERSION}_${arch}.deb"
+  dpkg-deb --build --root-owner-group "${pkg_root}" "${out_deb}"
+  echo "[OK] Built ${out_deb}"
+}
+
+if [ "${TARGET_ARCH}" = "all" ]; then
+  build_one_arch amd64
+  build_one_arch arm64
+else
+  build_one_arch "${TARGET_ARCH}"
+fi

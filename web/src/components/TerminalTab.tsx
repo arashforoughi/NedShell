@@ -22,6 +22,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import { api } from '../api';
 import { TERMINAL_THEMES, type TerminalSettings } from '../terminalConfig';
+import { loadShortcuts, loadTabJumpModifier, matchesShortcut, SHORTCUT_EVENT, type ShortcutMap, type TabJumpModifier } from '../shortcutConfig';
 import type { HostTelemetry } from '../types';
 
 export interface TerminalTabHandle {
@@ -166,6 +167,20 @@ return () => window.removeEventListener("keydown", onKey);
     const encoderRef = useRef(new TextEncoder());
 
     const initialSettingsRef = useRef(settings);
+    const shortcutsRef = useRef<ShortcutMap>(loadShortcuts());
+    const tabJumpModRef = useRef<TabJumpModifier>(loadTabJumpModifier());
+    useEffect(() => {
+      const syncShortcuts = () => {
+        shortcutsRef.current = loadShortcuts();
+        tabJumpModRef.current = loadTabJumpModifier();
+      };
+      window.addEventListener(SHORTCUT_EVENT, syncShortcuts);
+      window.addEventListener('storage', syncShortcuts);
+      return () => {
+        window.removeEventListener(SHORTCUT_EVENT, syncShortcuts);
+        window.removeEventListener('storage', syncShortcuts);
+      };
+    }, []);
     const broadcastRef = useRef(broadcastMode);
     broadcastRef.current = broadcastMode;
     const broadcastMutedRef = useRef(broadcastMuted);
@@ -421,26 +436,41 @@ return () => window.removeEventListener("keydown", onKey);
       };
 
       term.attachCustomKeyEventHandler((ev) => {
+        const sc = shortcutsRef.current;
+        const jumpMod = tabJumpModRef.current;
+
+        // Intercept workspace-level shortcuts so xterm never leaks escape sequences to the remote shell
+        const workspaceBindings = [
+          sc.nextTab,
+          sc.prevTab,
+          sc.newTab,
+          sc.closeTab,
+          sc.commandPalette,
+          sc.toggleSidebar,
+          sc.toggleBroadcast,
+          sc.shortcutsModal,
+        ];
+        if (workspaceBindings.some((b) => matchesShortcut(ev, b))) {
+          return false;
+        }
+
+        // Direct tab jump (1..9)
+        if (/^Digit[1-9]$/.test(ev.code) && !ev.shiftKey && !ev.metaKey) {
+          if (jumpMod === 'alt' && ev.altKey && !ev.ctrlKey) return false;
+          if (jumpMod === 'ctrl+alt' && ev.altKey && ev.ctrlKey) return false;
+        }
+
         if (ev.type === 'keydown' && ev.key === 'Enter' && disconnectedRef.current) {
           ev.preventDefault();
           triggerReconnect();
           return false;
         }
-        if (
-          ev.type === 'keydown' &&
-          (ev.ctrlKey || ev.metaKey) &&
-          ev.shiftKey &&
-          ev.key.toLowerCase() === 'f'
-        ) {
+        if (ev.type === 'keydown' && matchesShortcut(ev, sc.terminalSearch)) {
+          ev.preventDefault();
           openSearchBar();
           return false;
         }
-        if (
-          ev.type === 'keydown' &&
-          (ev.ctrlKey || ev.metaKey) &&
-          ev.shiftKey &&
-          ev.key.toLowerCase() === 'c'
-        ) {
+        if (ev.type === 'keydown' && matchesShortcut(ev, sc.terminalCopy)) {
           if (term.hasSelection()) {
             const selected = term.getSelection();
             if (selected) {
@@ -452,12 +482,7 @@ return () => window.removeEventListener("keydown", onKey);
           }
           return false;
         }
-        if (
-          ev.type === 'keydown' &&
-          (ev.ctrlKey || ev.metaKey) &&
-          ev.shiftKey &&
-          ev.key.toLowerCase() === 'v'
-        ) {
+        if (ev.type === 'keydown' && matchesShortcut(ev, sc.terminalPaste)) {
           ev.preventDefault();
           void pasteFromClipboard();
           return false;

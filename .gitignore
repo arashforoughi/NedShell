@@ -11,3 +11,9 @@ cmd/server/dist/*
 web/node_modules/
 web/dist/
 .env
+
+# Local developer compose override (keeps 'docker compose up -d --build' local)
+docker-compose.override.yml
+
+# Local .deb / binary release artifacts
+/dist/

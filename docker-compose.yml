@@ -1,6 +1,6 @@
 services:
   nedshell:
-    build: .
+    image: ghcr.io/arashforoughi/nedshell:latest
     container_name: nedshell
     restart: unless-stopped
     pid: "host"

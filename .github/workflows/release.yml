@@ -1,4 +1,4 @@
-name: Release Container Image
+name: Release Container & Debian Packages
 
 on:
   push:
@@ -6,7 +6,7 @@ on:
       - "v*"
 
 permissions:
-  contents: read
+  contents: write
   packages: write
 
 jobs:
@@ -31,6 +31,7 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
+            type=semver,pattern=v{{version}}
             type=semver,pattern={{version}}
             type=raw,value=latest
 
@@ -46,3 +47,25 @@ jobs:
             REGISTRY=
             GOPROXY=https://proxy.golang.org,direct
 
+  deb:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+
+      - name: Build .deb packages (amd64 & arm64)
+        run: ./scripts/build-deb.sh "${GITHUB_REF_NAME#v}" all
+
+      - name: Attach .deb packages to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.deb

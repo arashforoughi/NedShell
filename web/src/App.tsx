@@ -1,4 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import {
+  DEFAULT_SHORTCUTS,
+  SHORTCUT_DEFINITIONS,
+  formatBindingFromEvent,
+  loadShortcuts,
+  saveShortcuts,
+  resetShortcuts,
+  matchesShortcut,
+  loadTabJumpModifier,
+  saveTabJumpModifier,
+  type ShortcutActionId,
+  type ShortcutBinding,
+  type ShortcutMap,
+  type TabJumpModifier,
+} from './shortcutConfig';
 import { Activity,
   ArrowLeftRight,
   Bell,
@@ -50,6 +65,8 @@ import { Activity,
   Trash2,
   X,
   Zap,   Clock,
+  Keyboard,
+  MonitorDown,
 } from 'lucide-react';
 import { loadAlertSettings, saveAlertSettings, type AlertSettings } from './alertConfig';
 import { api } from './api';
@@ -85,6 +102,8 @@ import type { CredentialMeta, Folder as FolderItem, OpenTab, Session, Snippet, T
 
 const COLLAPSED_FOLDERS_KEY = 'nedshell_collapsed_folders';
 const RECENT_SESSIONS_KEY = 'nedshell_recent_sessions';
+const RECENT_FOLDERS_KEY = 'nedshell_recent_folders';
+const RECENT_TUNNELS_KEY = 'nedshell_recent_tunnels';
 
 const FOLDER_PALETTES = [
   {
@@ -159,7 +178,6 @@ const PINNED_TOOLBAR_KEY = 'nedshell_pinned_toolbar';
 type LayoutMode = 'single' | 'cols' | 'rows' | 'grid';
 
 type ToolbarItemId =
-  | 'palette'
   | 'layout'
   | 'broadcast'
   | 'recording'
@@ -173,10 +191,9 @@ type ToolbarItemId =
   | 'snippets'
   | 'sftp';
 
-const DEFAULT_PINNED_ITEMS: ToolbarItemId[] = ['palette', 'layout', 'tunnels', 'snippets', 'sftp'];
+const DEFAULT_PINNED_ITEMS: ToolbarItemId[] = ['layout', 'tunnels', 'snippets', 'sftp'];
 
 const ALL_TOOLBAR_IDS: ToolbarItemId[] = [
-  'palette',
   'layout',
   'broadcast',
   'recording',
@@ -329,6 +346,12 @@ function getSlotStyle(
     width: `calc(${colWidthPct}% - ${leftPad + rightPad}px)`,
     height: `calc(${rowHeightPct}% - ${topPad + bottomPad}px)`,
   };
+}
+
+interface BeforeInstallPromptEvent extends Event {
+  readonly platforms: string[];
+  readonly userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+  prompt(): Promise<void>;
 }
 
 export default function App() {
@@ -486,6 +509,56 @@ export default function App() {
     }
   }, []);
 
+  const [recentFolderNames, setRecentFolderNames] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(RECENT_FOLDERS_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed)
+        ? parsed.filter((name): name is string => typeof name === 'string').slice(0, 6)
+        : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const recordRecentFolder = useCallback((folderName: string) => {
+    const normalized = (folderName || 'General').trim() || 'General';
+    setRecentFolderNames((prev) => {
+      const next = [normalized, ...prev.filter((f) => f !== normalized)].slice(0, 6);
+      try {
+        localStorage.setItem(RECENT_FOLDERS_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
+
+  const [recentTunnelIds, setRecentTunnelIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(RECENT_TUNNELS_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed)
+        ? parsed.filter((id): id is string => typeof id === 'string').slice(0, 6)
+        : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const recordRecentTunnel = useCallback((tunnelId: string) => {
+    if (!tunnelId) return;
+    setRecentTunnelIds((prev) => {
+      const next = [tunnelId, ...prev.filter((id) => id !== tunnelId)].slice(0, 6);
+      try {
+        localStorage.setItem(RECENT_TUNNELS_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
+
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('single');
@@ -518,6 +591,68 @@ export default function App() {
   const [mutedBroadcastTabIds, setMutedBroadcastTabIds] = useState<string[]>([]);
 
   const [showPalette, setShowPalette] = useState(false);
+  const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+  const [shortcuts, setShortcuts] = useState<ShortcutMap>(() => loadShortcuts());
+  const [tabJumpMod, setTabJumpMod] = useState<TabJumpModifier>(() => loadTabJumpModifier());
+  const [recordingAction, setRecordingAction] = useState<ShortcutActionId | null>(null);
+
+  const updateShortcutBinding = useCallback((actionId: ShortcutActionId, binding: ShortcutBinding) => {
+    setShortcuts((prev) => {
+      const next = { ...prev, [actionId]: binding };
+      saveShortcuts(next);
+      return next;
+    });
+  }, []);
+
+  const resetSingleShortcut = useCallback((actionId: ShortcutActionId) => {
+    setShortcuts((prev) => {
+      const next = { ...prev, [actionId]: DEFAULT_SHORTCUTS[actionId] };
+      saveShortcuts(next);
+      return next;
+    });
+  }, []);
+
+  const handleResetAllShortcuts = useCallback(() => {
+    const fresh = resetShortcuts();
+    setShortcuts(fresh);
+    setTabJumpMod('alt');
+    saveTabJumpModifier('alt');
+    setRecordingAction(null);
+    notify('All keyboard shortcuts restored to defaults');
+  }, []);
+  const [deferredInstallPrompt, setDeferredInstallPrompt] =
+    useState<BeforeInstallPromptEvent | null>(null);
+  const [isStandaloneApp, setIsStandaloneApp] = useState<boolean>(() =>
+    typeof window !== 'undefined' && window.matchMedia('(display-mode: standalone)').matches
+  );
+
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setDeferredInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    const onAppInstalled = () => {
+      setDeferredInstallPrompt(null);
+      setIsStandaloneApp(true);
+      notify('NedShell installed as desktop app');
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onAppInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onAppInstalled);
+    };
+  }, []);
+
+  const triggerInstallApp = async () => {
+    if (!deferredInstallPrompt) return;
+    await deferredInstallPrompt.prompt();
+    const choice = await deferredInstallPrompt.userChoice;
+    if (choice.outcome === 'accepted') {
+      setDeferredInstallPrompt(null);
+    }
+  };
+  const [altHeld, setAltHeld] = useState(false);
   const [quickConnectPrefill, setQuickConnectPrefill] = useState<string | null>(null);
   const [showStorageModal, setShowStorageModal] = useState(false);
   const [showVaultModal, setShowVaultModal] = useState(false);
@@ -732,28 +867,163 @@ export default function App() {
     return () => clearInterval(id);
   }, [anyTabRecording]);
 
-  // Global shortcuts: Ctrl/Cmd+K (Command Palette) & Ctrl/Cmd+B (Toggle Sidebar)
+  // Track modifier hold to reveal 1..9 quick-jump badges on open tabs
   useEffect(() => {
+    if (tabJumpMod === 'off') {
+      setAltHeld(false);
+      return;
+    }
+    const checkHeld = (e: KeyboardEvent) => {
+      if (tabJumpMod === 'alt') {
+        setAltHeld(e.altKey && !e.ctrlKey && !e.metaKey);
+      } else {
+        setAltHeld(e.altKey && e.ctrlKey && !e.metaKey);
+      }
+    };
+    const onBlur = () => setAltHeld(false);
+    window.addEventListener('keydown', checkHeld, true);
+    window.addEventListener('keyup', checkHeld, true);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', checkHeld, true);
+      window.removeEventListener('keyup', checkHeld, true);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [tabJumpMod]);
+
+  // Keybinding recorder when user clicks a shortcut row in the Shortcuts Panel
+  useEffect(() => {
+    if (!recordingAction) return;
+    const onRecordKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+        setRecordingAction(null);
+        return;
+      }
+      const binding = formatBindingFromEvent(e);
+      if (!binding) return;
+      updateShortcutBinding(recordingAction, binding);
+      setRecordingAction(null);
+    };
+    window.addEventListener('keydown', onRecordKeyDown, true);
+    return () => window.removeEventListener('keydown', onRecordKeyDown, true);
+  }, [recordingAction, updateShortcutBinding]);
+
+  // Global customizable keyboard shortcuts
+  useEffect(() => {
+    const cycleTabs = (delta: -1 | 1) => {
+      if (tabs.length < 2) return;
+      const curIdx = activeTabId ? tabs.findIndex((t) => t.tabId === activeTabId) : 0;
+      const baseIdx = curIdx === -1 ? 0 : curIdx;
+      const nextIdx = (baseIdx + delta + tabs.length) % tabs.length;
+      selectTab(tabs[nextIdx].tabId);
+    };
+
     const onGlobalKeyDown = (e: KeyboardEvent) => {
       if (!status.authenticated || !status.unlocked) return;
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
-        const k = e.key.toLowerCase();
-        if (k === 'k') {
+      if (recordingAction) return;
+
+      if (e.key === 'Escape' && showShortcutsModal) {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowShortcutsModal(false);
+        return;
+      }
+
+      if (matchesShortcut(e, shortcuts.nextTab)) {
+        e.preventDefault();
+        e.stopPropagation();
+        cycleTabs(1);
+        return;
+      }
+
+      if (matchesShortcut(e, shortcuts.prevTab)) {
+        e.preventDefault();
+        e.stopPropagation();
+        cycleTabs(-1);
+        return;
+      }
+
+      if (matchesShortcut(e, shortcuts.commandPalette)) {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowToolsMenu(false);
+        setTabContextMenu(null);
+        setShowShortcutsModal(false);
+        setShowPalette((prev) => !prev);
+        return;
+      }
+
+      if (matchesShortcut(e, shortcuts.toggleSidebar)) {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleSidebarVisibility();
+        return;
+      }
+
+      if (matchesShortcut(e, shortcuts.toggleBroadcast)) {
+        if (tabs.length >= 2) {
           e.preventDefault();
           e.stopPropagation();
-          setShowToolsMenu(false);
-          setTabContextMenu(null);
-          setShowPalette((prev) => !prev);
-        } else if (k === 'b') {
+          setBroadcastMode((v) => !v);
+        }
+        return;
+      }
+
+      if (matchesShortcut(e, shortcuts.shortcutsModal)) {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowToolsMenu(false);
+        setTabContextMenu(null);
+        setShowPalette(false);
+        setShowShortcutsModal((prev) => !prev);
+        return;
+      }
+
+      if (matchesShortcut(e, shortcuts.newTab)) {
+        e.preventDefault();
+        e.stopPropagation();
+        openHostTerminal();
+        return;
+      }
+
+      if (matchesShortcut(e, shortcuts.closeTab)) {
+        if (activeTabId) {
           e.preventDefault();
           e.stopPropagation();
-          toggleSidebarVisibility();
+          closeTab(activeTabId);
+        }
+        return;
+      }
+
+      // Direct Tab Jump (1..9)
+      if (tabJumpMod !== 'off' && !e.shiftKey && !e.metaKey && /^Digit[1-9]$/.test(e.code)) {
+        const modMatch =
+          tabJumpMod === 'alt' ? e.altKey && !e.ctrlKey : e.altKey && e.ctrlKey;
+        if (modMatch && tabs.length > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          const digit = Number(e.code.slice(5));
+          const targetIdx = digit === 9 ? tabs.length - 1 : Math.min(digit - 1, tabs.length - 1);
+          selectTab(tabs[targetIdx].tabId);
         }
       }
     };
+
     window.addEventListener('keydown', onGlobalKeyDown, true);
     return () => window.removeEventListener('keydown', onGlobalKeyDown, true);
-  }, [status.authenticated, status.unlocked, toggleSidebarVisibility]);
+  }, [
+    status.authenticated,
+    status.unlocked,
+    tabs,
+    activeTabId,
+    shortcuts,
+    tabJumpMod,
+    recordingAction,
+    showShortcutsModal,
+    toggleSidebarVisibility,
+  ]);
 
   const handleSettingsChange = (next: TerminalSettings) => {
     setTerminalSettings(next);
@@ -919,6 +1189,17 @@ export default function App() {
 
   const openClusterSessions = (targetSessions: Session[], enableBroadcast = true) => {
     if (targetSessions.length === 0) return;
+    const seenFolders = new Set<string>();
+    for (const s of targetSessions) {
+      if (s.type !== 'local') {
+        recordRecentSession(s.id);
+        const folder = s.folder_id || 'General';
+        if (!seenFolders.has(folder)) {
+          seenFolders.add(folder);
+          recordRecentFolder(folder);
+        }
+      }
+    }
     const stamp = Date.now();
     const newTabs = targetSessions.map((session, idx) => ({
       tabId: `${session.id}_${stamp}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
@@ -962,6 +1243,7 @@ export default function App() {
   const openSessionTab = (session: Session) => {
     if (session.type !== 'local') {
       recordRecentSession(session.id);
+      recordRecentFolder(session.folder_id || 'General');
     }
     const tabId = `${session.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     setTabs((prev) => [...prev, { tabId, session }]);
@@ -1200,6 +1482,7 @@ export default function App() {
   };
 
   const handleToggleTunnel = async (tun: TunnelItem) => {
+    recordRecentTunnel(tun.id);
     try {
       if (tun.running) {
         await api.stopTunnel(tun.id);
@@ -1614,6 +1897,45 @@ export default function App() {
       .filter((s): s is Session => Boolean(s));
   }, [recentSessionIds, sessions]);
 
+  const recentFolderEntries = useMemo(() => {
+    const allEntries = Object.entries(groupedSessions);
+    const byName = new Map(allEntries);
+    const picked: Array<[string, Session[]]> = [];
+    const seen = new Set<string>();
+
+    for (const name of recentFolderNames) {
+      const items = byName.get(name);
+      if (items && !seen.has(name)) {
+        seen.add(name);
+        picked.push([name, items]);
+        if (picked.length >= 3) return picked;
+      }
+    }
+    for (const [name, items] of allEntries) {
+      if (!seen.has(name)) {
+        seen.add(name);
+        picked.push([name, items]);
+        if (picked.length >= 3) break;
+      }
+    }
+    return picked;
+  }, [groupedSessions, recentFolderNames]);
+
+  const topTunnels = useMemo(() => {
+    const rankMap = new Map(recentTunnelIds.map((id, idx) => [id, idx]));
+    return [...tunnels]
+      .sort((a, b) => {
+        const aRank = rankMap.has(a.id) ? rankMap.get(a.id)! : Number.MAX_SAFE_INTEGER;
+        const bRank = rankMap.has(b.id) ? rankMap.get(b.id)! : Number.MAX_SAFE_INTEGER;
+        if (aRank !== bRank) return aRank - bRank;
+        if (a.running !== b.running) return a.running ? -1 : 1;
+        const aTraffic = (a.active_conns || 0) * 1_000_000 + (a.bytes_tx || 0) + (a.bytes_rx || 0);
+        const bTraffic = (b.active_conns || 0) * 1_000_000 + (b.bytes_tx || 0) + (b.bytes_rx || 0);
+        return bTraffic - aTraffic;
+      })
+      .slice(0, 2);
+  }, [tunnels, recentTunnelIds]);
+
   const unassignedTabs = useMemo(
     () => tabs.filter((t) => !visiblePaneIds.includes(t.tabId)),
     [tabs, visiblePaneIds]
@@ -1879,16 +2201,6 @@ export default function App() {
           icon: <Palette className="h-4 w-4 text-cyan-400" />,
           onTrigger: () => {
             setShowAppearanceModal(true);
-            setShowToolsMenu(false);
-          },
-        },
-        {
-          id: 'palette',
-          label: 'Command Palette & Quick Connect',
-          subtitle: 'Fuzzy launcher & ephemeral SSH (Ctrl+K)',
-          icon: <Command className="h-4 w-4 text-indigo-400" />,
-          onTrigger: () => {
-            setShowPalette(true);
             setShowToolsMenu(false);
           },
         },
@@ -3136,7 +3448,7 @@ export default function App() {
             )}
 
             <div className="nedshell-tabs-scroll flex flex-1 items-center gap-1 overflow-x-auto min-w-0 py-0.5">
-              {tabs.map((t) => {
+              {tabs.map((t, idx) => {
                 const focused = t.tabId === activeTabId;
                 const inSplit = isSplit && visiblePaneIds.includes(t.tabId);
                 const isRec = !!recordingByTab[t.tabId]?.isRecording;
@@ -3214,23 +3526,29 @@ export default function App() {
                         : 'border-transparent text-slate-400 hover:bg-slate-800/40 hover:text-slate-200'
                     }`}
                   >
-                    <TerminalIcon
-                      className={`h-3.5 w-3.5 shrink-0 ${
-                        broadcastMode
-                          ? broadcastTargetIds.includes(t.tabId)
+                    {altHeld && idx < 9 ? (
+                      <kbd className="inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded border border-indigo-400/60 bg-indigo-500/25 px-1 font-mono text-[10px] font-bold text-indigo-200">
+                        {idx === 8 && tabs.length > 9 ? '9' : idx + 1}
+                      </kbd>
+                    ) : (
+                      <TerminalIcon
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          broadcastMode
+                            ? broadcastTargetIds.includes(t.tabId)
+                              ? 'text-amber-400'
+                              : 'text-slate-500'
+                            : tabTheme
+                            ? tabTheme.tabIconClass
+                            : focused
+                            ? 'text-emerald-400'
+                            : tabAlert
                             ? 'text-amber-400'
+                            : inSplit
+                            ? 'text-cyan-400'
                             : 'text-slate-500'
-                          : tabTheme
-                          ? tabTheme.tabIconClass
-                          : focused
-                          ? 'text-emerald-400'
-                          : tabAlert
-                          ? 'text-amber-400'
-                          : inSplit
-                          ? 'text-cyan-400'
-                          : 'text-slate-500'
-                      }`}
-                    />
+                        }`}
+                      />
+                    )}
                     <span className="font-medium whitespace-nowrap">{label}</span>
                     {tabAlert && (
                       <span
@@ -3502,6 +3820,24 @@ export default function App() {
                 <HardDrive className="h-3.5 w-3.5" /> SFTP
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowToolsMenu(false);
+                setTabContextMenu(null);
+                setShowShortcutsModal((v) => !v);
+              }}
+              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                showShortcutsModal
+                  ? 'border-indigo-500 bg-indigo-600/25 text-white'
+                  : 'border-slate-700 bg-slate-800/70 text-slate-300 hover:border-indigo-500/50 hover:text-white'
+              }`}
+              title={`Keyboard Shortcuts (${shortcuts.shortcutsModal.label})`}
+              aria-label="Keyboard Shortcuts"
+            >
+              <Keyboard className="h-3.5 w-3.5" />
+            </button>
 
             <button
               ref={toolsBtnRef} data-drawer-toggle="true"
@@ -3863,6 +4199,16 @@ export default function App() {
                         <Command className="h-3.5 w-3.5 text-sky-400" />
                         <span>Palette</span>
                       </button>
+                      {deferredInstallPrompt && !isStandaloneApp && (
+                        <button
+                          type="button"
+                          onClick={() => void triggerInstallApp()}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-500/45 bg-cyan-500/15 px-3.5 py-2 text-xs font-semibold text-cyan-200 transition-all hover:bg-cyan-500/25 hover:text-white"
+                        >
+                          <MonitorDown className="h-3.5 w-3.5 text-cyan-400" />
+                          <span>Install App</span>
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -3876,7 +4222,7 @@ export default function App() {
                             Recent Connections
                           </h2>
                           <span className="rounded-full bg-cyan-500/15 px-2 py-0.5 font-mono text-[10px] text-cyan-300">
-                            {recentSessions.length}
+                            {Math.min(recentSessions.length, 3)}
                           </span>
                         </div>
                         <button
@@ -3888,8 +4234,8 @@ export default function App() {
                         </button>
                       </div>
 
-                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-                        {recentSessions.slice(0, 8).map((sess) => (
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                        {recentSessions.slice(0, 3).map((sess) => (
                           <button
                             key={`home-recent-${sess.id}`}
                             type="button"
@@ -4019,22 +4365,22 @@ export default function App() {
                   )}
 
                   {/* Folder Cards Section */}
-                  {Object.keys(groupedSessions).length > 0 && (
+                  {recentFolderEntries.length > 0 && (
                     <section className="space-y-3">
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2">
                           <FolderOpen className="h-4 w-4 text-indigo-400" />
                           <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                            Folders &amp; Clusters
+                            Recent Folders &amp; Clusters
                           </h2>
                           <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-400">
-                            {Object.keys(groupedSessions).length}
+                            {recentFolderEntries.length}
                           </span>
                         </div>
                       </div>
 
                       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                        {Object.entries(groupedSessions).map(([folderName, items]) => {
+                        {recentFolderEntries.map(([folderName, items]) => {
                           const style = getFolderStyle(folderName);
                           return (
                             <div
@@ -4100,121 +4446,7 @@ export default function App() {
                     </section>
                   )}
 
-                                    {/* Saved Servers Section */}
-                  <section className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <Server className="h-4 w-4 text-indigo-400" />
-                        <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                          Workspace Hosts
-                        </h2>
-                        <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-400">
-                          {sessions.length}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setShowImportModal(true)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900/80 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:border-slate-700 hover:text-white"
-                      >
-                        <FileUp className="h-3 w-3 text-cyan-400" />
-                        <span>Import ~/.ssh/config</span>
-                      </button>
-                    </div>
-
-                    {sessions.length === 0 ? (
-                      <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-slate-800 bg-slate-900/35 px-6 py-10 text-center">
-                        <p className="text-sm font-medium text-slate-300">No saved hosts yet</p>
-                        <p className="max-w-md text-xs text-slate-400">
-                          Add an SSH, VNC, or RDP host, import an existing OpenSSH config file, or launch a Localhost shell to get started.
-                        </p>
-                        <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setEditingSession(null)}
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                            <span>Add First Server</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setShowImportModal(true)}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
-                          >
-                            <FileUp className="h-3.5 w-3.5" />
-                            <span>Import Config</span>
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                        {sessions.slice(0, 12).map((sess) => {
-                          const tags = parseSessionTags(sess.tags);
-                          return (
-                            <button
-                              key={`home-host-${sess.id}`}
-                              type="button"
-                              onClick={() => openSessionTab(sess)}
-                              className="group flex items-start justify-between gap-2.5 rounded-xl border border-slate-800/90 bg-slate-900/50 p-3 text-left transition-all hover:border-indigo-500/45 hover:bg-slate-800/75"
-                            >
-                              <div className="flex items-start gap-2.5 min-w-0">
-                                <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-800 bg-slate-950/80">
-                                  {sess.protocol === 'vnc' ? (
-                                    <Monitor className="h-3.5 w-3.5 text-cyan-400" />
-                                  ) : sess.protocol === 'rdp' ? (
-                                    <Monitor className="h-3.5 w-3.5 text-sky-400" />
-                                  ) : (
-                                    <Server className="h-3.5 w-3.5 text-indigo-400" />
-                                  )}
-                                </div>
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-1.5">
-                                    <span className="truncate text-xs font-semibold text-slate-100 group-hover:text-white">
-                                      {sess.name}
-                                    </span>
-                                    {sess.protocol === 'vnc' && (
-                                      <span className="rounded bg-cyan-500/15 px-1 text-[9px] font-semibold text-cyan-300">
-                                        VNC
-                                      </span>
-                                    )}
-                                    {sess.protocol === 'rdp' && (
-                                      <span className="rounded bg-sky-500/15 px-1 text-[9px] font-semibold text-sky-300">
-                                        RDP
-                                      </span>
-                                    )}
-                                  </div>
-                                  <p className="mt-0.5 truncate font-mono text-[11px] text-slate-400">
-                                    {sess.username ? `${sess.username}@${sess.host}` : sess.host}
-                                  </p>
-                                  <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                                    <span className="rounded bg-slate-800/90 px-1.5 py-0.2 text-[10px] text-slate-400">
-                                      {sess.folder_id || 'General'}
-                                    </span>
-                                    {sess.jump_host_ids?.length ? (
-                                      <span className="rounded bg-indigo-500/15 px-1.5 py-0.2 text-[10px] text-indigo-300">
-                                        {sess.jump_host_ids.length} hop{sess.jump_host_ids.length === 1 ? '' : 's'}
-                                      </span>
-                                    ) : null}
-                                    {tags.slice(0, 1).map((tag) => (
-                                      <span
-                                        key={tag.raw}
-                                        className={`rounded border px-1.5 py-0 text-[9px] font-medium leading-4 ${tag.badgeClass}`}
-                                      >
-                                        {tag.label}
-                                      </span>
-                                    ))}
-                                  </div>
-                                </div>
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </section>
-
-                  {/* SSH Tunnels Section */}
+                                    {/* SSH Tunnels Section */}
                   {tunnels.length > 0 && (
                     <section className="space-y-3">
                       <div className="flex items-center gap-2">
@@ -4228,7 +4460,7 @@ export default function App() {
                       </div>
 
                       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                        {tunnels.map((tun) => {
+                        {topTunnels.map((tun) => {
                           const targetSess = sessions.find((s) => s.id === tun.session_id);
                           const busy = togglingTunnelId === tun.id;
                           return (
@@ -4571,6 +4803,168 @@ export default function App() {
           }}
           onClose={() => setShowStorageModal(false)}
         />
+      )}
+
+      {showShortcutsModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-xs"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) {
+              setRecordingAction(null);
+              setShowShortcutsModal(false);
+            }
+          }}
+        >
+          <div className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-700/90 bg-slate-900 shadow-2xl shadow-black/80">
+            {/* Header */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/75 px-5 py-3.5 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-indigo-500/40 bg-indigo-500/15 text-indigo-300">
+                  <Keyboard className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-white">Keyboard Shortcuts</h3>
+                  <p className="text-[11px] text-slate-400">
+                    Click any shortcut badge to record a custom key combination
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleResetAllShortcuts}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:border-slate-600 hover:text-white"
+                  title="Restore all shortcuts to defaults"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>Reset All</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRecordingAction(null);
+                    setShowShortcutsModal(false);
+                  }}
+                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Browser-Safe Keybinding Tip */}
+            <div className="border-b border-slate-800/80 bg-indigo-950/25 px-5 py-2 text-[11px] text-slate-300 shrink-0">
+              <span className="font-semibold text-indigo-300">Tip:</span>{' '}
+              <kbd className="rounded border border-slate-700 bg-slate-800 px-1 py-0.5 font-mono text-[10px] text-slate-200">
+                Ctrl + `
+              </kbd>{' '}
+              (right above <kbd className="rounded border border-slate-700 bg-slate-800 px-1 py-0.5 font-mono text-[10px] text-slate-200">Tab</kbd>) cycles NedShell tabs in both regular Chrome tabs and the installed desktop app without triggering Chrome&apos;s own tab switcher.
+            </div>
+
+            {/* Scrollable Shortcut Categories */}
+            <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+              {(['Tab Navigation', 'Workspace', 'Terminal'] as const).map((category) => {
+                const items = SHORTCUT_DEFINITIONS.filter((d) => d.category === category);
+                return (
+                  <div key={category} className="space-y-2">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-indigo-300">
+                      {category}
+                    </div>
+                    <div className="divide-y divide-slate-800/80 overflow-hidden rounded-xl border border-slate-800 bg-slate-950/60">
+                      {items.map((def) => {
+                        const current = shortcuts[def.id];
+                        const defaultVal = DEFAULT_SHORTCUTS[def.id];
+                        const isRecording = recordingAction === def.id;
+                        const isModified = current.label !== defaultVal.label;
+                        const hasConflict = Object.entries(shortcuts).some(
+                          ([otherId, otherBinding]) =>
+                            otherId !== def.id && otherBinding.label === current.label
+                        );
+
+                        return (
+                          <div
+                            key={def.id}
+                            className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-slate-900/50"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2">
+                                <span className="font-medium text-slate-200">{def.title}</span>
+                                {hasConflict && (
+                                  <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0 text-[10px] font-medium text-amber-300">
+                                    Conflict
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-slate-400">{def.description}</p>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setRecordingAction((prev) => (prev === def.id ? null : def.id))
+                                }
+                                className={`min-w-[138px] rounded-lg border px-2.5 py-1 text-center font-mono text-[11px] font-semibold transition-all ${
+                                  isRecording
+                                    ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200 ring-2 ring-cyan-500/30 animate-pulse'
+                                    : hasConflict
+                                    ? 'border-amber-500/50 bg-amber-500/10 text-amber-200 hover:border-amber-400'
+                                    : isModified
+                                    ? 'border-indigo-500/50 bg-indigo-500/15 text-indigo-200 hover:border-indigo-400'
+                                    : 'border-slate-700 bg-slate-800/90 text-slate-200 hover:border-indigo-500/60 hover:text-white'
+                                }`}
+                                title="Click to record a new shortcut (Esc to cancel)"
+                              >
+                                {isRecording ? 'Press shortcut...' : current.label}
+                              </button>
+
+                              {isModified && (
+                                <button
+                                  type="button"
+                                  onClick={() => resetSingleShortcut(def.id)}
+                                  className="rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-slate-400 hover:border-slate-700 hover:text-white"
+                                  title={`Reset to default (${defaultVal.label})`}
+                                >
+                                  <RotateCcw className="h-3 w-3" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+
+                      {category === 'Tab Navigation' && (
+                        <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 bg-slate-950/80">
+                          <div>
+                            <div className="font-medium text-slate-200">
+                              Direct Tab Jump (Keys 1 – 9)
+                            </div>
+                            <p className="text-[11px] text-slate-400">
+                              Hold modifier to peek tab numbers; press 1–8 for tab or 9 for last tab
+                            </p>
+                          </div>
+                          <select
+                            value={tabJumpMod}
+                            onChange={(e) => {
+                              const next = e.target.value as TabJumpModifier;
+                              setTabJumpMod(next);
+                              saveTabJumpModifier(next);
+                            }}
+                            className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 font-mono text-[11px] text-slate-200 focus:border-indigo-500 focus:outline-none"
+                          >
+                            <option value="alt">Alt + 1..9</option>
+                            <option value="ctrl+alt">Ctrl + Alt + 1..9</option>
+                            <option value="off">Disabled</option>
+                          </select>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
       )}
 
       {showAppearanceModal && (
