@@ -18,6 +18,7 @@ type Session struct {
 	Tags         []string `json:"tags,omitempty"`
 	Environment  string   `json:"environment,omitempty"`
 	AgentForward bool     `json:"agent_forward,omitempty"`
+	Favorite     bool     `json:"favorite,omitempty"`
 }
 
 type Snippet struct {
@@ -37,7 +38,8 @@ type TunnelRule struct {
 	RemoteHost string `json:"remote_host,omitempty"`
 	RemotePort int    `json:"remote_port,omitempty"`
 	LocalHost  string `json:"local_host,omitempty"`
-	AutoStart  bool   `json:"auto_start"`
+	AutoStart     bool   `json:"auto_start"`
+	AutoReconnect bool   `json:"auto_reconnect,omitempty"`
 }
 
 type SessionsFile struct {

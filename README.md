@@ -18,22 +18,25 @@
 
 <br />
 
-**NedShell** compiles into a single static Go binary with an embedded React/TypeScript interface. Private keys and passwords are encrypted at rest inside an **Argon2id + AES-256-GCM** zero-knowledge vault while giving you multi-pane terminals, live host telemetry, multi-cloud backup sync, reverse port forwarding, in-browser `.cast` session replay, and reverse-proxy SSO.
+**NedShell** compiles into a single static Go binary with an embedded React/TypeScript interface. Private keys and passwords are encrypted at rest inside an **Argon2id + AES-256-GCM** zero-knowledge vault while giving you unlimited tiled cluster terminals, live host telemetry, multi-cloud backup sync, auto-reconnecting port forwarding, in-browser `.cast` session replay, and reverse-proxy SSO.
 
 ---
 
 ## What's New in `v0.6.0`
 
-* **Native Host Terminal & Live Host Telemetry:** Open a `Localhost` tab with zero SSH configuration, automatic `UID >= 1000` host user detection, and live CPU, RAM, root disk, and uptime telemetry.
-* **Host File Browser, Inline Editor & Dual-Pane Commander:** Browse, edit, chmod, and drag-and-drop files directly between your local workstation and any remote SSH server.
-* **Vault SSH Keypair Generator & `.pub` Copy:** Generate `Ed25519` or `RSA-4096` keypairs inside the encrypted Vault with one-click OpenSSH public key export.
+- **Cross-Platform `Localhost` Host Terminal:** Open a `Localhost` tab with zero SSH configuration—automatically routing to your native workstation shell across Linux, macOS, and Windows Docker Desktop/VM runtimes with `UID >= 1000` user detection.
+- **`cssh` Cluster Multi-Open & Unlimited Grid Tiling:** Click **Open All** on any folder (or multi-select servers across folders) to launch all sessions simultaneously in an auto-balanced `cols × rows` interactive terminal grid with **Broadcast** keystroke mirroring.
+- **Pinned Favorite Servers & Fixed-Height Session Cards:** Pin frequently accessed hosts to a top-level **Favorites** section and manage sessions cleanly via a fixed-height 3-dot menu (`Pin/Unpin`, `Edit`, `Duplicate`, `Delete`).
+- **Quick Port-Forward Service Presets & Auto-Reconnect:** One-click presets for **PostgreSQL (`5432`)**, **Kubernetes API (`6443`)**, **Redis (`6379`)**, **MySQL (`3306`)**, **Grafana (`3000`)**, and **SOCKS5 (`1080`)**, complete with exponential-backoff automatic reconnection and live `conn` / `↑TX ↓RX` traffic counters.
+- **Vault SSH Keypair Generator & One-Click `ssh-copy-id`:** Generate `Ed25519` or `RSA-4096` keypairs inside the encrypted Vault, copy `.pub` keys in one click, and deploy public keys directly to remote `~/.ssh/authorized_keys`.
+- **Host File Browser, Inline Editor & Dual-Pane Commander:** Browse, edit, `chmod`, and drag-and-drop files directly between your local workstation and any remote SSH server.
 
 ### Previous Highlights
 
 - **Live Host Health Telemetry:** Lightweight 5-second footer bar polling remote CPU load, RAM, `/` filesystem usage, and system uptime (toggleable from the top bar or Command Palette).
 - **Command Palette (`Ctrl+K`) & Quick Connect:** Fuzzy launcher for servers, snippets, tunnels, and split layouts, plus RAM-only ephemeral SSH sessions that leave zero trace on disk.
 - **UI-Configurable Storage & Sync:** Back up and synchronize encrypted `vault.enc` and `sessions.json` across **Local Volume**, **Git** (GitHub / GitLab / Gitea), **S3-Compatible Object Storage** (AWS S3 / Hetzner / MinIO), or **WebDAV** with live connection testing and one-click Push/Pull.
-- **Remote Port Forwarding (`-R`) & Auto-Start Tunnels:** Manage **Local (`-L`)**, **Remote (`-R`)**, and **SOCKS5 (`-D`)** tunnels with 30-second SSH keepalives and automatic startup upon vault unlock.
+- **Local (`-L`), Remote (`-R`) & SOCKS5 (`-D`) Tunnels:** Manage forward and reverse tunnels with SSH keepalives and automatic startup upon vault unlock.
 - **Session Recording & Built-In `.cast` Replay:** Capture terminal output in memory and export **Asciinema v2 (`.cast`)** recordings or ANSI-stripped **plain-text (`.log`)** transcripts, or replay `.cast` files directly inside NedShell with speed (`0.5x`–`4x`) and idle-time compression controls.
 - **Trusted Proxy Header Auth (SSO):** Place NedShell behind **Authentik**, **Authelia**, **Cloudflare Access**, or **Nginx / Envoy** using CIDR-restricted identity headers while keeping `vault.enc` protected by your master password.
 
@@ -41,10 +44,10 @@
 
 ## Core Features
 
-- **Multi-Tab & Split-Pane Terminals:** Run multiple SSH sessions in **Single**, **Columns**, **Rows**, or **2×2 Grid** layouts with draggable dividers, terminal buffer search (`Ctrl+Shift+F`), and 5 built-in themes (`Deep Slate`, `Tokyo Night`, `Dracula`, `Nord`, `Gruvbox`).
-- **Broadcast Input:** Mirror keystrokes and command snippets across all open SSH tabs simultaneously.
+- **Unlimited Multi-Pane & Cluster Grid Terminals:** Run SSH sessions in **Single**, **Columns**, **Rows**, or dynamic **Cluster Grid** (`N`-pane) layouts with draggable dividers, terminal buffer search (`Ctrl+Shift+F`), and 5 built-in themes (`Deep Slate`, `Tokyo Night`, `Dracula`, `Nord`, `Gruvbox`).
+- **Broadcast Input:** Mirror live keystrokes (`sudo`, `vim`, `Ctrl+C`, tab-completion) and command snippets across all active tiled panes simultaneously.
 - **Multi-Hop Bastion (`ProxyJump`):** Chain connections through one or more jump hosts and bulk-import hosts, keys, and `ProxyJump` rules directly from `~/.ssh/config`.
-- **Integrated SFTP & Snippets:** Browse directories, upload files, and download artifacts over SFTP alongside a reusable command snippet library.
+- **Integrated SFTP & Snippets:** Browse directories, upload files, and download artifacts over SFTP alongside a reusable `{{var}}` command snippet library.
 
 ---
 
@@ -105,6 +108,7 @@ services:
 | Shortcut | Context | Action |
 | :--- | :--- | :--- |
 | `Ctrl+K` / `Cmd+K` | Global (Vault Unlocked) | Open Fuzzy Command Palette & Quick Connect |
+| `Ctrl+B` / `Cmd+B` | Global (Vault Unlocked) | Toggle Session Manager Sidebar |
 | `Ctrl+Shift+F` | Active Terminal | Search terminal scrollback buffer |
 | `Space` | Session Replay Modal | Play / Pause `.cast` recording (text is selectable while paused) |
 | `Left` / `Right` | Session Replay Modal | Seek backward / forward in `.cast` timeline |

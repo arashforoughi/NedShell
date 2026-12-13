@@ -9,12 +9,19 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
 	gossh "golang.org/x/crypto/ssh"
+)
+
+var (
+	vmHostOnce sync.Once
+	vmHostFlag bool
 )
 
 // IsRunningInContainer reports whether NedShell is executing inside a container.
@@ -28,14 +35,138 @@ func IsRunningInContainer() bool {
 	return false
 }
 
+// IsContainerVMHost returns true when running inside a Linux hypervisor VM wrapper
+// (Docker Desktop on macOS/Windows, OrbStack, Colima, Rancher Desktop, Lima, or WSL2)
+// rather than directly on a native Linux host kernel.
+func IsContainerVMHost() bool {
+	vmHostOnce.Do(func() {
+		if !IsRunningInContainer() {
+			return
+		}
+		// Check for macOS / Windows host mounts exposed by Docker Desktop, OrbStack, Colima, or WSL2
+		hostMounts := []string{
+			"/proc/1/root/host_mnt/Users",
+			"/proc/1/root/host_mnt/c",
+			"/proc/1/root/Users",
+			"/host_mnt/Users",
+			"/host_mnt/c",
+		}
+		for _, m := range hostMounts {
+			if st, err := os.Stat(m); err == nil && st.IsDir() {
+				vmHostFlag = true
+				return
+			}
+		}
 
-// ResolvePrimaryHostUser auto-detects the primary non-root human user (UID >= 1000) when HOST_SSH_USER is unset.
+		// Inspect kernel version, OS release, and PID 1 hostname for VM signatures
+		probes := []string{
+			readTrimmedFile("/proc/version"),
+			readTrimmedFile("/proc/1/root/etc/hostname"),
+			readTrimmedFile("/proc/1/root/etc/os-release"),
+			readTrimmedFile("/etc/hostname"),
+		}
+		combined := strings.ToLower(strings.Join(probes, " "))
+		for _, sig := range []string{
+			"linuxkit",
+			"docker-desktop",
+			"orbstack",
+			"colima",
+			"rancher-desktop",
+			"microsoft",
+			"wsl",
+		} {
+			if strings.Contains(combined, sig) {
+				vmHostFlag = true
+				return
+			}
+		}
+	})
+	return vmHostFlag
+}
+
+// DetectContainerHostOS returns "darwin", "windows", or "linux" for the underlying host OS.
+func DetectContainerHostOS() string {
+	if !IsRunningInContainer() {
+		return runtime.GOOS
+	}
+	if !IsContainerVMHost() {
+		return "linux"
+	}
+	for _, p := range []string{"/proc/1/root/host_mnt/Users", "/proc/1/root/Users", "/host_mnt/Users"} {
+		if st, err := os.Stat(p); err == nil && st.IsDir() {
+			return "darwin"
+		}
+	}
+	for _, p := range []string{"/proc/1/root/host_mnt/c", "/proc/1/root/mnt/c", "/host_mnt/c"} {
+		if st, err := os.Stat(p); err == nil && st.IsDir() {
+			return "windows"
+		}
+	}
+	v := strings.ToLower(readTrimmedFile("/proc/version"))
+	if strings.Contains(v, "microsoft") || strings.Contains(v, "wsl") {
+		return "windows"
+	}
+	return "darwin"
+}
+
+func readTrimmedFile(p string) string {
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func resolveDesktopHostUserFromMounts() string {
+	userDirs := []string{
+		"/proc/1/root/host_mnt/Users",
+		"/proc/1/root/Users",
+		"/proc/1/root/host_mnt/c/Users",
+		"/proc/1/root/mnt/c/Users",
+		"/host_mnt/Users",
+		"/host_mnt/c/Users",
+	}
+	ignored := map[string]bool{
+		"shared":       true,
+		"guest":        true,
+		"default":      true,
+		"default user": true,
+		"public":       true,
+		"all users":    true,
+		"defaultapppool": true,
+	}
+	for _, dir := range userDirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			name := e.Name()
+			if strings.HasPrefix(name, ".") || ignored[strings.ToLower(name)] {
+				continue
+			}
+			return name
+		}
+	}
+	return ""
+}
+
+// ResolvePrimaryHostUser auto-detects the primary non-root human user across Linux, macOS, and Windows.
 func ResolvePrimaryHostUser() string {
 	if envUser := strings.TrimSpace(os.Getenv("HOST_SSH_USER")); envUser != "" {
 		return envUser
 	}
 
 	if IsRunningInContainer() {
+		if IsContainerVMHost() {
+			if u := resolveDesktopHostUserFromMounts(); u != "" {
+				return u
+			}
+		}
+
 		var passwdBytes []byte
 		if b, err := os.ReadFile("/proc/1/root/etc/passwd"); err == nil {
 			passwdBytes = b
@@ -88,17 +219,41 @@ func ResolvePrimaryHostUser() string {
 	if u := strings.TrimSpace(os.Getenv("USER")); u != "" && u != "root" {
 		return u
 	}
+	if u := strings.TrimSpace(os.Getenv("USERNAME")); u != "" && u != "root" {
+		return u
+	}
 	if cur, err := user.Current(); err == nil && cur.Username != "" && cur.Username != "root" {
+		if idx := strings.LastIndex(cur.Username, "\\"); idx != -1 {
+			return cur.Username[idx+1:]
+		}
 		return cur.Username
 	}
 	return "root"
 }
 
-// ResolveHostUserHome returns the home directory, UID, and GID for a host user.
+// ResolveHostUserHome returns the home directory (accessible via /proc/1/root when containerized), UID, and GID.
 func ResolveHostUserHome(username string) (string, int, int) {
 	if username == "" {
 		username = ResolvePrimaryHostUser()
 	}
+
+	if IsContainerVMHost() {
+		candidates := []string{
+			"/host_mnt/Users/" + username,
+			"/Users/" + username,
+			"/host_mnt/c/Users/" + username,
+			"/mnt/c/Users/" + username,
+		}
+		for _, c := range candidates {
+			if st, err := os.Stat(filepath.Join("/proc/1/root", filepath.FromSlash(c))); err == nil && st.IsDir() {
+				return c, 0, 0
+			}
+			if st, err := os.Stat(filepath.FromSlash(c)); err == nil && st.IsDir() {
+				return c, 0, 0
+			}
+		}
+	}
+
 	var passwdBytes []byte
 	if IsRunningInContainer() {
 		if b, err := os.ReadFile("/proc/1/root/etc/passwd"); err == nil {
@@ -148,7 +303,7 @@ func HostTargetConfig() (host string, port int, username string) {
 	return host, port, username
 }
 
-// ServeHostTerminalWS opens an interactive shell on the host laptop/workstation without requiring a saved session.
+// ServeHostTerminalWS opens an interactive shell on the host laptop/workstation across Linux, macOS, and Windows.
 func ServeHostTerminalWS(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -159,11 +314,13 @@ func ServeHostTerminalWS(
 	registry *TerminalRegistry,
 	onActivity func(),
 ) {
-	if !IsRunningInContainer() {
+	// Native binary OR native Linux Docker (e.g. Ubuntu with pid: "host") uses direct local/host PTY
+	if !IsRunningInContainer() || !IsContainerVMHost() {
 		ServeLocalTerminalWS(w, r, allowedOrigins, registry, onActivity)
 		return
 	}
 
+	// macOS / Windows Docker Desktop, OrbStack, Colima, or WSL2 bridges via SSH to host.docker.internal
 	wsConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		OriginPatterns: buildOriginPatterns(r, allowedOrigins),
 	})
@@ -181,13 +338,31 @@ func ServeHostTerminalWS(
 	}
 
 	host, port, username := HostTargetConfig()
+	hostOS := DetectContainerHostOS()
+
+	setupChecklist := func(reason string) string {
+		if hostOS == "windows" {
+			return fmt.Sprintf(
+				"\r\n\x1b[31mCannot connect to Windows host (%s@%s:%d): %s\x1b[0m\r\n\r\n"+
+					"\x1b[33mQuick Windows Docker Desktop checklist:\x1b[0m\r\n"+
+					"  1. Enable \x1b[1mOpenSSH Server\x1b[0m in Windows Optional Features and start \x1b[36msshd\x1b[0m\r\n"+
+					"  2. Add your Windows SSH key or password to the \x1b[1mNedShell Vault\x1b[0m\r\n"+
+					"  3. Press \x1b[1mEnter\x1b[0m to retry\r\n",
+				username, host, port, reason,
+			)
+		}
+		return fmt.Sprintf(
+			"\r\n\x1b[31mCannot connect to macOS host (%s@%s:%d): %s\x1b[0m\r\n\r\n"+
+				"\x1b[33mQuick macOS Docker Desktop checklist:\x1b[0m\r\n"+
+				"  1. Enable \x1b[1mSystem Settings -> General -> Sharing -> Remote Login\x1b[0m\r\n"+
+				"  2. Add your Mac SSH key or password to the \x1b[1mNedShell Vault\x1b[0m (and authorize its \x1b[36m.pub\x1b[0m key in \x1b[36m~/.ssh/authorized_keys\x1b[0m)\r\n"+
+				"  3. Press \x1b[1mEnter\x1b[0m to retry\r\n",
+			username, host, port, reason,
+		)
+	}
 
 	if buildErr != nil || len(candidateHops) == 0 {
-		msg := fmt.Sprintf(
-			"\r\n\x1b[31mCannot connect to %s@%s:%d: %v\x1b[0m\r\nAdd your host SSH key or password to the Vault first.\r\n",
-			username, host, port, buildErr,
-		)
-		_ = wsConn.Write(ctx, websocket.MessageBinary, []byte(msg))
+		_ = wsConn.Write(ctx, websocket.MessageBinary, []byte(setupChecklist(fmt.Sprintf("%v", buildErr))))
 		return
 	}
 
@@ -206,15 +381,7 @@ func ServeHostTerminalWS(
 	}
 
 	if client == nil {
-		msg := fmt.Sprintf(
-			"\r\n\x1b[31mFailed to connect to localhost (%s@%s:%d): %v\x1b[0m\r\n\r\n"+
-				"\x1b[33mQuick macOS checklist:\x1b[0m\r\n"+
-				"  1. Enable \x1b[1mSystem Settings -> General -> Sharing -> Remote Login\x1b[0m\r\n"+
-				"  2. Ensure your Vault public key is in \x1b[36m~/.ssh/authorized_keys\x1b[0m on your Mac\r\n"+
-				"  3. Press \x1b[1mEnter\x1b[0m to retry\r\n",
-			username, host, port, lastErr,
-		)
-		_ = wsConn.Write(ctx, websocket.MessageBinary, []byte(msg))
+		_ = wsConn.Write(ctx, websocket.MessageBinary, []byte(setupChecklist(fmt.Sprintf("%v", lastErr))))
 		return
 	}
 	defer cleanup()

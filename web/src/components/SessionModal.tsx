@@ -310,6 +310,7 @@ export function SessionModal({
         username: username.trim() || 'root',
         credential_id: credentialId,
         jump_host_ids: jumpHostIds,
+        favorite: initial?.favorite ?? false,
       });
       onSaved();
       onClose();

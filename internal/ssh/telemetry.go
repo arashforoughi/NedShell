@@ -112,6 +112,58 @@ df -Pk / 2>/dev/null | tail -n 1 || true
 '`
 
 
+
+// CollectHostWithFallback collects telemetry from the real macOS/Windows host via SSH when running inside
+// a Docker Desktop / OrbStack / WSL2 VM, falling back to host-mount disk stats if SSH is not configured yet.
+func (m *TelemetryManager) CollectHostWithFallback(candidateHops []Hop) HostTelemetry {
+	if !IsContainerVMHost() {
+		return m.CollectLocal()
+	}
+
+	m.mu.Lock()
+	if m.localSample != nil && time.Since(m.localSampledAt) < 3*time.Second {
+		cached := *m.localSample
+		m.mu.Unlock()
+		return cached
+	}
+	m.mu.Unlock()
+
+	for _, hop := range candidateHops {
+		sample := m.Collect("__host_vm_bridge__", []Hop{hop})
+		if sample.Supported {
+			m.mu.Lock()
+			m.localSample = &sample
+			m.localSampledAt = time.Now()
+			m.mu.Unlock()
+			return sample
+		}
+	}
+
+	// Fallback: inspect host-mounted disk (/host_mnt/Users or /host_mnt/c) instead of the tiny Linux VM tmpfs /
+	base := m.CollectLocal()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	diskProbe := "df -Pk /proc/1/root/host_mnt/Users /proc/1/root/host_mnt/c /proc/1/root/Users /host_mnt/Users /host_mnt/c 2>/dev/null | awk 'NR>1 {print $0; exit}'"
+	if out, err := exec.CommandContext(ctx, "/bin/sh", "-c", diskProbe).Output(); err == nil {
+		fields := strings.Fields(strings.TrimSpace(string(out)))
+		if len(fields) >= 5 {
+			if totalKB, errT := strconv.ParseUint(fields[1], 10, 64); errT == nil && totalKB > 0 {
+				if usedKB, errU := strconv.ParseUint(fields[2], 10, 64); errU == nil {
+					base.DiskTotalBytes = totalKB * 1024
+					base.DiskUsedBytes = usedKB * 1024
+					base.DiskPercent = (float64(usedKB) / float64(totalKB)) * 100
+				}
+			}
+		}
+	}
+
+	m.mu.Lock()
+	m.localSample = &base
+	m.localSampledAt = time.Now()
+	m.mu.Unlock()
+	return base
+}
+
 func (m *TelemetryManager) CollectLocal() HostTelemetry {
 	m.mu.Lock()
 	if m.localSample != nil && time.Since(m.localSampledAt) < 3*time.Second {

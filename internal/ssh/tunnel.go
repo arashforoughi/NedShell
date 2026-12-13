@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/arashforoughi/NedShell/internal/model"
@@ -15,30 +16,79 @@ import (
 )
 
 type TunnelRuntime struct {
-	Running   bool   `json:"running"`
-	LastError string `json:"last_error,omitempty"`
+	Running        bool   `json:"running"`
+	Reconnecting   bool   `json:"reconnecting,omitempty"`
+	ReconnectCount int    `json:"reconnect_count,omitempty"`
+	ActiveConns    int64  `json:"active_conns"`
+	BytesTx        int64  `json:"bytes_tx"`
+	BytesRx        int64  `json:"bytes_rx"`
+	StartedAt      string `json:"started_at,omitempty"`
+	LastError      string `json:"last_error,omitempty"`
+	Error          string `json:"error,omitempty"`
 }
 
-type activeTunnel struct {
-	rule      model.TunnelRule
-	sshClient *gossh.Client
-	listener  net.Listener
-	cleanup   func()
-	done      chan struct{}
+type supervisedTunnel struct {
+	mu             sync.Mutex
+	rule           model.TunnelRule
+	resolveHops    func() ([]Hop, error)
+	stopCh         chan struct{}
+	stopOnce       sync.Once
+	sshClient      *gossh.Client
+	listener       net.Listener
+	cleanup        func()
+	running        bool
+	reconnecting   bool
+	reconnectCount int
+	startedAt      time.Time
+	lastError      string
+	activeConns    atomic.Int64
+	bytesTx        atomic.Int64
+	bytesRx        atomic.Int64
+}
+
+func (st *supervisedTunnel) requestStop() {
+	st.stopOnce.Do(func() {
+		close(st.stopCh)
+	})
+	st.mu.Lock()
+	l := st.listener
+	cl := st.cleanup
+	st.listener = nil
+	st.cleanup = nil
+	st.sshClient = nil
+	st.running = false
+	st.reconnecting = false
+	st.mu.Unlock()
+
+	if l != nil {
+		_ = l.Close()
+	}
+	if cl != nil {
+		cl()
+	}
+}
+
+func (st *supervisedTunnel) isStopped() bool {
+	select {
+	case <-st.stopCh:
+		return true
+	default:
+		return false
+	}
 }
 
 type TunnelManager struct {
 	mu              sync.Mutex
-	dataDir         string
-	active          map[string]*activeTunnel
+	bindAddr        string
+	tunnels         map[string]*supervisedTunnel
 	lastErr         map[string]string
 	hostKeyCallback gossh.HostKeyCallback
 }
 
-func NewTunnelManager(dataDir string, hostKeyCallback gossh.HostKeyCallback) *TunnelManager {
+func NewTunnelManager(bindAddr string, hostKeyCallback gossh.HostKeyCallback) *TunnelManager {
 	return &TunnelManager{
-		dataDir:         dataDir,
-		active:          make(map[string]*activeTunnel),
+		bindAddr:        strings.TrimSpace(bindAddr),
+		tunnels:         make(map[string]*supervisedTunnel),
 		lastErr:         make(map[string]string),
 		hostKeyCallback: hostKeyCallback,
 	}
@@ -46,19 +96,47 @@ func NewTunnelManager(dataDir string, hostKeyCallback gossh.HostKeyCallback) *Tu
 
 func (m *TunnelManager) Status(id string) TunnelRuntime {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	_, running := m.active[id]
-	return TunnelRuntime{
-		Running:   running,
-		LastError: m.lastErr[id],
+	st, ok := m.tunnels[id]
+	fallbackErr := m.lastErr[id]
+	m.mu.Unlock()
+
+	if !ok {
+		return TunnelRuntime{
+			Running:   false,
+			LastError: fallbackErr,
+			Error:     fallbackErr,
+		}
 	}
+
+	st.mu.Lock()
+	rt := TunnelRuntime{
+		Running:        st.running,
+		Reconnecting:   st.reconnecting,
+		ReconnectCount: st.reconnectCount,
+		ActiveConns:    st.activeConns.Load(),
+		BytesTx:        st.bytesTx.Load(),
+		BytesRx:        st.bytesRx.Load(),
+		LastError:      st.lastError,
+		Error:          st.lastError,
+	}
+	if !st.startedAt.IsZero() && st.running {
+		rt.StartedAt = st.startedAt.UTC().Format(time.RFC3339)
+	}
+	st.mu.Unlock()
+	return rt
 }
 
 func (m *TunnelManager) IsRunning(id string) bool {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	_, ok := m.active[id]
-	return ok
+	st, ok := m.tunnels[id]
+	m.mu.Unlock()
+	if !ok {
+		return false
+	}
+	st.mu.Lock()
+	active := st.running || st.reconnecting
+	st.mu.Unlock()
+	return active
 }
 
 func (m *TunnelManager) setError(id string, err error) {
@@ -72,171 +150,334 @@ func (m *TunnelManager) setError(id string, err error) {
 
 func (m *TunnelManager) Stop(id string) {
 	m.mu.Lock()
-	at, ok := m.active[id]
+	st, ok := m.tunnels[id]
 	if ok {
-		delete(m.active, id)
+		delete(m.tunnels, id)
 	}
 	m.mu.Unlock()
 
 	if ok {
-		close(at.done)
-		if at.listener != nil {
-			_ = at.listener.Close()
-		}
-		if at.cleanup != nil {
-			at.cleanup()
-		}
+		st.requestStop()
 	}
 }
 
 func (m *TunnelManager) StopAll() {
 	m.mu.Lock()
-	ids := make([]string, 0, len(m.active))
-	for id := range m.active {
-		ids = append(ids, id)
+	list := make([]*supervisedTunnel, 0, len(m.tunnels))
+	for id, st := range m.tunnels {
+		list = append(list, st)
+		delete(m.tunnels, id)
 	}
 	m.mu.Unlock()
 
-	for _, id := range ids {
-		m.Stop(id)
+	for _, st := range list {
+		st.requestStop()
 	}
 }
 
 func (m *TunnelManager) Start(rule model.TunnelRule, hops []Hop) error {
+	return m.StartSupervised(rule, func() ([]Hop, error) {
+		return hops, nil
+	})
+}
+
+func (m *TunnelManager) StartSupervised(rule model.TunnelRule, resolveHops func() ([]Hop, error)) error {
 	m.mu.Lock()
-	if _, exists := m.active[rule.ID]; exists {
-		m.mu.Unlock()
-		return nil
+	if existing, exists := m.tunnels[rule.ID]; exists {
+		existing.mu.Lock()
+		active := existing.running || existing.reconnecting
+		existing.mu.Unlock()
+		if active {
+			m.mu.Unlock()
+			return nil
+		}
+		delete(m.tunnels, rule.ID)
 	}
 	delete(m.lastErr, rule.ID)
 	m.mu.Unlock()
 
-	sshClient, cleanup, err := DialChain(hops, m.hostKeyCallback)
-	if err != nil {
+	st := &supervisedTunnel{
+		rule:        rule,
+		resolveHops: resolveHops,
+		stopCh:      make(chan struct{}),
+	}
+
+	if err := m.establish(st); err != nil {
 		m.setError(rule.ID, err)
 		return err
 	}
 
+	m.mu.Lock()
+	if _, exists := m.tunnels[rule.ID]; exists {
+		m.mu.Unlock()
+		st.requestStop()
+		return nil
+	}
+	m.tunnels[rule.ID] = st
+	m.mu.Unlock()
+
+	go m.superviseLoop(st)
+	return nil
+}
+
+func (m *TunnelManager) establish(st *supervisedTunnel) error {
+	hops, err := st.resolveHops()
+	if err != nil {
+		return err
+	}
+
+	sshClient, cleanup, err := DialChain(hops, m.hostKeyCallback)
+	if err != nil {
+		return err
+	}
+
 	var listener net.Listener
-	switch rule.Type {
+	switch st.rule.Type {
 	case "local", "socks5":
-		localBind := strings.TrimSpace(rule.LocalHost)
+		localBind := strings.TrimSpace(st.rule.LocalHost)
 		if localBind == "" {
 			localBind = "127.0.0.1"
 		}
-		listener, err = net.Listen("tcp", net.JoinHostPort(localBind, strconv.Itoa(rule.LocalPort)))
+		if m.bindAddr != "" && (localBind == "127.0.0.1" || localBind == "localhost") {
+			localBind = m.bindAddr
+		}
+		listener, err = net.Listen("tcp", net.JoinHostPort(localBind, strconv.Itoa(st.rule.LocalPort)))
 		if err != nil {
 			cleanup()
-			wrapped := fmt.Errorf("local listen failed: %w", err)
-			m.setError(rule.ID, wrapped)
-			return wrapped
+			return fmt.Errorf("local listen failed on %s:%d: %w", localBind, st.rule.LocalPort, err)
 		}
 
 	case "remote":
-		remoteBind := strings.TrimSpace(rule.RemoteHost)
+		remoteBind := strings.TrimSpace(st.rule.RemoteHost)
 		if remoteBind == "" {
 			remoteBind = "127.0.0.1"
 		}
-		listener, err = sshClient.Listen("tcp", net.JoinHostPort(remoteBind, strconv.Itoa(rule.RemotePort)))
+		listener, err = sshClient.Listen("tcp", net.JoinHostPort(remoteBind, strconv.Itoa(st.rule.RemotePort)))
 		if err != nil {
 			cleanup()
-			wrapped := fmt.Errorf("remote listen failed on %s:%d: %w", remoteBind, rule.RemotePort, err)
-			m.setError(rule.ID, wrapped)
-			return wrapped
+			return fmt.Errorf("remote listen failed on %s:%d: %w", remoteBind, st.rule.RemotePort, err)
 		}
 
 	default:
 		cleanup()
-		wrapped := fmt.Errorf("unsupported tunnel type %q", rule.Type)
-		m.setError(rule.ID, wrapped)
-		return wrapped
+		return fmt.Errorf("unsupported tunnel type %q", st.rule.Type)
 	}
 
-	at := &activeTunnel{
-		rule:      rule,
-		sshClient: sshClient,
-		listener:  listener,
-		cleanup:   cleanup,
-		done:      make(chan struct{}),
-	}
-
-	m.mu.Lock()
-	if _, exists := m.active[rule.ID]; exists {
-		m.mu.Unlock()
+	if st.isStopped() {
 		_ = listener.Close()
 		cleanup()
-		return nil
+		return fmt.Errorf("tunnel stopped")
 	}
-	m.active[rule.ID] = at
+
+	st.mu.Lock()
+	st.sshClient = sshClient
+	st.listener = listener
+	st.cleanup = cleanup
+	st.running = true
+	st.reconnecting = false
+	st.startedAt = time.Now()
+	st.lastError = ""
+	st.mu.Unlock()
+
+	m.mu.Lock()
+	delete(m.lastErr, st.rule.ID)
 	m.mu.Unlock()
 
-	go m.keepaliveLoop(at)
-	go m.acceptLoop(at)
 	return nil
 }
 
-func (m *TunnelManager) keepaliveLoop(at *activeTunnel) {
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
+func (m *TunnelManager) superviseLoop(st *supervisedTunnel) {
+	backoff := 2 * time.Second
+	const maxBackoff = 30 * time.Second
+
 	for {
+		st.mu.Lock()
+		sshClient := st.sshClient
+		listener := st.listener
+		cleanup := st.cleanup
+		st.mu.Unlock()
+
+		sessionDone := make(chan struct{})
+		errCh := make(chan error, 3)
+
+		// 1. Accept incoming forwarded connections
+		go func() {
+			for {
+				conn, err := listener.Accept()
+				if err != nil {
+					select {
+					case errCh <- err:
+					default:
+					}
+					return
+				}
+				switch st.rule.Type {
+				case "local":
+					go handleLocalForward(st, conn, sshClient, st.rule.RemoteHost, st.rule.RemotePort)
+				case "socks5":
+					go handleSocks5Forward(st, conn, sshClient)
+				case "remote":
+					localHost := strings.TrimSpace(st.rule.LocalHost)
+					if localHost == "" {
+						localHost = "127.0.0.1"
+					}
+					go handleRemoteForward(st, conn, localHost, st.rule.LocalPort)
+				}
+			}
+		}()
+
+		// 2. Watch SSH transport EOF / network drop immediately
+		go func() {
+			err := sshClient.Wait()
+			if err == nil {
+				err = fmt.Errorf("upstream SSH connection closed")
+			}
+			select {
+			case errCh <- err:
+			default:
+			}
+		}()
+
+		// 3. Periodic SSH keepalive probe
+		go func() {
+			ticker := time.NewTicker(20 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-sessionDone:
+					return
+				case <-st.stopCh:
+					return
+				case <-ticker.C:
+					_, _, err := sshClient.SendRequest("keepalive@openssh.com", true, nil)
+					if err != nil {
+						select {
+						case errCh <- fmt.Errorf("keepalive failed: %w", err):
+						default:
+						}
+						return
+					}
+				}
+			}
+		}()
+
+		var disconnectErr error
 		select {
-		case <-at.done:
+		case <-st.stopCh:
+			close(sessionDone)
 			return
-		case <-ticker.C:
-			_, _, err := at.sshClient.SendRequest("keepalive@openssh.com", true, nil)
-			if err != nil {
-				m.setError(at.rule.ID, err)
-				m.Stop(at.rule.ID)
+		case disconnectErr = <-errCh:
+			close(sessionDone)
+		}
+
+		if listener != nil {
+			_ = listener.Close()
+		}
+		if cleanup != nil {
+			cleanup()
+		}
+
+		if st.isStopped() {
+			return
+		}
+
+		errMsg := "connection lost"
+		if disconnectErr != nil {
+			errMsg = disconnectErr.Error()
+		}
+
+		if !st.rule.AutoReconnect {
+			st.mu.Lock()
+			st.running = false
+			st.reconnecting = false
+			st.lastError = errMsg
+			st.sshClient = nil
+			st.listener = nil
+			st.cleanup = nil
+			st.mu.Unlock()
+
+			m.mu.Lock()
+			m.lastErr[st.rule.ID] = errMsg
+			if m.tunnels[st.rule.ID] == st {
+				delete(m.tunnels, st.rule.ID)
+			}
+			m.mu.Unlock()
+			return
+		}
+
+		st.mu.Lock()
+		st.running = false
+		st.reconnecting = true
+		st.lastError = errMsg
+		st.sshClient = nil
+		st.listener = nil
+		st.cleanup = nil
+		st.mu.Unlock()
+
+		m.mu.Lock()
+		m.lastErr[st.rule.ID] = errMsg
+		m.mu.Unlock()
+
+		// Exponential backoff reconnect loop until Stop() is called or connection recovers
+		for {
+			select {
+			case <-st.stopCh:
 				return
+			case <-time.After(backoff):
 			}
+
+			if err := m.establish(st); err != nil {
+				st.mu.Lock()
+				st.lastError = err.Error()
+				st.mu.Unlock()
+				m.setError(st.rule.ID, err)
+
+				backoff *= 2
+				if backoff > maxBackoff {
+					backoff = maxBackoff
+				}
+				continue
+			}
+
+			st.mu.Lock()
+			st.reconnectCount++
+			st.mu.Unlock()
+			backoff = 2 * time.Second
+			break
 		}
 	}
 }
 
-func (m *TunnelManager) acceptLoop(at *activeTunnel) {
-	defer m.Stop(at.rule.ID)
-	for {
-		conn, err := at.listener.Accept()
-		if err != nil {
-			return
-		}
-		switch at.rule.Type {
-		case "local":
-			go handleLocalForward(conn, at.sshClient, at.rule.RemoteHost, at.rule.RemotePort)
-		case "socks5":
-			go handleSocks5Forward(conn, at.sshClient)
-		case "remote":
-			localHost := strings.TrimSpace(at.rule.LocalHost)
-			if localHost == "" {
-				localHost = "127.0.0.1"
-			}
-			go handleRemoteForward(conn, localHost, at.rule.LocalPort)
-		}
-	}
-}
-
-func handleLocalForward(localConn net.Conn, client *gossh.Client, remoteHost string, remotePort int) {
+func handleLocalForward(st *supervisedTunnel, localConn net.Conn, client *gossh.Client, remoteHost string, remotePort int) {
 	defer localConn.Close()
+	st.activeConns.Add(1)
+	defer st.activeConns.Add(-1)
+
 	remoteConn, err := client.Dial("tcp", net.JoinHostPort(remoteHost, strconv.Itoa(remotePort)))
 	if err != nil {
 		return
 	}
 	defer remoteConn.Close()
-	bridgeConns(localConn, remoteConn)
+	bridgeConns(localConn, remoteConn, &st.bytesTx, &st.bytesRx)
 }
 
-func handleRemoteForward(remoteConn net.Conn, localHost string, localPort int) {
+func handleRemoteForward(st *supervisedTunnel, remoteConn net.Conn, localHost string, localPort int) {
 	defer remoteConn.Close()
+	st.activeConns.Add(1)
+	defer st.activeConns.Add(-1)
+
 	localConn, err := net.DialTimeout("tcp", net.JoinHostPort(localHost, strconv.Itoa(localPort)), 10*time.Second)
 	if err != nil {
 		return
 	}
 	defer localConn.Close()
-	bridgeConns(remoteConn, localConn)
+	bridgeConns(remoteConn, localConn, &st.bytesRx, &st.bytesTx)
 }
 
-func handleSocks5Forward(clientConn net.Conn, sshClient *gossh.Client) {
+func handleSocks5Forward(st *supervisedTunnel, clientConn net.Conn, sshClient *gossh.Client) {
 	defer clientConn.Close()
+	st.activeConns.Add(1)
+	defer st.activeConns.Add(-1)
 
 	header := make([]byte, 2)
 	if _, err := io.ReadFull(clientConn, header); err != nil || header[0] != 0x05 {
@@ -302,17 +543,30 @@ func handleSocks5Forward(clientConn net.Conn, sshClient *gossh.Client) {
 		return
 	}
 
-	bridgeConns(clientConn, remoteConn)
+	bridgeConns(clientConn, remoteConn, &st.bytesTx, &st.bytesRx)
 }
 
-func bridgeConns(a, b net.Conn) {
+type atomicCountWriter struct {
+	w       io.Writer
+	counter *atomic.Int64
+}
+
+func (c atomicCountWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	if n > 0 && c.counter != nil {
+		c.counter.Add(int64(n))
+	}
+	return n, err
+}
+
+func bridgeConns(clientConn, remoteConn net.Conn, txCounter, rxCounter *atomic.Int64) {
 	done := make(chan struct{}, 2)
 	go func() {
-		_, _ = io.Copy(a, b)
+		_, _ = io.Copy(atomicCountWriter{w: remoteConn, counter: txCounter}, clientConn)
 		done <- struct{}{}
 	}()
 	go func() {
-		_, _ = io.Copy(b, a)
+		_, _ = io.Copy(atomicCountWriter{w: clientConn, counter: rxCounter}, remoteConn)
 		done <- struct{}{}
 	}()
 	<-done

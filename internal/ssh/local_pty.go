@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,6 +47,17 @@ func IsLocalPTYEnabled() bool {
 
 // ResolveLocalShell picks the best interactive shell available on the local machine.
 func ResolveLocalShell() string {
+	if runtime.GOOS == "windows" {
+		for _, c := range []string{strings.TrimSpace(os.Getenv("COMSPEC")), "pwsh.exe", "powershell.exe", "cmd.exe"} {
+			if c == "" {
+				continue
+			}
+			if p, err := exec.LookPath(c); err == nil {
+				return p
+			}
+		}
+		return "cmd.exe"
+	}
 	candidates := []string{
 		strings.TrimSpace(os.Getenv("SHELL")),
 		"/bin/zsh",
@@ -64,7 +76,7 @@ func ResolveLocalShell() string {
 }
 
 func buildLocalShellCommand() *exec.Cmd {
-	if canEnterHostNamespace() {
+	if canEnterHostNamespace() && !IsContainerVMHost() {
 		_, _, targetUser := HostTargetConfig()
 		script := `TARGET_USER="$1"
 if [ -n "$TARGET_USER" ] && id -u "$TARGET_USER" >/dev/null 2>&1; then
@@ -97,7 +109,7 @@ exec /bin/sh -l`
 }
 
 func runLocalOrHostCommand(args ...string) ([]byte, error) {
-	if canEnterHostNamespace() {
+	if canEnterHostNamespace() && !IsContainerVMHost() {
 		_, _, targetUser := HostTargetConfig()
 		nsArgs := []string{"-t", "1", "-m", "-u", "-i", "-n", "-p"}
 		if targetUser != "" {

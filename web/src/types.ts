@@ -19,6 +19,7 @@ export interface Session {
   credential_id: string;
   jump_host_ids?: string[];
   tags?: string[];
+  favorite?: boolean;
 }
 
 export interface SessionsResponse {
@@ -106,14 +107,18 @@ export interface TunnelRule {
   remote_host?: string;
   remote_port?: number;
   auto_start?: boolean;
+  auto_reconnect?: boolean;
 }
 
 export interface TunnelItem extends TunnelRule {
   running: boolean;
+  reconnecting?: boolean;
+  reconnect_count?: number;
   active_conns: number;
   bytes_tx: number;
   bytes_rx: number;
   started_at?: string;
+  last_error?: string;
   error?: string;
 }
 
@@ -247,3 +252,4 @@ export interface TmuxSessionsResponse {
   sessions: TmuxSession[];
   error?: string;
 }
+

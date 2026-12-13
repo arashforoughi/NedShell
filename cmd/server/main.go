@@ -118,11 +118,10 @@ func main() {
 			if !rule.AutoStart || tunnelMgr.IsRunning(rule.ID) {
 				continue
 			}
-			hops, err := store.ResolveHopsPassive(rule.SessionID)
-			if err != nil {
-				continue
-			}
-			_ = tunnelMgr.Start(rule, hops)
+			rCopy := rule
+			_ = tunnelMgr.StartSupervised(rCopy, func() ([]ssh.Hop, error) {
+				return store.ResolveHopsPassive(rCopy.SessionID)
+			})
 		}
 	}
 
@@ -505,12 +504,16 @@ func main() {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("name, session_id, and valid local_port are required"))
 			return
 		}
-		if rule.Type != "local" && rule.Type != "socks5" {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("type must be 'local' or 'socks5'"))
+		if rule.Type != "local" && rule.Type != "remote" && rule.Type != "socks5" {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("type must be 'local', 'remote', or 'socks5'"))
 			return
 		}
 		if rule.Type == "local" && (strings.TrimSpace(rule.RemoteHost) == "" || rule.RemotePort < 1 || rule.RemotePort > 65535) {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("remote_host and valid remote_port are required for local tunnels"))
+			return
+		}
+		if rule.Type == "remote" && (rule.RemotePort < 1 || rule.RemotePort > 65535) {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("valid remote_port is required for remote tunnels"))
 			return
 		}
 		if rule.ID == "" {
@@ -550,12 +553,10 @@ func main() {
 			writeErr(w, http.StatusNotFound, fmt.Errorf("tunnel rule not found"))
 			return
 		}
-		hops, err := store.ResolveHops(targetRule.SessionID)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		if err := tunnelMgr.Start(*targetRule, hops); err != nil {
+		ruleCopy := *targetRule
+		if err := tunnelMgr.StartSupervised(ruleCopy, func() ([]ssh.Hop, error) {
+			return store.ResolveHops(ruleCopy.SessionID)
+		}); err != nil {
 			writeErr(w, http.StatusBadGateway, err)
 			return
 		}
@@ -730,6 +731,16 @@ func main() {
 
 	// --- Interactive Localhost PTY Terminal ---
 	mux.HandleFunc("GET /api/ws/local", func(w http.ResponseWriter, r *http.Request) {
+		if ssh.IsContainerVMHost() {
+			host, port, username := ssh.HostTargetConfig()
+			targetLabel := fmt.Sprintf("%s@%s:%d", username, host, port)
+			candidates, buildErr := store.BuildHostMachineHops("Localhost", host, port, username)
+			auditLog.Record("host", "session.connect", targetLabel, "desktop-vm-host", "ok")
+			startedAt := time.Now()
+			ssh.ServeHostTerminalWS(w, r, candidates, buildErr, knownHosts.Verify, allowedOrigins, termRegistry, store.Touch)
+			auditLog.Record("host", "session.disconnect", targetLabel, fmt.Sprintf("duration=%s", time.Since(startedAt).Round(time.Second)), "ok")
+			return
+		}
 		shellPath := ssh.ResolveLocalShell()
 		auditLog.Record("local", "session.connect", shellPath, "local-pty", "ok")
 		startedAt := time.Now()
@@ -752,6 +763,12 @@ func main() {
 	mux.HandleFunc("GET /api/telemetry/{id}", func(w http.ResponseWriter, r *http.Request) {
 		sessionID := r.PathValue("id")
 		if sessionID == "__local__" || sessionID == "__host__" {
+			if ssh.IsContainerVMHost() {
+				host, port, username := ssh.HostTargetConfig()
+				cands, _ := store.BuildHostMachineHops("Localhost", host, port, username)
+				writeJSON(w, http.StatusOK, telemetryMgr.CollectHostWithFallback(cands))
+				return
+			}
 			writeJSON(w, http.StatusOK, telemetryMgr.CollectLocal())
 			return
 		}
@@ -767,6 +784,16 @@ func main() {
 	mux.HandleFunc("GET /api/tmux/{id}/sessions", func(w http.ResponseWriter, r *http.Request) {
 		sessionID := r.PathValue("id")
 		if sessionID == "__local__" {
+			if ssh.IsContainerVMHost() {
+				host, port, username := ssh.HostTargetConfig()
+				cands, err := store.BuildHostMachineHops("Localhost", host, port, username)
+				if err != nil || len(cands) == 0 {
+					writeJSON(w, http.StatusOK, ssh.TmuxSessionsResult{Installed: true})
+					return
+				}
+				writeJSON(w, http.StatusOK, ssh.ListTmuxSessions([]ssh.Hop{cands[0]}, knownHosts.Verify))
+				return
+			}
 			writeJSON(w, http.StatusOK, ssh.ListLocalTmuxSessions())
 			return
 		}

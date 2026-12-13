@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { Activity,
   ArrowLeftRight,
   Bell,
+  CheckSquare,
   ChevronDown,
   ChevronRight,
   Circle,
@@ -20,10 +21,13 @@ import { Activity,
   FolderOpen,
   HardDrive,
   KeyRound,
+  Layers,
   LayoutGrid,
   Lock,
   LogOut,
   Menu,
+  MinusSquare,
+  MoreVertical,
   Palette,
   PanelLeft,
   PanelLeftClose,
@@ -40,6 +44,7 @@ import { Activity,
   Server,
   ShieldCheck,
   Square,
+  Star,
   Terminal as TerminalIcon,
   Trash2,
   X,
@@ -174,7 +179,7 @@ function loadPinnedToolbar(): ToolbarItemId[] {
 
 function maxPanesForLayout(mode: LayoutMode): number {
   if (mode === 'single') return 1;
-  if (mode === 'grid') return 4;
+  if (mode === 'grid') return Number.POSITIVE_INFINITY;
   return 2;
 }
 
@@ -182,12 +187,13 @@ function getSlotStyle(
   mode: LayoutMode,
   slotIndex: number,
   colSplitPct: number,
-  rowSplitPct: number
+  rowSplitPct: number,
+  totalVisible = 2
 ): CSSProperties {
-  if (mode === 'single') {
+  if (mode === 'single' || totalVisible <= 1) {
     return { position: 'absolute', inset: 0 };
   }
-  if (mode === 'cols') {
+  if (mode === 'cols' || (mode === 'grid' && totalVisible === 2)) {
     return slotIndex === 0
       ? {
           position: 'absolute',
@@ -222,14 +228,35 @@ function getSlotStyle(
         };
   }
 
-  const isLeft = slotIndex === 0 || slotIndex === 2;
-  const isTop = slotIndex === 0 || slotIndex === 1;
+  if (totalVisible <= 4) {
+    const isLeft = slotIndex === 0 || slotIndex === 2;
+    const isTop = slotIndex === 0 || slotIndex === 1;
+    return {
+      position: 'absolute',
+      ...(isTop ? { top: 0 } : { bottom: 0 }),
+      ...(isLeft ? { left: 0 } : { right: 0 }),
+      width: `calc(${isLeft ? colSplitPct : 100 - colSplitPct}% - 3px)`,
+      height: `calc(${isTop ? rowSplitPct : 100 - rowSplitPct}% - 3px)`,
+    };
+  }
+
+  const cols = Math.ceil(Math.sqrt(totalVisible));
+  const rows = Math.ceil(totalVisible / cols);
+  const col = slotIndex % cols;
+  const row = Math.floor(slotIndex / cols);
+  const colWidthPct = 100 / cols;
+  const rowHeightPct = 100 / rows;
+  const leftPad = col > 0 ? 1 : 0;
+  const rightPad = col < cols - 1 ? 1 : 0;
+  const topPad = row > 0 ? 1 : 0;
+  const bottomPad = row < rows - 1 ? 1 : 0;
+
   return {
     position: 'absolute',
-    ...(isTop ? { top: 0 } : { bottom: 0 }),
-    ...(isLeft ? { left: 0 } : { right: 0 }),
-    width: `calc(${isLeft ? colSplitPct : 100 - colSplitPct}% - 3px)`,
-    height: `calc(${isTop ? rowSplitPct : 100 - rowSplitPct}% - 3px)`,
+    left: `calc(${col * colWidthPct}% + ${leftPad}px)`,
+    top: `calc(${row * rowHeightPct}% + ${topPad}px)`,
+    width: `calc(${colWidthPct}% - ${leftPad + rightPad}px)`,
+    height: `calc(${rowHeightPct}% - ${topPad + bottomPad}px)`,
   };
 }
 
@@ -325,6 +352,30 @@ export default function App() {
   const [showVaultModal, setShowVaultModal] = useState(false);
   const [showKnownHosts, setShowKnownHosts] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
+  const [selectedSessionIds, setSelectedSessionIds] = useState<string[]>([]);
+  const [multiSelectMode, setMultiSelectMode] = useState(false);
+  const [favoritesCollapsed, setFavoritesCollapsed] = useState(false);
+  const [openSessionMenuId, setOpenSessionMenuId] = useState<string | null>(null);
+  const [sessionMenuUpward, setSessionMenuUpward] = useState(false);
+
+  useEffect(() => {
+    if (!openSessionMenuId) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest("[data-session-menu]")) {
+        setOpenSessionMenuId(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenSessionMenuId(null);
+    };
+    window.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openSessionMenuId]);
   const [editingSession, setEditingSession] = useState<Session | null | undefined>(undefined);
   const [toast, setToast] = useState('');
 
@@ -662,6 +713,53 @@ export default function App() {
     });
   };
 
+  const toggleSessionSelection = (sessionId: string) => {
+    setSelectedSessionIds((prev) =>
+      prev.includes(sessionId) ? prev.filter((id) => id !== sessionId) : [...prev, sessionId]
+    );
+  };
+
+  const toggleFolderSelection = (folderSessions: Session[]) => {
+    const folderIds = folderSessions.map((s) => s.id);
+    if (folderIds.length === 0) return;
+    const allSelected = folderIds.every((id) => selectedSessionIds.includes(id));
+    if (allSelected) {
+      setSelectedSessionIds((prev) => prev.filter((id) => !folderIds.includes(id)));
+    } else {
+      setSelectedSessionIds((prev) => Array.from(new Set([...prev, ...folderIds])));
+    }
+  };
+
+  const openClusterSessions = (targetSessions: Session[], enableBroadcast = true) => {
+    if (targetSessions.length === 0) return;
+    const stamp = Date.now();
+    const newTabs = targetSessions.map((session, idx) => ({
+      tabId: `${session.id}_${stamp}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+      session,
+    }));
+    const newTabIds = newTabs.map((t) => t.tabId);
+
+    setTabs((prev) => [...prev, ...newTabs]);
+    setActiveTabId(newTabs[0].tabId);
+    setLayoutMode(newTabs.length > 1 ? 'grid' : 'single');
+    setPaneTabIds(newTabIds);
+    setBroadcastMode(enableBroadcast && newTabs.length > 1);
+    setSelectedSessionIds([]);
+    setMultiSelectMode(false);
+
+    if (!sidebarPinned) {
+      updateSidebarOpen(false);
+    }
+
+    if (newTabs.length > 1) {
+      notify(
+        `Opened ${newTabs.length} sessions in Cluster Grid${
+          enableBroadcast ? ' (Broadcast ON)' : ''
+        }`
+      );
+    }
+  };
+
   const openHostTerminal = (_splitPane = false) => {
     openSessionTab({
       id: '__local__',
@@ -846,22 +944,31 @@ export default function App() {
     window.addEventListener('mouseup', onUp);
   };
 
+  const broadcastTargetIds = useMemo(() => {
+    if (layoutMode === 'single') {
+      return tabs.map((t) => t.tabId);
+    }
+    const valid = paneTabIds.filter((id) => tabs.some((t) => t.tabId === id));
+    if (valid.length === 0 && activeTabId) return [activeTabId];
+    return valid;
+  }, [layoutMode, paneTabIds, activeTabId, tabs]);
+
   const broadcastData = useCallback(
     (raw: string) => {
-      for (const t of tabs) {
-        tabRefs.current[t.tabId]?.sendRaw(raw);
+      for (const id of broadcastTargetIds) {
+        tabRefs.current[id]?.sendRaw(raw);
       }
     },
-    [tabs]
+    [broadcastTargetIds]
   );
 
   const executeResolvedSnippet = (command: string, autoEnter: boolean, label: string) => {
     const normalized = command.replace(/\r?\n/g, '\r');
     const payload = autoEnter ? normalized + '\r' : normalized;
 
-    if (broadcastMode && tabs.length > 0) {
+    if (broadcastMode && broadcastTargetIds.length > 0) {
       broadcastData(payload);
-      notify(`Broadcast "${label}" to ${tabs.length} tabs`);
+      notify(`Broadcast "${label}" to ${broadcastTargetIds.length} ${isSplit ? 'panes' : 'tabs'}`);
     } else if (activeTabId) {
       tabRefs.current[activeTabId]?.sendRaw(payload);
       tabRefs.current[activeTabId]?.focus();
@@ -1240,6 +1347,17 @@ export default function App() {
     return groups;
   }, [sessions, search]);
 
+  const favoriteSessions = useMemo(() => {
+    const q = search.toLowerCase();
+    return sessions.filter(
+      (s) =>
+        !!s.favorite &&
+        (s.name.toLowerCase().includes(q) ||
+          s.host.toLowerCase().includes(q) ||
+          (s.folder_id || '').toLowerCase().includes(q))
+    );
+  }, [sessions, search]);
+
   const activeTunnelCount = tunnels.filter((t) => t.running).length;
   const isSearching = search.trim().length > 0;
   const isSplit = layoutMode !== 'single';
@@ -1256,12 +1374,18 @@ export default function App() {
 
   const emptySlots = useMemo(() => {
     if (!isSplit) return [];
+    const targetCount = layoutMode === 'grid' ? Math.min(2, totalSlots) : totalSlots;
     const slots: number[] = [];
-    for (let i = visiblePaneIds.length; i < totalSlots; i++) {
+    for (let i = visiblePaneIds.length; i < targetCount; i++) {
       slots.push(i);
     }
     return slots;
-  }, [isSplit, visiblePaneIds.length, totalSlots]);
+  }, [isSplit, layoutMode, visiblePaneIds.length, totalSlots]);
+
+  const validSelectedSessions = useMemo(() => {
+    const validSet = new Set(selectedSessionIds);
+    return sessions.filter((s) => validSet.has(s.id));
+  }, [sessions, selectedSessionIds]);
 
   const unassignedTabs = useMemo(
     () => tabs.filter((t) => !visiblePaneIds.includes(t.tabId)),
@@ -1571,6 +1695,24 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [showToolsMenu, tabContextMenu]);
 
+  const handleToggleFavorite = async (sess: Session) => {
+    const nextFav = !sess.favorite;
+    try {
+      await api.saveSession({
+        ...sess,
+        favorite: nextFav,
+      });
+      await refreshAll();
+      notify(
+        nextFav
+          ? `Pinned "${sess.name}" to Favorites`
+          : `Removed "${sess.name}" from Favorites`
+      );
+    } catch (err) {
+      notify(`Failed to update favorite: ${(err as Error).message}`);
+    }
+  };
+
   const handleDuplicateSession = async (sess: Session) => {
     try {
       const existingNames = new Set(sessions.map((s) => s.name));
@@ -1584,6 +1726,7 @@ export default function App() {
         ...sess,
         id: "",
         name: copyName,
+        favorite: false,
       });
       await refreshAll();
       notify(`Duplicated "${sess.name}" as "${copyName}"`);
@@ -1781,113 +1924,394 @@ export default function App() {
                 <FileUp className="h-3.5 w-3.5 shrink-0" />
                 <span>Import</span>
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMultiSelectMode((v) => {
+                    if (v) setSelectedSessionIds([]);
+                    return !v;
+                  });
+                }}
+                className={`flex shrink-0 items-center justify-center rounded-lg border px-2 py-1.5 text-[11px] font-medium transition-colors ${
+                  multiSelectMode || validSelectedSessions.length > 0
+                    ? 'border-indigo-500 bg-indigo-500/20 text-indigo-200'
+                    : 'border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
+                }`}
+                title="Multi-Select Servers to Open Together (cssh Cluster Mode)"
+              >
+                <CheckSquare className="h-3.5 w-3.5" />
+              </button>
             </div>
           </div>
 
           <div className="flex-1 overflow-y-auto p-2 space-y-2">
-            {Object.entries(groupedSessions).map(([folder, items]) => {
-              const isCollapsed = !isSearching && !!collapsedFolders[folder];
-              return (
-                <div key={folder}>
-                  <button
-                    type="button"
-                    onClick={() => toggleFolder(folder)}
-                    className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-400 hover:bg-slate-800/60 hover:text-slate-200 transition-colors"
+            {(() => {
+              const showCheckboxes = multiSelectMode || validSelectedSessions.length > 0;
+              const renderSessionRow = (sess: Session, menuKey: string, showFolderHint = false) => {
+                const customTags = parseSessionTags(sess.tags);
+                const isChecked = selectedSessionIds.includes(sess.id);
+                const isMenuOpen = openSessionMenuId === menuKey;
+                return (
+                  <div
+                    key={menuKey}
+                    className={`group relative flex items-center justify-between gap-1.5 rounded-lg px-2.5 py-2 cursor-pointer transition-colors ${
+                      isChecked
+                        ? 'bg-indigo-500/15 ring-1 ring-indigo-500/40'
+                        : isMenuOpen
+                        ? 'bg-slate-800/80'
+                        : 'hover:bg-slate-800/80'
+                    }`}
+                    onClick={() => {
+                      if (showCheckboxes) {
+                        toggleSessionSelection(sess.id);
+                      } else {
+                        openSessionTab(sess);
+                      }
+                    }}
                   >
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      {isCollapsed ? (
-                        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-                      ) : (
-                        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-                      )}
-                      {isCollapsed ? (
-                        <Folder className="h-3.5 w-3.5 shrink-0 text-indigo-400/80" />
-                      ) : (
-                        <FolderOpen className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
-                      )}
-                      <span className="truncate">{folder}</span>
-                    </div>
-                    <span className="ml-2 rounded bg-slate-800/90 px-1.5 py-0.2 text-[10px] font-mono text-slate-400">
-                      {items.length}
-                    </span>
-                  </button>
-
-                  {!isCollapsed && (
-                    <div className="mt-1 space-y-0.5 pl-2">
-                      {items.map((sess) => {
-                        const customTags = parseSessionTags(sess.tags);
-                        return (
-                          <div
-                            key={sess.id}
-                            className="group flex items-center justify-between rounded-lg px-2.5 py-2 hover:bg-slate-800/80 cursor-pointer"
-                            onClick={() => openSessionTab(sess)}
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <div className="relative shrink-0">
-                                <Server className="h-4 w-4 text-indigo-400" />
-                              </div>
-                              <div className="truncate">
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className="text-xs font-medium text-slate-200 truncate">
-                                    {sess.name}
-                                  </span>
-                                  {customTags.map((tag) => (
-                                    <span
-                                      key={tag.raw}
-                                      className={`shrink-0 rounded border px-1.5 py-0 text-[9px] font-medium ${tag.badgeClass}`}
-                                    >
-                                      {tag.label}
-                                    </span>
-                                  ))}
-                                </div>
-                                <div className="text-[11px] font-mono text-slate-500 truncate">
-                                  {sess.username}@{sess.host}
-                                  {sess.jump_host_ids?.length
-                                    ? ` (${sess.jump_host_ids.length} ${sess.jump_host_ids.length === 1 ? 'hop' : 'hops'})`
-                                    : ''}{sess.agent_forward ? ' • -A' : ''}
-                                </div>
-                              </div>
-                            </div>
-
-                            <div
-                              className="hidden group-hover:flex items-center gap-1"
-                              onClick={(e) => e.stopPropagation()}
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleSessionSelection(sess.id);
+                        }}
+                        className={`shrink-0 transition-opacity ${
+                          showCheckboxes || isChecked
+                            ? 'opacity-100'
+                            : 'opacity-0 group-hover:opacity-100'
+                        } ${isChecked ? 'text-indigo-400' : 'text-slate-500 hover:text-slate-200'}`}
+                        title="Select for multi-open"
+                      >
+                        {isChecked ? (
+                          <CheckSquare className="h-3.5 w-3.5" />
+                        ) : (
+                          <Square className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                      <div className="relative shrink-0">
+                        <Server className="h-4 w-4 text-indigo-400" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {sess.favorite && (
+                            <Star className="h-3 w-3 shrink-0 text-amber-400 fill-amber-400" />
+                          )}
+                          <span className="text-xs font-medium text-slate-200 truncate">
+                            {sess.name}
+                          </span>
+                          {customTags.map((tag) => (
+                            <span
+                              key={tag.raw}
+                              className={`shrink-0 rounded border px-1.5 py-0 text-[9px] font-medium leading-4 ${tag.badgeClass}`}
                             >
-                              <button
-                                onClick={() => setEditingSession(sess)}
-                                className="p-1 text-slate-400 hover:text-white"
-                                title="Edit"
-                              >
-                                <Edit2 className="h-3 w-3" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void handleDuplicateSession(sess)}
-                                className="rounded p-1 text-slate-400 hover:bg-slate-700 hover:text-cyan-300"
-                                title="Duplicate session"
-                              >
-                                <Copy className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                onClick={async () => {
-                                  await api.deleteSession(sess.id);
-                                  refreshAll();
-                                }}
-                                className="p-1 text-slate-400 hover:text-rose-400"
-                                title="Delete"
-                              >
-                                <Trash2 className="h-3 w-3" />
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
+                              {tag.label}
+                            </span>
+                          ))}
+                        </div>
+                        <div className="mt-0.5 text-[11px] font-mono text-slate-500 truncate">
+                          {sess.username}@{sess.host}
+                          {showFolderHint && sess.folder_id ? ` • ${sess.folder_id}` : ''}
+                          {sess.jump_host_ids?.length
+                            ? ` (${sess.jump_host_ids.length} ${sess.jump_host_ids.length === 1 ? 'hop' : 'hops'})`
+                            : ''}{sess.agent_forward ? ' • -A' : ''}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div
+                      data-session-menu="true"
+                      className="relative shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setSessionMenuUpward(rect.bottom > window.innerHeight - 175);
+                          setOpenSessionMenuId((prev) => (prev === menuKey ? null : menuKey));
+                        }}
+                        className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors ${
+                          isMenuOpen
+                            ? 'bg-slate-700 text-white opacity-100'
+                            : 'text-slate-400 opacity-50 group-hover:opacity-100 hover:bg-slate-700/80 hover:text-white'
+                        }`}
+                        title="Session actions"
+                        aria-label={`Actions for ${sess.name}`}
+                      >
+                        <MoreVertical className="h-3.5 w-3.5" />
+                      </button>
+
+                      {isMenuOpen && (
+                        <div
+                          className={`absolute right-0 z-50 w-44 rounded-lg border border-slate-700/90 bg-slate-900/98 p-1 text-xs shadow-xl shadow-black/80 backdrop-blur-md ${
+                            sessionMenuUpward ? 'bottom-7' : 'top-7'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpenSessionMenuId(null);
+                              void handleToggleFavorite(sess);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800"
+                          >
+                            <Star
+                              className={`h-3.5 w-3.5 ${
+                                sess.favorite
+                                  ? 'text-amber-400 fill-amber-400'
+                                  : 'text-amber-400'
+                              }`}
+                            />
+                            <span>{sess.favorite ? 'Unpin Favorite' : 'Pin to Favorites'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpenSessionMenuId(null);
+                              setEditingSession(sess);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800"
+                          >
+                            <Edit2 className="h-3.5 w-3.5 text-indigo-400" />
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpenSessionMenuId(null);
+                              void handleDuplicateSession(sess);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800"
+                          >
+                            <Copy className="h-3.5 w-3.5 text-cyan-400" />
+                            <span>Duplicate</span>
+                          </button>
+                          <div className="my-1 border-t border-slate-800" />
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setOpenSessionMenuId(null);
+                              await api.deleteSession(sess.id);
+                              refreshAll();
+                            }}
+                            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-rose-300 hover:bg-rose-500/15"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>Delete</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              };
+
+              const isFavCollapsed = !isSearching && favoritesCollapsed;
+              const selectedInFavs = favoriteSessions.filter((s) =>
+                selectedSessionIds.includes(s.id)
+              ).length;
+              const allFavSelected =
+                favoriteSessions.length > 0 && selectedInFavs === favoriteSessions.length;
+              const someFavSelected = selectedInFavs > 0 && !allFavSelected;
+
+              return (
+                <>
+                  {favoriteSessions.length > 0 && (
+                    <div className="pb-1.5 border-b border-slate-800/80">
+                      <div className="group/folder flex items-center justify-between rounded-md px-1.5 py-1 hover:bg-slate-800/60 transition-colors">
+                        <button
+                          type="button"
+                          onClick={() => setFavoritesCollapsed((v) => !v)}
+                          className="flex flex-1 items-center gap-1.5 min-w-0 py-0.5 text-left text-[11px] font-semibold uppercase tracking-wider text-amber-300/90 hover:text-amber-200"
+                        >
+                          {showCheckboxes && (
+                            <span
+                              role="checkbox"
+                              aria-checked={allFavSelected}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleFolderSelection(favoriteSessions);
+                              }}
+                              className="shrink-0 text-amber-400 hover:text-amber-300"
+                              title="Select all favorite servers"
+                            >
+                              {allFavSelected ? (
+                                <CheckSquare className="h-3.5 w-3.5" />
+                              ) : someFavSelected ? (
+                                <MinusSquare className="h-3.5 w-3.5" />
+                              ) : (
+                                <Square className="h-3.5 w-3.5 text-slate-500" />
+                              )}
+                            </span>
+                          )}
+                          {isFavCollapsed ? (
+                            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                          )}
+                          <Star className="h-3.5 w-3.5 shrink-0 text-amber-400 fill-amber-400" />
+                          <span className="truncate">Favorites</span>
+                        </button>
+
+                        <div className="flex items-center gap-1 shrink-0 ml-1">
+                          {favoriteSessions.length >= 2 && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openClusterSessions(favoriteSessions, true);
+                              }}
+                              className="opacity-0 group-hover/folder:opacity-100 focus:opacity-100 inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-200 hover:bg-amber-500/30 transition-opacity"
+                              title={`Open all ${favoriteSessions.length} favorite servers in Cluster Grid + Broadcast`}
+                            >
+                              <Layers className="h-2.5 w-2.5" />
+                              <span>Open All</span>
+                            </button>
+                          )}
+                          <span className="rounded bg-amber-500/15 px-1.5 py-0.2 text-[10px] font-mono text-amber-300">
+                            {favoriteSessions.length}
+                          </span>
+                        </div>
+                      </div>
+
+                      {!isFavCollapsed && (
+                        <div className="mt-1 space-y-0.5 pl-2">
+                          {favoriteSessions.map((sess) =>
+                            renderSessionRow(sess, `fav:${sess.id}`, true)
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
-                </div>
+
+                  {Object.entries(groupedSessions).map(([folder, items]) => {
+                    const isCollapsed = !isSearching && !!collapsedFolders[folder];
+                    const selectedInFolder = items.filter((s) =>
+                      selectedSessionIds.includes(s.id)
+                    ).length;
+                    const allFolderSelected = items.length > 0 && selectedInFolder === items.length;
+                    const someFolderSelected = selectedInFolder > 0 && !allFolderSelected;
+
+                    return (
+                      <div key={folder}>
+                        <div className="group/folder flex items-center justify-between rounded-md px-1.5 py-1 hover:bg-slate-800/60 transition-colors">
+                          <button
+                            type="button"
+                            onClick={() => toggleFolder(folder)}
+                            className="flex flex-1 items-center gap-1.5 min-w-0 py-0.5 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-400 hover:text-slate-200"
+                          >
+                            {showCheckboxes && (
+                              <span
+                                role="checkbox"
+                                aria-checked={allFolderSelected}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleFolderSelection(items);
+                                }}
+                                className="shrink-0 text-indigo-400 hover:text-indigo-300"
+                                title={`Select all ${items.length} server(s) in ${folder}`}
+                              >
+                                {allFolderSelected ? (
+                                  <CheckSquare className="h-3.5 w-3.5" />
+                                ) : someFolderSelected ? (
+                                  <MinusSquare className="h-3.5 w-3.5" />
+                                ) : (
+                                  <Square className="h-3.5 w-3.5 text-slate-500" />
+                                )}
+                              </span>
+                            )}
+                            {isCollapsed ? (
+                              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                            )}
+                            {isCollapsed ? (
+                              <Folder className="h-3.5 w-3.5 shrink-0 text-indigo-400/80" />
+                            ) : (
+                              <FolderOpen className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+                            )}
+                            <span className="truncate">{folder}</span>
+                          </button>
+
+                          <div className="flex items-center gap-1 shrink-0 ml-1">
+                            {items.length >= 2 && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openClusterSessions(items, true);
+                                }}
+                                className="opacity-0 group-hover/folder:opacity-100 focus:opacity-100 inline-flex items-center gap-1 rounded border border-indigo-500/40 bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-200 hover:bg-indigo-500/30 transition-opacity"
+                                title={`Open all ${items.length} servers in "${folder}" in Cluster Grid + Broadcast`}
+                              >
+                                <Layers className="h-2.5 w-2.5" />
+                                <span>Open All</span>
+                              </button>
+                            )}
+                            <span className="rounded bg-slate-800/90 px-1.5 py-0.2 text-[10px] font-mono text-slate-400">
+                              {items.length}
+                            </span>
+                          </div>
+                        </div>
+
+                        {!isCollapsed && (
+                          <div className="mt-1 space-y-0.5 pl-2">
+                            {items.map((sess) =>
+                              renderSessionRow(sess, `folder:${folder}:${sess.id}`, false)
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </>
               );
-            })}
+            })()}
           </div>
+
+          {validSelectedSessions.length > 0 && (
+            <div className="border-t border-indigo-500/30 bg-slate-950/95 p-2.5 space-y-2 shrink-0">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-semibold text-indigo-300">
+                  {validSelectedSessions.length} server{validSelectedSessions.length === 1 ? '' : 's'} selected
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedSessionIds([]);
+                    setMultiSelectMode(false);
+                  }}
+                  className="inline-flex items-center gap-0.5 text-slate-400 hover:text-white"
+                >
+                  <X className="h-3 w-3" />
+                  <span>Clear</span>
+                </button>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => openClusterSessions(validSelectedSessions, true)}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 transition-colors"
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  <span>
+                    Open {validSelectedSessions.length} Tiled + Broadcast
+                  </span>
+                </button>
+                {validSelectedSessions.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => openClusterSessions(validSelectedSessions, false)}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/90 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-700 transition-colors"
+                  >
+                    <Play className="h-3 w-3 text-emerald-400" />
+                    <span>Open {validSelectedSessions.length} Tiled Only</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {toast && (
             <div className="border-t border-slate-800 bg-slate-950 px-3 py-2 text-[11px] text-indigo-300">
@@ -2135,7 +2559,7 @@ export default function App() {
                       ? 'bg-indigo-600 text-white'
                       : 'text-slate-400 hover:text-white'
                   }`}
-                  title="2×2 Grid (Up to 4 Panes)"
+                  title="Cluster Grid (Unlimited Tiled Panes)"
                 >
                   <LayoutGrid className="h-3.5 w-3.5" />
                 </button>
@@ -2155,7 +2579,7 @@ export default function App() {
                   title="Send keystrokes and snippets to all open tabs simultaneously"
                 >
                   <Radio className="h-3.5 w-3.5" />
-                  {broadcastMode ? `Broadcast (${tabs.length})` : 'Broadcast'}
+                  {broadcastMode ? `Broadcast (${broadcastTargetIds.length})` : 'Broadcast'}
                 </button>
               )}
 
@@ -2535,7 +2959,7 @@ export default function App() {
           <div className="flex items-center justify-between border-b border-amber-500/30 bg-amber-950/50 px-3 py-1 text-xs text-amber-200">
             <span>
               <strong>Broadcast Input Active:</strong> Keystrokes are being sent to all{' '}
-              {tabs.length} open SSH tabs simultaneously.
+              {broadcastTargetIds.length} active {isSplit ? 'tiled panes' : 'open tabs'} simultaneously.
             </span>
             <button
               onClick={() => setBroadcastMode(false)}
@@ -2570,7 +2994,7 @@ export default function App() {
                 {emptySlots.map((slotIndex) => (
                   <div
                     key={`empty-slot-${slotIndex}`}
-                    style={getSlotStyle(layoutMode, slotIndex, colSplitPct, rowSplitPct)}
+                    style={getSlotStyle(layoutMode, slotIndex, colSplitPct, rowSplitPct, visiblePaneIds.length + emptySlots.length)}
                     className="flex flex-col items-center justify-center border border-dashed border-slate-800 bg-slate-950/60 p-4 text-center"
                   >
                     <p className="text-xs font-medium text-slate-300">
@@ -2596,7 +3020,7 @@ export default function App() {
                   </div>
                 ))}
 
-                {(layoutMode === 'cols' || layoutMode === 'grid') && (
+                {(layoutMode === 'cols' || (layoutMode === 'grid' && visiblePaneIds.length + emptySlots.length >= 2 && visiblePaneIds.length + emptySlots.length <= 4)) && (
                   <div
                     onMouseDown={(e) => startResizeDrag('col', e)}
                     onDoubleClick={() => setColSplitPct(50)}
@@ -2606,7 +3030,7 @@ export default function App() {
                   />
                 )}
 
-                {(layoutMode === 'rows' || layoutMode === 'grid') && (
+                {(layoutMode === 'rows' || (layoutMode === 'grid' && visiblePaneIds.length + emptySlots.length >= 3 && visiblePaneIds.length + emptySlots.length <= 4)) && (
                   <div
                     onMouseDown={(e) => startResizeDrag('row', e)}
                     onDoubleClick={() => setRowSplitPct(50)}
@@ -2631,7 +3055,7 @@ export default function App() {
                       isFocused={t.tabId === activeTabId}
                       paneStyle={
                         isVisible
-                          ? getSlotStyle(layoutMode, paneIndex, colSplitPct, rowSplitPct)
+                          ? getSlotStyle(layoutMode, paneIndex, colSplitPct, rowSplitPct, visiblePaneIds.length + emptySlots.length)
                           : undefined
                       }
                       splitMode={isSplit}
