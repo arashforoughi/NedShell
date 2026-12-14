@@ -176,7 +176,6 @@ const MIN_SIDEBAR_WIDTH = 220;
 const MAX_SIDEBAR_WIDTH = 560;
 const PINNED_TOOLBAR_KEY = 'nedshell_pinned_toolbar';
 const TOOLBAR_LOCKED_KEY = 'nedshell_toolbar_locked_v1';
-const RECENT_SESSIONS_KEY = 'nedshell_recent_sessions_v1';
 
 type LayoutMode = 'single' | 'cols' | 'rows' | 'grid';
 
@@ -454,53 +453,6 @@ export default function App() {
   const [draggedToolbarId, setDraggedToolbarId] = useState<ToolbarItemId | null>(null);
   const [dragOverToolbarId, setDragOverToolbarId] = useState<ToolbarItemId | null>(null);
   const [hoveredRailServer, setHoveredRailServer] = useState<{ session: Session; top: number } | null>(null);
-  const [recentSessionIds, setRecentSessionIds] = useState<string[]>(() => {
-    try {
-      const raw = localStorage.getItem(RECENT_SESSIONS_KEY);
-      if (!raw) return [];
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
-    } catch {
-      return [];
-    }
-  });
-
-  useEffect(() => {
-    const validIds = new Set(sessions.map((s) => s.id));
-    const openServerIds = tabs
-      .map((t) => t.session.id)
-      .filter((id) => validIds.has(id));
-    if (openServerIds.length === 0) return;
-
-    const focusedServerId = activeTabId
-      ? tabs.find((t) => t.tabId === activeTabId)?.session.id
-      : undefined;
-
-    setRecentSessionIds((prev) => {
-      const next: string[] = [];
-      if (focusedServerId && validIds.has(focusedServerId)) {
-        next.push(focusedServerId);
-      }
-      for (const id of openServerIds) {
-        if (!next.includes(id)) next.push(id);
-      }
-      for (const id of prev) {
-        if (validIds.has(id) && !next.includes(id)) {
-          next.push(id);
-        }
-      }
-      const trimmed = next.slice(0, 25);
-      if (trimmed.length === prev.length && trimmed.every((v, i) => v === prev[i])) {
-        return prev;
-      }
-      try {
-        localStorage.setItem(RECENT_SESSIONS_KEY, JSON.stringify(trimmed));
-      } catch {
-        // Ignore storage quota errors
-      }
-      return trimmed;
-    });
-  }, [tabs, activeTabId, sessions]);
   const [showToolsMenu, setShowToolsMenu] = useState(false);
 
   const toggleToolbarLock = () => {
@@ -630,6 +582,43 @@ export default function App() {
 
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const validIds = new Set(sessions.map((s) => s.id));
+    const openServerIds = tabs
+      .map((t) => t.session.id)
+      .filter((id) => validIds.has(id));
+    if (openServerIds.length === 0) return;
+
+    const focusedServerId = activeTabId
+      ? tabs.find((t) => t.tabId === activeTabId)?.session.id
+      : undefined;
+
+    setRecentSessionIds((prev) => {
+      const next: string[] = [];
+      if (focusedServerId && validIds.has(focusedServerId)) {
+        next.push(focusedServerId);
+      }
+      for (const id of openServerIds) {
+        if (!next.includes(id)) next.push(id);
+      }
+      for (const id of prev) {
+        if (validIds.has(id) && !next.includes(id)) {
+          next.push(id);
+        }
+      }
+      const trimmed = next.slice(0, 25);
+      if (trimmed.length === prev.length && trimmed.every((v, i) => v === prev[i])) {
+        return prev;
+      }
+      try {
+        localStorage.setItem(RECENT_SESSIONS_KEY, JSON.stringify(trimmed));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return trimmed;
+    });
+  }, [tabs, activeTabId, sessions]);
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('single');
   const [paneTabIds, setPaneTabIds] = useState<string[]>([]);
   const [colSplitPct, setColSplitPct] = useState(50);
