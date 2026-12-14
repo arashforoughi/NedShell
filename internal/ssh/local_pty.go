@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -96,7 +97,14 @@ exec /bin/sh -l`
 	}
 
 	shellPath := ResolveLocalShell()
-	cmd := exec.Command(shellPath)
+	var shellArgs []string
+	if runtime.GOOS != "windows" {
+		switch filepath.Base(shellPath) {
+		case "zsh", "bash", "sh", "fish", "ksh", "tcsh":
+			shellArgs = []string{"-l"}
+		}
+	}
+	cmd := exec.Command(shellPath, shellArgs...)
 	cmd.Env = append(os.Environ(),
 		"TERM=xterm-256color",
 		"COLORTERM=truecolor",

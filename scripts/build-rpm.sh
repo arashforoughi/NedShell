@@ -165,7 +165,6 @@ SVCEOF
     cp "${desktop_bin}" "${payload_dir}/usr/bin/nedshell-desktop"
     chmod 0755 "${payload_dir}/usr/bin/nedshell-desktop"
     desktop_exec="/usr/bin/nedshell-desktop"
-    rpm_desktop_install="install -m 0755 /work/payload/usr/bin/nedshell-desktop %{buildroot}/usr/bin/nedshell-desktop"
     rpm_desktop_file="%attr(0755,root,root) /usr/bin/nedshell
 ${rpm_desktop_file}
 ${rpm_desktop_file}-desktop"
@@ -216,7 +215,6 @@ mkdir -p %{buildroot}/usr/share/icons/hicolor/512x512/apps
 mkdir -p %{buildroot}/var/lib/nedshell
 
 install -m 0755 /work/payload/usr/bin/nedshell %{buildroot}/usr/bin/nedshell
-${rpm_desktop_install}
 ${rpm_desktop_install}
 install -m 0644 /work/payload/usr/lib/systemd/system/nedshell.service %{buildroot}/usr/lib/systemd/system/nedshell.service
 install -m 0640 /work/payload/etc/nedshell/nedshell.env %{buildroot}/etc/nedshell/nedshell.env
