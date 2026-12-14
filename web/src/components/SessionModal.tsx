@@ -315,7 +315,7 @@ export function SessionModal({
         id: initial?.id ?? '',
         protocol,
         name: name.trim(),
-        folder_id: folderId.trim() || 'General',
+        folder_id: folderId.trim(),
         environment: '',
         tags: finalTagList.map((t) => serializeSessionTag(t.label, t.color)),
         agent_forward: protocol === 'ssh' ? agentForward : false,
@@ -455,7 +455,7 @@ export function SessionModal({
                     }}
                     className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
                   >
-                    <option value="">General</option>
+                    <option value="">No Folder (Root)</option>
                     {existingFolders.map((f) => (
                       <option key={f} value={f}>
                         {f}

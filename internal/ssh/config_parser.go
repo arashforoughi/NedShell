@@ -3,6 +3,9 @@ package ssh
 import (
 	"bufio"
 	"fmt"
+	"os"
+	"os/user"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -38,6 +41,22 @@ func sanitizeID(s string) string {
 	return strings.Trim(clean, "_")
 }
 
+func defaultOSUsername() string {
+	if u, err := user.Current(); err == nil && strings.TrimSpace(u.Username) != "" {
+		name := strings.TrimSpace(u.Username)
+		if idx := strings.LastIndex(name, `\`); idx != -1 {
+			name = name[idx+1:]
+		}
+		if name != "" {
+			return name
+		}
+	}
+	if envUser := strings.TrimSpace(os.Getenv("USER")); envUser != "" {
+		return envUser
+	}
+	return "root"
+}
+
 func stripInlineComment(line string) string {
 	inQuotes := false
 	for i := 0; i < len(line); i++ {
@@ -55,7 +74,6 @@ func splitDirective(line string) (string, string) {
 	if line == "" {
 		return "", ""
 	}
-	// Support both "Key Value" and "Key=Value" syntax
 	idx := strings.IndexAny(line, " \t=")
 	if idx == -1 {
 		return strings.ToLower(line), ""
@@ -72,10 +90,78 @@ func isWildcardPattern(alias string) bool {
 	return strings.ContainsAny(alias, "*?!")
 }
 
+func expandSSHPath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if p == "~" {
+		if h, err := os.UserHomeDir(); err == nil {
+			return h
+		}
+	}
+	if strings.HasPrefix(p, "~/") {
+		if h, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(h, p[2:])
+		}
+	}
+	return p
+}
+
+func expandIncludes(rawConfig string, baseDir string, depth int, visited map[string]bool) string {
+	if depth > 5 {
+		return rawConfig
+	}
+	var out strings.Builder
+	scanner := bufio.NewScanner(strings.NewReader(rawConfig))
+	for scanner.Scan() {
+		rawLine := scanner.Text()
+		key, val := splitDirective(rawLine)
+		if key == "include" && val != "" {
+			for _, pattern := range strings.Fields(val) {
+				expanded := expandSSHPath(pattern)
+				if !filepath.IsAbs(expanded) && baseDir != "" {
+					expanded = filepath.Join(baseDir, expanded)
+				}
+				matches, err := filepath.Glob(expanded)
+				if err != nil {
+					continue
+				}
+				for _, m := range matches {
+					if visited[m] {
+						continue
+					}
+					info, err := os.Stat(m)
+					if err != nil || info.IsDir() {
+						continue
+					}
+					visited[m] = true
+					if content, err := os.ReadFile(m); err == nil {
+						out.WriteString(expandIncludes(string(content), filepath.Dir(m), depth+1, visited))
+						out.WriteByte('\n')
+					}
+				}
+			}
+			continue
+		}
+		out.WriteString(rawLine)
+		out.WriteByte('\n')
+	}
+	return out.String()
+}
+
 // ParseSSHConfig parses OpenSSH client configuration text into NedShell session drafts.
 func ParseSSHConfig(rawConfig, defaultFolder, defaultUser, defaultCredentialID string) SSHConfigPreview {
-	if defaultUser == "" {
-		defaultUser = "root"
+	return parseSSHConfigInternal(rawConfig, defaultFolder, defaultUser, defaultCredentialID, "", false)
+}
+
+func parseSSHConfigInternal(rawConfig, defaultFolder, defaultUser, defaultCredentialID, baseDir string, deterministicIDs bool) SSHConfigPreview {
+	if strings.TrimSpace(defaultUser) == "" {
+		defaultUser = defaultOSUsername()
+	}
+
+	if baseDir != "" {
+		rawConfig = expandIncludes(rawConfig, baseDir, 0, make(map[string]bool))
 	}
 
 	var blocks []*rawHostBlock
@@ -97,7 +183,6 @@ func ParseSSHConfig(rawConfig, defaultFolder, defaultUser, defaultCredentialID s
 				}
 			}
 			if len(concreteAliases) == 0 {
-				// Skip wildcard-only blocks such as "Host *"
 				current = nil
 				continue
 			}
@@ -139,11 +224,23 @@ func ParseSSHConfig(rawConfig, defaultFolder, defaultUser, defaultCredentialID s
 	aliasToID := make(map[string]string)
 	drafts := make([]ImportedSessionDraft, 0, len(blocks))
 	identitySet := make(map[string]bool)
+	seenIDs := make(map[string]int)
 
-	// Pass 1: Assign session IDs and index all aliases so forward ProxyJump references resolve
 	for i, b := range blocks {
 		primary := b.aliases[0]
-		id := fmt.Sprintf("sess_%d_%d_%s", nowPrefix, i, sanitizeID(primary))
+		var id string
+		if deterministicIDs {
+			baseID := "sshcfg_" + sanitizeID(primary)
+			seenIDs[baseID]++
+			if seenIDs[baseID] > 1 {
+				id = fmt.Sprintf("%s_%d", baseID, seenIDs[baseID])
+			} else {
+				id = baseID
+			}
+		} else {
+			id = fmt.Sprintf("sess_%d_%d_%s", nowPrefix, i, sanitizeID(primary))
+		}
+
 		for _, a := range b.aliases {
 			aliasToID[a] = id
 		}
@@ -160,11 +257,17 @@ func ParseSSHConfig(rawConfig, defaultFolder, defaultUser, defaultCredentialID s
 			identitySet[b.identityFile] = true
 		}
 
+		source := ""
+		if deterministicIDs {
+			source = "ssh_config"
+		}
+
 		drafts = append(drafts, ImportedSessionDraft{
 			Session: model.Session{
 				ID:           id,
 				Name:         primary,
 				FolderID:     defaultFolder,
+				Source:       source,
 				Host:         host,
 				Port:         b.port,
 				Username:     user,
@@ -174,7 +277,6 @@ func ParseSSHConfig(rawConfig, defaultFolder, defaultUser, defaultCredentialID s
 		})
 	}
 
-	// Pass 2: Resolve comma-separated ProxyJump chains (supporting aliases or inline user@host:port)
 	var extraJumpSessions []ImportedSessionDraft
 	inlineJumpMap := make(map[string]string)
 
@@ -189,7 +291,6 @@ func ParseSSHConfig(rawConfig, defaultFolder, defaultUser, defaultCredentialID s
 				continue
 			}
 
-			// Strip optional user@ and :port to check if hop matches a named Host alias
 			aliasCandidate := hopSpec
 			if at := strings.Index(aliasCandidate, "@"); at != -1 {
 				aliasCandidate = aliasCandidate[at+1:]
@@ -203,7 +304,6 @@ func ParseSSHConfig(rawConfig, defaultFolder, defaultUser, defaultCredentialID s
 				continue
 			}
 
-			// Synthesize a standalone jump host session for inline ProxyJump targets (e.g., ubuntu@10.0.0.1:2222)
 			if existingID, ok := inlineJumpMap[hopSpec]; ok {
 				drafts[i].JumpHostIDs = append(drafts[i].JumpHostIDs, existingID)
 				continue
@@ -224,7 +324,14 @@ func ParseSSHConfig(rawConfig, defaultFolder, defaultUser, defaultCredentialID s
 				}
 			}
 
-			synthID := fmt.Sprintf("sess_%d_jump_%d_%s", nowPrefix, len(extraJumpSessions), sanitizeID(jumpHost))
+			var synthID string
+			source := ""
+			if deterministicIDs {
+				synthID = "sshcfg_jump_" + sanitizeID(jumpHost)
+				source = "ssh_config"
+			} else {
+				synthID = fmt.Sprintf("sess_%d_jump_%d_%s", nowPrefix, len(extraJumpSessions), sanitizeID(jumpHost))
+			}
 			inlineJumpMap[hopSpec] = synthID
 			drafts[i].JumpHostIDs = append(drafts[i].JumpHostIDs, synthID)
 
@@ -233,6 +340,7 @@ func ParseSSHConfig(rawConfig, defaultFolder, defaultUser, defaultCredentialID s
 					ID:           synthID,
 					Name:         "jump-" + jumpHost,
 					FolderID:     defaultFolder,
+					Source:       source,
 					Host:         jumpHost,
 					Port:         jumpPort,
 					Username:     jumpUser,

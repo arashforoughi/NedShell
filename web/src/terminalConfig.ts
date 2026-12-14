@@ -100,21 +100,35 @@ export const APP_THEMES: Record<AppThemeId, AppThemePreset> = {
 };
 
 export const FONT_OPTIONS: { label: string; value: string }[] = [
+  { label: 'Default Monospace (System)', value: 'ui-monospace, "SF Mono", "Adwaita Mono", "DejaVu Sans Mono", Menlo, Monaco, Consolas, monospace' },
+  { label: 'Adwaita Mono (Fedora)', value: '"Adwaita Mono", "DejaVu Sans Mono", "Liberation Mono", monospace' },
+  { label: 'DejaVu Sans Mono (Linux)', value: '"DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", monospace' },
+  { label: 'Liberation Mono (Linux)', value: '"Liberation Mono", "DejaVu Sans Mono", "Noto Sans Mono", monospace' },
+  { label: 'Noto Sans Mono (Linux)', value: '"Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono", monospace' },
+  { label: 'JetBrains Mono', value: '"JetBrains Mono", "JetBrainsMono Nerd Font", "Fira Code", monospace' },
+  { label: 'Fira Code', value: '"Fira Code", "FiraCode Nerd Font", "JetBrains Mono", monospace' },
+  { label: 'Cascadia Code', value: '"Cascadia Code", "CaskaydiaCove Nerd Font", "JetBrains Mono", monospace' },
+  { label: 'IBM Plex Mono', value: '"IBM Plex Mono", "BlexMono Nerd Font", "JetBrains Mono", monospace' },
+  { label: 'Source Code Pro', value: '"Source Code Pro", "SauceCodePro Nerd Font", "JetBrains Mono", monospace' },
+  { label: 'Roboto Mono', value: '"Roboto Mono", "RobotoMono Nerd Font", "JetBrains Mono", monospace' },
+  { label: 'Ubuntu Mono', value: '"Ubuntu Mono", "UbuntuMono Nerd Font", "DejaVu Sans Mono", monospace' },
+  { label: 'Inconsolata', value: '"Inconsolata", "Inconsolata Nerd Font", "DejaVu Sans Mono", monospace' },
+  { label: 'Hack', value: '"Hack", "Hack Nerd Font", "DejaVu Sans Mono", monospace' },
+  { label: 'MesloLGS NF (Powerlevel10k)', value: '"MesloLGS NF", "MesloLGS Nerd Font", "MesloLGM Nerd Font", Menlo, monospace' },
   { label: 'SF Mono (macOS)', value: '"SF Mono", SFMono-Regular, ui-monospace, Menlo, Monaco, monospace' },
   { label: 'Menlo (macOS)', value: 'Menlo, "SF Mono", Monaco, ui-monospace, monospace' },
   { label: 'Monaco (macOS)', value: 'Monaco, Menlo, "SF Mono", ui-monospace, monospace' },
-  { label: 'JetBrains Mono', value: '"JetBrains Mono", "Fira Code", monospace' },
-  { label: 'Fira Code', value: '"Fira Code", "JetBrains Mono", monospace' },
-  { label: 'Cascadia Code', value: '"Cascadia Code", "JetBrains Mono", monospace' },
-  { label: 'IBM Plex Mono', value: '"IBM Plex Mono", "JetBrains Mono", monospace' },
-  { label: 'Source Code Pro', value: '"Source Code Pro", "JetBrains Mono", monospace' },
-  { label: 'Roboto Mono', value: '"Roboto Mono", "JetBrains Mono", monospace' },
-  { label: 'Ubuntu Mono', value: '"Ubuntu Mono", "JetBrains Mono", monospace' },
-  { label: 'Inconsolata', value: '"Inconsolata", "JetBrains Mono", monospace' },
-  { label: 'Hack', value: '"Hack", "JetBrains Mono", monospace' },
-  { label: 'MesloLGS NF (Powerlevel10k)', value: '"MesloLGS NF", "MesloLGM Nerd Font", Menlo, monospace' },
-  { label: 'System Monospace', value: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' },
 ];
+
+export function resolveTerminalFontFamily(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return FONT_OPTIONS[0].value;
+  if (trimmed.includes(',')) return trimmed;
+  const unquoted = trimmed.replace(/^["']+|["']+$/g, '');
+  if (!unquoted) return FONT_OPTIONS[0].value;
+  const primary = /\s/.test(unquoted) ? `"${unquoted}"` : unquoted;
+  return `${primary}, "DejaVu Sans Mono", Menlo, Monaco, monospace`;
+}
 
 export const TERMINAL_THEMES: Record<TerminalThemeId, TerminalThemePreset> = {
   'deep-slate': {

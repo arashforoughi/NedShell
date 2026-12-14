@@ -271,6 +271,9 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 		if !wasInit {
 			autoPush("chore: initialize encrypted vault")
 		}
+		if importedKeys, err := store.ImportLocalSSHKeys(); err == nil && importedKeys > 0 {
+			autoPush(fmt.Sprintf("chore(vault): import %d local ssh key(s)", importedKeys))
+		}
 		go autoStartTunnels()
 		writeJSON(w, http.StatusOK, map[string]bool{"unlocked": true})
 	})
@@ -282,7 +285,22 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 
 	// --- Sessions CRUD ---
 	mux.HandleFunc("GET /api/sessions", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, store.GetSessions())
+		data := store.GetSessions()
+		sshCfgSessions := ssh.GetLocalSSHConfigSessions()
+		if len(sshCfgSessions) > 0 || ssh.LocalSSHConfigExists() {
+			hasFolder := false
+			for _, f := range data.Folders {
+				if strings.EqualFold(strings.TrimSpace(f.Name), ssh.LocalSSHConfigFolder) {
+					hasFolder = true
+					break
+				}
+			}
+			if !hasFolder {
+				data.Folders = append([]model.Folder{{ID: "ssh_config", Name: ssh.LocalSSHConfigFolder}}, data.Folders...)
+			}
+			data.Sessions = append(sshCfgSessions, data.Sessions...)
+		}
+		writeJSON(w, http.StatusOK, data)
 	})
 
 	mux.HandleFunc("POST /api/sessions", func(w http.ResponseWriter, r *http.Request) {
@@ -351,7 +369,7 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		auditLog.Record("config", "folder.dissolve", req.Name, "ungrouped servers to General", "ok")
+		auditLog.Record("config", "folder.dissolve", req.Name, "deleted folder and contained servers", "ok")
 		autoPush("chore(folders): dissolve " + req.Name)
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
@@ -464,6 +482,10 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 
 	mux.HandleFunc("DELETE /api/sessions/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
+		if strings.HasPrefix(id, "sshcfg_") {
+			writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
+			return
+		}
 		if err := store.DeleteSession(id); err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return

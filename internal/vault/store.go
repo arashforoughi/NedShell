@@ -276,8 +276,8 @@ func (s *Store) CreateFolder(name string) (model.Folder, error) {
 	if trimmed == "" {
 		return model.Folder{}, fmt.Errorf("folder name is required")
 	}
-	if strings.EqualFold(trimmed, "General") {
-		return model.Folder{ID: "general", Name: "General"}, nil
+	if strings.EqualFold(trimmed, ssh.LocalSSHConfigFolder) {
+		return model.Folder{ID: "ssh_config", Name: ssh.LocalSSHConfigFolder}, nil
 	}
 	for _, f := range s.sessions.Folders {
 		if strings.EqualFold(strings.TrimSpace(f.Name), trimmed) {
@@ -304,37 +304,32 @@ func (s *Store) RenameFolder(oldName, newName string) error {
 	if oldTrim == "" || newTrim == "" {
 		return fmt.Errorf("both old and new folder names are required")
 	}
-	if strings.EqualFold(oldTrim, "General") {
-		return fmt.Errorf("cannot rename the default General folder")
+	if strings.EqualFold(oldTrim, ssh.LocalSSHConfigFolder) || strings.EqualFold(newTrim, ssh.LocalSSHConfigFolder) {
+		return fmt.Errorf("cannot rename the live ~/.ssh/config folder")
 	}
 	if oldTrim == newTrim {
 		return nil
 	}
 
-	targetFolder := newTrim
-	if strings.EqualFold(newTrim, "General") {
-		targetFolder = ""
-	}
-
 	for i := range s.sessions.Sessions {
 		if strings.TrimSpace(s.sessions.Sessions[i].FolderID) == oldTrim {
-			s.sessions.Sessions[i].FolderID = targetFolder
+			s.sessions.Sessions[i].FolderID = newTrim
 		}
 	}
 
 	nextFolders := make([]model.Folder, 0, len(s.sessions.Folders)+1)
-	hasTarget := targetFolder == ""
+	hasTarget := false
 	for _, f := range s.sessions.Folders {
 		fName := strings.TrimSpace(f.Name)
 		if fName == oldTrim {
 			if !hasTarget {
-				f.Name = targetFolder
+				f.Name = newTrim
 				nextFolders = append(nextFolders, f)
 				hasTarget = true
 			}
 			continue
 		}
-		if targetFolder != "" && strings.EqualFold(fName, targetFolder) {
+		if strings.EqualFold(fName, newTrim) {
 			if !hasTarget {
 				nextFolders = append(nextFolders, f)
 				hasTarget = true
@@ -346,27 +341,33 @@ func (s *Store) RenameFolder(oldName, newName string) error {
 	if !hasTarget {
 		nextFolders = append(nextFolders, model.Folder{
 			ID:   fmt.Sprintf("fld_%d", time.Now().UnixNano()),
-			Name: targetFolder,
+			Name: newTrim,
 		})
 	}
 	s.sessions.Folders = nextFolders
 	return s.saveSessionsLocked()
 }
 
+// DissolveFolder deletes a folder and all sessions inside it.
 func (s *Store) DissolveFolder(name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	trimmed := strings.TrimSpace(name)
-	if trimmed == "" || strings.EqualFold(trimmed, "General") {
-		return fmt.Errorf("cannot ungroup the default General folder")
+	if trimmed == "" {
+		return fmt.Errorf("folder name is required")
+	}
+	if strings.EqualFold(trimmed, ssh.LocalSSHConfigFolder) {
+		return fmt.Errorf("cannot delete the live ~/.ssh/config folder")
 	}
 
-	for i := range s.sessions.Sessions {
-		if strings.TrimSpace(s.sessions.Sessions[i].FolderID) == trimmed {
-			s.sessions.Sessions[i].FolderID = ""
+	remainingSessions := make([]model.Session, 0, len(s.sessions.Sessions))
+	for _, sess := range s.sessions.Sessions {
+		if strings.TrimSpace(sess.FolderID) != trimmed {
+			remainingSessions = append(remainingSessions, sess)
 		}
 	}
+	s.sessions.Sessions = remainingSessions
 
 	nextFolders := make([]model.Folder, 0, len(s.sessions.Folders))
 	for _, f := range s.sessions.Folders {
@@ -394,7 +395,7 @@ func (s *Store) ReorderFolders(folderNames []string) error {
 	next := make([]model.Folder, 0, len(folderNames)+len(s.sessions.Folders))
 	for i, raw := range folderNames {
 		name := strings.TrimSpace(raw)
-		if name == "" || seen[name] {
+		if name == "" || seen[name] || strings.EqualFold(name, ssh.LocalSSHConfigFolder) {
 			continue
 		}
 		seen[name] = true
@@ -402,20 +403,15 @@ func (s *Store) ReorderFolders(folderNames []string) error {
 			cur.Name = name
 			next = append(next, cur)
 		} else {
-			id := fmt.Sprintf("fld_%d_%d", time.Now().UnixNano(), i)
-			if strings.EqualFold(name, "General") {
-				id = "general"
-				name = "General"
-			}
 			next = append(next, model.Folder{
-				ID:   id,
+				ID:   fmt.Sprintf("fld_%d_%d", time.Now().UnixNano(), i),
 				Name: name,
 			})
 		}
 	}
 	for _, f := range s.sessions.Folders {
 		key := strings.TrimSpace(f.Name)
-		if key != "" && !seen[key] {
+		if key != "" && !seen[key] && !strings.EqualFold(key, ssh.LocalSSHConfigFolder) {
 			seen[key] = true
 			next = append(next, f)
 		}
@@ -592,6 +588,72 @@ func (s *Store) UpsertCredential(cred model.Credential) error {
 	return s.saveVaultLocked()
 }
 
+
+// ImportLocalSSHKeys imports private keys from ~/.ssh into the unlocked vault, skipping duplicates.
+func (s *Store) ImportLocalSSHKeys() (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if !s.unlocked {
+		return 0, ErrVaultLocked
+	}
+
+	discovered := ssh.DiscoverLocalSSHPrivateKeys()
+	if len(discovered) == 0 {
+		return 0, nil
+	}
+
+	existingKeys := make(map[string]bool, len(s.vault.Credentials))
+	existingFPs := make(map[string]bool, len(s.vault.Credentials))
+	for _, c := range s.vault.Credentials {
+		if norm := strings.TrimSpace(c.PrivateKey); norm != "" {
+			existingKeys[norm] = true
+		}
+		if c.Fingerprint != "" {
+			existingFPs[c.Fingerprint] = true
+		}
+	}
+
+	imported := 0
+	for i, k := range discovered {
+		norm := strings.TrimSpace(k.PrivateKey)
+		if norm == "" || existingKeys[norm] {
+			continue
+		}
+		pubKey, fp := DerivePublicKeyInfo(k.PrivateKey, "")
+		if fp != "" && existingFPs[fp] {
+			continue
+		}
+		base := strings.Map(func(r rune) rune {
+			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+				return r
+			}
+			return '_'
+		}, filepath.Base(k.Path))
+		id := fmt.Sprintf("cred_ssh_%d_%d_%s", time.Now().UnixNano(), i, strings.Trim(base, "_"))
+		s.vault.Credentials[id] = model.Credential{
+			ID:          id,
+			Name:        k.Name,
+			Type:        "key",
+			PrivateKey:  k.PrivateKey,
+			PublicKey:   pubKey,
+			Fingerprint: fp,
+		}
+		existingKeys[norm] = true
+		if fp != "" {
+			existingFPs[fp] = true
+		}
+		imported++
+	}
+
+	if imported > 0 {
+		if err := s.saveVaultLocked(); err != nil {
+			return imported, err
+		}
+	}
+	return imported, nil
+}
+
 func (s *Store) DeleteCredential(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -602,6 +664,99 @@ func (s *Store) DeleteCredential(id string) error {
 	s.lastActivity = time.Now()
 	delete(s.vault.Credentials, id)
 	return s.saveVaultLocked()
+}
+
+func (s *Store) buildHopForSessionLocked(sess model.Session, localIdentityFile string, includeAgentKeys bool) (ssh.Hop, error) {
+	port := sess.Port
+	if port <= 0 {
+		port = 22
+	}
+
+	var cred model.Credential
+	hasCred := false
+	if sess.CredentialID != "" {
+		c, ok := s.vault.Credentials[sess.CredentialID]
+		if !ok {
+			c, ok = lookupEphemeralCred(sess.CredentialID)
+			if !ok {
+				return ssh.Hop{}, fmt.Errorf("%w: %s (for %s)", ErrCredentialMissing, sess.CredentialID, sess.Name)
+			}
+		}
+		cred = c
+		hasCred = true
+	}
+
+	var agentKeys []ssh.AgentKey
+	if includeAgentKeys && sess.AgentForward {
+		seenKeyIDs := make(map[string]bool)
+		for _, c := range s.vault.Credentials {
+			if c.Type == "key" && strings.TrimSpace(c.PrivateKey) != "" {
+				agentKeys = append(agentKeys, ssh.AgentKey{
+					Name:       c.Name,
+					PrivateKey: []byte(c.PrivateKey),
+					Passphrase: []byte(c.Passphrase),
+				})
+				seenKeyIDs[c.ID] = true
+			}
+		}
+		if hasCred && cred.Type == "key" && strings.TrimSpace(cred.PrivateKey) != "" && !seenKeyIDs[cred.ID] {
+			agentKeys = append(agentKeys, ssh.AgentKey{
+				Name:       cred.Name,
+				PrivateKey: []byte(cred.PrivateKey),
+				Passphrase: []byte(cred.Passphrase),
+			})
+		}
+	}
+
+	hop := ssh.Hop{
+		Name:         sess.Name,
+		Host:         sess.Host,
+		Port:         port,
+		Username:     sess.Username,
+		AgentForward: includeAgentKeys && sess.AgentForward,
+		AgentKeys:    agentKeys,
+	}
+
+	if hasCred {
+		hop.Password = cred.Password
+		if cred.PrivateKey != "" {
+			hop.PrivateKey = []byte(cred.PrivateKey)
+		}
+		if cred.Passphrase != "" {
+			hop.Passphrase = []byte(cred.Passphrase)
+		}
+		return hop, nil
+	}
+
+	// No explicit vault credential assigned (e.g. ~/.ssh/config entry): try local IdentityFile or ~/.ssh/id_* first, then vault keys
+	if keyBytes, err := ssh.ReadLocalIdentityKey(localIdentityFile); err == nil && len(keyBytes) > 0 {
+		hop.PrivateKey = keyBytes
+		for _, c := range s.vault.Credentials {
+			if c.Type == "key" && c.Passphrase != "" && strings.TrimSpace(c.PrivateKey) == strings.TrimSpace(string(keyBytes)) {
+				hop.Passphrase = []byte(c.Passphrase)
+				break
+			}
+		}
+		return hop, nil
+	}
+
+	for _, c := range s.vault.Credentials {
+		if c.Type == "key" && strings.TrimSpace(c.PrivateKey) != "" {
+			hop.PrivateKey = []byte(c.PrivateKey)
+			if c.Passphrase != "" {
+				hop.Passphrase = []byte(c.Passphrase)
+			}
+			return hop, nil
+		}
+	}
+	for _, c := range s.vault.Credentials {
+		if c.Password != "" {
+			hop.Password = c.Password
+			return hop, nil
+		}
+	}
+
+	return hop, nil
 }
 
 func (s *Store) ResolveHops(sessionID string) ([]ssh.Hop, error) {
@@ -628,11 +783,15 @@ func (s *Store) ResolveHops(sessionID string) ([]ssh.Hop, error) {
 		}
 		visited[id] = true
 
+		localIdentityFile := ""
 		sess, ok := sessMap[id]
 		if !ok {
 			sess, ok = lookupEphemeralSession(id)
 			if !ok {
-				return fmt.Errorf("%w: %s", ErrSessionNotFound, id)
+				sess, localIdentityFile, ok = ssh.LookupLocalSSHConfigSession(id)
+				if !ok {
+					return fmt.Errorf("%w: %s", ErrSessionNotFound, id)
+				}
 			}
 		}
 
@@ -642,47 +801,11 @@ func (s *Store) ResolveHops(sessionID string) ([]ssh.Hop, error) {
 			}
 		}
 
-		cred, ok := s.vault.Credentials[sess.CredentialID]
-		if !ok {
-			cred, ok = lookupEphemeralCred(sess.CredentialID)
-			if !ok {
-				return fmt.Errorf("%w: %s (for %s)", ErrCredentialMissing, sess.CredentialID, sess.Name)
-			}
+		hop, err := s.buildHopForSessionLocked(sess, localIdentityFile, id == sessionID)
+		if err != nil {
+			return err
 		}
-
-		var agentKeys []ssh.AgentKey
-		if id == sessionID && sess.AgentForward {
-			seenKeyIDs := make(map[string]bool)
-			for _, c := range s.vault.Credentials {
-				if c.Type == "key" && strings.TrimSpace(c.PrivateKey) != "" {
-					agentKeys = append(agentKeys, ssh.AgentKey{
-						Name:       c.Name,
-						PrivateKey: []byte(c.PrivateKey),
-						Passphrase: []byte(c.Passphrase),
-					})
-					seenKeyIDs[c.ID] = true
-				}
-			}
-			if cred.Type == "key" && strings.TrimSpace(cred.PrivateKey) != "" && !seenKeyIDs[cred.ID] {
-				agentKeys = append(agentKeys, ssh.AgentKey{
-					Name:       cred.Name,
-					PrivateKey: []byte(cred.PrivateKey),
-					Passphrase: []byte(cred.Passphrase),
-				})
-			}
-		}
-
-		hops = append(hops, ssh.Hop{
-			Name:         sess.Name,
-			Host:         sess.Host,
-			Port:         sess.Port,
-			Username:     sess.Username,
-			Password:     cred.Password,
-			PrivateKey:   []byte(cred.PrivateKey),
-			Passphrase:   []byte(cred.Passphrase),
-			AgentForward: id == sessionID && sess.AgentForward,
-			AgentKeys:    agentKeys,
-		})
+		hops = append(hops, hop)
 		return nil
 	}
 
@@ -716,11 +839,15 @@ func (s *Store) ResolveHopsPassive(sessionID string) ([]ssh.Hop, error) {
 		}
 		visited[id] = true
 
+		localIdentityFile := ""
 		sess, ok := sessMap[id]
 		if !ok {
 			sess, ok = lookupEphemeralSession(id)
 			if !ok {
-				return fmt.Errorf("%w: %s", ErrSessionNotFound, id)
+				sess, localIdentityFile, ok = ssh.LookupLocalSSHConfigSession(id)
+				if !ok {
+					return fmt.Errorf("%w: %s", ErrSessionNotFound, id)
+				}
 			}
 		}
 
@@ -730,23 +857,11 @@ func (s *Store) ResolveHopsPassive(sessionID string) ([]ssh.Hop, error) {
 			}
 		}
 
-		cred, ok := s.vault.Credentials[sess.CredentialID]
-		if !ok {
-			cred, ok = lookupEphemeralCred(sess.CredentialID)
-			if !ok {
-				return fmt.Errorf("%w: %s (for %s)", ErrCredentialMissing, sess.CredentialID, sess.Name)
-			}
+		hop, err := s.buildHopForSessionLocked(sess, localIdentityFile, false)
+		if err != nil {
+			return err
 		}
-
-		hops = append(hops, ssh.Hop{
-			Name:       sess.Name,
-			Host:       sess.Host,
-			Port:       sess.Port,
-			Username:   sess.Username,
-			Password:   cred.Password,
-			PrivateKey: []byte(cred.PrivateKey),
-			Passphrase: []byte(cred.Passphrase),
-		})
+		hops = append(hops, hop)
 		return nil
 	}
 

@@ -31,7 +31,8 @@ import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import { api } from '../api';
-import { TERMINAL_THEMES, type TerminalSettings } from '../terminalConfig';
+import { TERMINAL_THEMES,
+  resolveTerminalFontFamily, type TerminalSettings } from '../terminalConfig';
 import { loadShortcuts, loadTabJumpModifier, matchesShortcut, SHORTCUT_EVENT, type ShortcutMap, type TabJumpModifier } from '../shortcutConfig';
 import type { HostTelemetry } from '../types';
 
@@ -347,7 +348,7 @@ return () => window.removeEventListener("keydown", onKey);
       const term = new Terminal({
         cursorBlink: initCfg.cursorBlink,
         cursorStyle: initCfg.cursorStyle,
-        fontFamily: initCfg.fontFamily,
+        fontFamily: resolveTerminalFontFamily(initCfg.fontFamily),
         fontSize: initCfg.fontSize,
         lineHeight: 1.2,
         theme: preset.theme,
@@ -638,26 +639,40 @@ return () => window.removeEventListener("keydown", onKey);
       };
     }, [sessionId, attempt, connectSeq]);
 
-    // Apply live theme, font, and cursor updates without reconnecting
+    // Apply live theme, font, and cursor updates without reconnecting (including WebKitGTK glyph atlas reset)
     useEffect(() => {
       const term = termRef.current;
       const fitAddon = fitRef.current;
       if (!term || !fitAddon) return;
 
       const preset = TERMINAL_THEMES[settings.theme] ?? TERMINAL_THEMES['deep-slate'];
+      const resolvedFont = resolveTerminalFontFamily(settings.fontFamily);
       term.options.theme = preset.theme;
-      term.options.fontFamily = settings.fontFamily;
+      term.options.fontFamily = resolvedFont;
       term.options.fontSize = settings.fontSize;
       term.options.cursorStyle = settings.cursorStyle;
       term.options.cursorBlink = settings.cursorBlink;
 
-      if (containerRef.current && containerRef.current.offsetParent !== null) {
-        fitAddon.fit();
-        if (wsRef.current?.readyState === WebSocket.OPEN) {
-          wsRef.current.send(
-            JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows })
-          );
+      const applyFitAndAtlas = () => {
+        if (typeof (term as unknown as { clearTextureAtlas?: () => void }).clearTextureAtlas === 'function') {
+          (term as unknown as { clearTextureAtlas: () => void }).clearTextureAtlas();
         }
+        if (containerRef.current && containerRef.current.offsetParent !== null) {
+          fitAddon.fit();
+          if (wsRef.current?.readyState === WebSocket.OPEN) {
+            wsRef.current.send(
+              JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows })
+            );
+          }
+        }
+      };
+
+      applyFitAndAtlas();
+      if (typeof document !== 'undefined' && 'fonts' in document) {
+        document.fonts
+          .load(`${settings.fontSize}px ${resolvedFont}`)
+          .then(applyFitAndAtlas)
+          .catch(() => {});
       }
     }, [settings]);
 

@@ -5,6 +5,7 @@ export type ShortcutActionId =
   | 'closeTab'
   | 'commandPalette'
   | 'toggleSidebar'
+  | 'toggleFullscreen'
   | 'toggleBroadcast'
   | 'shortcutsModal'
   | 'terminalSearch'
@@ -56,12 +57,12 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
     label: 'Ctrl + Shift + Tab',
   },
   newTab: {
-    ctrl: false,
+    ctrl: true,
     shift: false,
-    alt: true,
+    alt: false,
     meta: false,
     code: 'KeyT',
-    label: 'Alt + T',
+    label: 'Ctrl + T',
   },
   closeTab: {
     ctrl: false,
@@ -73,19 +74,27 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
   },
   commandPalette: {
     ctrl: true,
-    shift: false,
+    shift: true,
     alt: false,
     meta: false,
-    code: 'KeyK',
-    label: 'Ctrl + K',
+    code: 'KeyT',
+    label: 'Ctrl + Shift + T',
   },
   toggleSidebar: {
     ctrl: true,
     shift: false,
     alt: false,
     meta: false,
-    code: 'KeyB',
-    label: 'Ctrl + B',
+    code: 'Backslash',
+    label: 'Ctrl + \\',
+  },
+  toggleFullscreen: {
+    ctrl: false,
+    shift: false,
+    alt: false,
+    meta: false,
+    code: 'F11',
+    label: 'F11',
   },
   toggleBroadcast: {
     ctrl: false,
@@ -189,6 +198,12 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     category: 'Workspace',
     title: 'Toggle Sidebar',
     description: 'Show or collapse the Session Manager sidebar',
+  },
+  {
+    id: 'toggleFullscreen',
+    category: 'Workspace',
+    title: 'Toggle Fullscreen',
+    description: 'Enter or exit fullscreen workspace mode',
   },
   {
     id: 'toggleBroadcast',
@@ -325,8 +340,6 @@ export function matchesShortcut(
   if (e.shiftKey !== binding.shift) return false;
   if (e.altKey !== binding.alt) return false;
 
-  // Allow Cmd+Key on macOS to match Ctrl+Key defaults when Meta isn't explicitly required,
-  // except for Tab so macOS Cmd+Tab OS app switcher is never hijacked.
   if (binding.ctrl && !binding.meta && binding.code !== 'Tab' && binding.code !== 'Backquote') {
     return (e.ctrlKey || e.metaKey) && !(e.ctrlKey && e.metaKey);
   }
@@ -355,9 +368,10 @@ export function loadShortcuts(): ShortcutMap {
         };
       }
     }
+
+    let migrated = false;
     if (!localStorage.getItem('nedshell_ctrl_tab_restored_v1')) {
       localStorage.setItem('nedshell_ctrl_tab_restored_v1', '1');
-      let migrated = false;
       if (merged.nextTab.code === 'Backquote' && merged.nextTab.ctrl && !merged.nextTab.shift && !merged.nextTab.alt) {
         merged.nextTab = { ...DEFAULT_SHORTCUTS.nextTab };
         migrated = true;
@@ -366,12 +380,29 @@ export function loadShortcuts(): ShortcutMap {
         merged.prevTab = { ...DEFAULT_SHORTCUTS.prevTab };
         migrated = true;
       }
-      if (migrated) {
-        try {
-          localStorage.setItem(SHORTCUTS_STORAGE_KEY, JSON.stringify(merged));
-        } catch {
-          // Ignore storage quota errors
-        }
+    }
+
+    if (!localStorage.getItem('nedshell_shortcuts_migrated_v2')) {
+      localStorage.setItem('nedshell_shortcuts_migrated_v2', '1');
+      if (merged.toggleSidebar.code === 'KeyB' && merged.toggleSidebar.ctrl && !merged.toggleSidebar.shift && !merged.toggleSidebar.alt && !merged.toggleSidebar.meta) {
+        merged.toggleSidebar = { ...DEFAULT_SHORTCUTS.toggleSidebar };
+        migrated = true;
+      }
+      if (merged.newTab.code === 'KeyT' && merged.newTab.alt && !merged.newTab.ctrl && !merged.newTab.shift && !merged.newTab.meta) {
+        merged.newTab = { ...DEFAULT_SHORTCUTS.newTab };
+        migrated = true;
+      }
+      if (merged.commandPalette.code === 'KeyK' && merged.commandPalette.ctrl && !merged.commandPalette.shift && !merged.commandPalette.alt && !merged.commandPalette.meta) {
+        merged.commandPalette = { ...DEFAULT_SHORTCUTS.commandPalette };
+        migrated = true;
+      }
+    }
+
+    if (migrated) {
+      try {
+        localStorage.setItem(SHORTCUTS_STORAGE_KEY, JSON.stringify(merged));
+      } catch {
+        // Ignore storage quota errors
       }
     }
     return merged;

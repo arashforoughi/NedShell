@@ -298,7 +298,7 @@ export function CommandPaletteModal({
 
         <div className="flex items-center justify-between border-t border-slate-800 bg-slate-950/70 px-4 py-1.5 text-[11px] text-slate-500">
           <span>↑↓ Navigate · Enter Execute</span>
-          <span>Ctrl+K / Cmd+K</span>
+          <span>Ctrl+Shift+T</span>
         </div>
       </div>
     </div>

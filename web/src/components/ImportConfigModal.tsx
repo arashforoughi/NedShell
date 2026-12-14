@@ -1,6 +1,6 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useEscapeKey } from '../hooks/usePanelDismiss';
-import { Check, FileUp, KeyRound, Upload, X } from 'lucide-react';
+import { Check, ChevronDown, FileUp, KeyRound, Lock, Plus, Upload, X } from 'lucide-react';
 import { api } from '../api';
 import type {
   CredentialMeta,
@@ -32,8 +32,27 @@ export function ImportConfigModal({
   const [step, setStep] = useState<'input' | 'preview'>('input');
   const [configText, setConfigText] = useState('');
   const [defaultFolder, setDefaultFolder] = useState('Imported');
-  const [defaultUser, setDefaultUser] = useState('root');
+
+  const [localCreds, setLocalCreds] = useState<CredentialMeta[]>(credentials);
+  useEffect(() => {
+    setLocalCreds((prev) => {
+      const seen = new Set(prev.map((c) => c.id));
+      const merged = [...prev];
+      for (const c of credentials) {
+        if (!seen.has(c.id)) merged.push(c);
+      }
+      return merged;
+    });
+  }, [credentials]);
+
   const [defaultCredId, setDefaultCredId] = useState(credentials[0]?.id ?? '');
+  const [creatingVaultCred, setCreatingVaultCred] = useState(false);
+  const [newVaultName, setNewVaultName] = useState('');
+  const [newVaultType, setNewVaultType] = useState<'key' | 'password'>('key');
+  const [newVaultKey, setNewVaultKey] = useState('');
+  const [newVaultPassphrase, setNewVaultPassphrase] = useState('');
+  const [newVaultPassword, setNewVaultPassword] = useState('');
+  const [savingVaultCred, setSavingVaultCred] = useState(false);
 
   const [drafts, setDrafts] = useState<ImportedSessionDraft[]>([]);
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
@@ -44,6 +63,8 @@ export function ImportConfigModal({
   const [submitting, setSubmitting] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const vaultKeyFileRef = useRef<HTMLInputElement | null>(null);
+  const mappingKeyFileRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   const handleFileLoad = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -51,6 +72,72 @@ export function ImportConfigModal({
     const text = await file.text();
     setConfigText(text);
     if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handleVaultKeyFileLoad = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    setNewVaultKey(text);
+    if (!newVaultName.trim()) {
+      setNewVaultName(file.name);
+    }
+    if (vaultKeyFileRef.current) vaultKeyFileRef.current.value = '';
+  };
+
+  const handleMappingKeyFileLoad = async (
+    path: string,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    updateMapping(path, {
+      mode: 'new',
+      privateKey: text,
+      newName: keyMappings[path]?.newName || file.name,
+    });
+    const el = mappingKeyFileRefs.current[path];
+    if (el) el.value = '';
+  };
+
+  const handleSaveNewVaultCred = async () => {
+    setError('');
+    if (!newVaultName.trim()) {
+      setError('Enter a name for the new Vault credential.');
+      return;
+    }
+    if (newVaultType === 'key' && !newVaultKey.trim()) {
+      setError('Paste or load a private key file.');
+      return;
+    }
+    if (newVaultType === 'password' && !newVaultPassword) {
+      setError('Enter a password for the new Vault credential.');
+      return;
+    }
+    setSavingVaultCred(true);
+    try {
+      const created = await api.saveCredential({
+        id: '',
+        name: newVaultName.trim(),
+        type: newVaultType,
+        private_key: newVaultType === 'key' ? newVaultKey.trim() : undefined,
+        passphrase:
+          newVaultType === 'key' && newVaultPassphrase ? newVaultPassphrase : undefined,
+        password: newVaultType === 'password' ? newVaultPassword : undefined,
+      });
+      setLocalCreds((prev) => [created, ...prev.filter((c) => c.id !== created.id)]);
+      setDefaultCredId(created.id);
+      setCreatingVaultCred(false);
+      setNewVaultName('');
+      setNewVaultKey('');
+      setNewVaultPassphrase('');
+      setNewVaultPassword('');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSavingVaultCred(false);
+    }
   };
 
   const handleParse = async (e: React.FormEvent) => {
@@ -61,7 +148,7 @@ export function ImportConfigModal({
       const res = await api.previewSSHConfig({
         config_text: configText,
         default_folder: defaultFolder.trim() || 'Imported',
-        default_user: defaultUser.trim() || 'root',
+        default_user: '',
         default_credential_id: defaultCredId,
       });
 
@@ -125,7 +212,7 @@ export function ImportConfigModal({
           resolvedCredByPath[path] = map.existingId || defaultCredId;
         } else {
           if (!map.privateKey.trim()) {
-            setError(`Paste the private key contents for ${path}, or map it to an existing key.`);
+            setError(`Paste or load the private key contents for ${path}, or map it to an existing Vault credential.`);
             setSubmitting(false);
             return;
           }
@@ -178,8 +265,15 @@ export function ImportConfigModal({
   const selectedCount = Object.values(selectedIds).filter(Boolean).length;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4" data-modal-backdrop="true" onMouseDown={onClose}>
-      <div className="w-full max-w-3xl rounded-xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]" onMouseDown={(e) => e.stopPropagation()}>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4"
+      data-modal-backdrop="true"
+      onMouseDown={onClose}
+    >
+      <div
+        className="w-full max-w-3xl rounded-xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
           <div className="flex items-center gap-2.5">
             <FileUp className="h-5 w-5 text-indigo-400" />
@@ -199,45 +293,158 @@ export function ImportConfigModal({
 
         {step === 'input' ? (
           <form onSubmit={handleParse} className="p-5 space-y-4 overflow-y-auto">
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
               <div>
-                <label className="block text-xs text-slate-400 mb-1">Target Folder</label>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Target Folder
+                </label>
                 <input
                   value={defaultFolder}
                   onChange={(e) => setDefaultFolder(e.target.value)}
                   placeholder="Imported"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  className="h-[38px] w-full rounded-lg border border-slate-700 bg-slate-950 px-3 text-sm text-white focus:border-indigo-500 focus:outline-none"
                 />
               </div>
+
               <div>
-                <label className="block text-xs text-slate-400 mb-1">Fallback Username</label>
-                <input
-                  value={defaultUser}
-                  onChange={(e) => setDefaultUser(e.target.value)}
-                  placeholder="root"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white font-mono"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Default Vault Credential</label>
-                <select
-                  value={defaultCredId}
-                  onChange={(e) => setDefaultCredId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                >
-                  <option value="">None (assign later)</option>
-                  {credentials.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} ({c.type})
-                    </option>
-                  ))}
-                </select>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-xs font-medium text-slate-300">
+                    Default Vault Credential
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setCreatingVaultCred((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-400 hover:text-indigo-300"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>{creatingVaultCred ? 'Cancel New' : 'Import / New Vault'}</span>
+                  </button>
+                </div>
+                <div className="relative">
+                  <select
+                    value={defaultCredId}
+                    onChange={(e) => setDefaultCredId(e.target.value)}
+                    className="h-[38px] w-full appearance-none rounded-lg border border-slate-700 bg-slate-950 pl-3 pr-9 text-sm text-white focus:border-indigo-500 focus:outline-none"
+                  >
+                    <option value="">None (assign later)</option>
+                    {localCreds.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.type === 'key' ? 'SSH Key' : 'Password'})
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                </div>
               </div>
             </div>
 
+            {creatingVaultCred && (
+              <div className="rounded-xl border border-indigo-500/35 bg-slate-950/90 p-3.5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-indigo-300">
+                    <KeyRound className="h-3.5 w-3.5" />
+                    <span>Add or Import Credential to Vault</span>
+                  </div>
+                  <div className="flex rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setNewVaultType('key')}
+                      className={`rounded-md px-2.5 py-0.5 font-medium transition-colors ${
+                        newVaultType === 'key'
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      SSH Key
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNewVaultType('password')}
+                      className={`rounded-md px-2.5 py-0.5 font-medium transition-colors ${
+                        newVaultType === 'password'
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Password
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <input
+                    value={newVaultName}
+                    onChange={(e) => setNewVaultName(e.target.value)}
+                    placeholder="Credential label (e.g. prod-ed25519)"
+                    className="h-9 rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                  />
+                  {newVaultType === 'key' ? (
+                    <input
+                      type="password"
+                      value={newVaultPassphrase}
+                      onChange={(e) => setNewVaultPassphrase(e.target.value)}
+                      placeholder="Key passphrase (optional)"
+                      className="h-9 rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                    />
+                  ) : (
+                    <div className="relative">
+                      <Lock className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+                      <input
+                        type="password"
+                        value={newVaultPassword}
+                        onChange={(e) => setNewVaultPassword(e.target.value)}
+                        placeholder="SSH password"
+                        className="h-9 w-full rounded-lg border border-slate-700 bg-slate-900 pl-8 pr-3 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {newVaultType === 'key' && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] text-slate-400">Private Key PEM</span>
+                      <button
+                        type="button"
+                        onClick={() => vaultKeyFileRef.current?.click()}
+                        className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-slate-700"
+                      >
+                        <Upload className="h-3 w-3" /> Load Key File
+                      </button>
+                      <input
+                        ref={vaultKeyFileRef}
+                        type="file"
+                        className="hidden"
+                        onChange={handleVaultKeyFileLoad}
+                      />
+                    </div>
+                    <textarea
+                      rows={3}
+                      value={newVaultKey}
+                      onChange={(e) => setNewVaultKey(e.target.value)}
+                      placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 p-2 font-mono text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                    />
+                  </div>
+                )}
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={savingVaultCred}
+                    onClick={() => void handleSaveNewVaultCred()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    <span>{savingVaultCred ? 'Saving...' : 'Save to Vault & Select'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <label className="text-xs text-slate-400">OpenSSH Config Content</label>
+                <label className="text-xs font-medium text-slate-300">OpenSSH Config Content</label>
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
@@ -289,7 +496,6 @@ export function ImportConfigModal({
               </div>
             )}
 
-            {/* IdentityFile -> Vault Credential Mapping */}
             {identityFiles.length > 0 && (
               <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3.5 space-y-3">
                 <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -316,7 +522,7 @@ export function ImportConfigModal({
                                 : 'border-slate-700 text-slate-400'
                             }`}
                           >
-                            Use Vault Key
+                            Use Vault Credential
                           </button>
                           <button
                             type="button"
@@ -327,24 +533,42 @@ export function ImportConfigModal({
                                 : 'border-slate-700 text-slate-400'
                             }`}
                           >
-                            Paste Private Key
+                            Import / Paste Key
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => mappingKeyFileRefs.current[path]?.click()}
+                            className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-700"
+                          >
+                            <Upload className="h-3 w-3" /> Load File
+                          </button>
+                          <input
+                            ref={(el) => {
+                              mappingKeyFileRefs.current[path] = el;
+                            }}
+                            type="file"
+                            className="hidden"
+                            onChange={(e) => void handleMappingKeyFileLoad(path, e)}
+                          />
                         </div>
                       </div>
 
                       {m.mode === 'existing' ? (
-                        <select
-                          value={m.existingId}
-                          onChange={(e) => updateMapping(path, { existingId: e.target.value })}
-                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
-                        >
-                          <option value="">Use default credential</option>
-                          {credentials.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name} ({c.type})
-                            </option>
-                          ))}
-                        </select>
+                        <div className="relative">
+                          <select
+                            value={m.existingId}
+                            onChange={(e) => updateMapping(path, { existingId: e.target.value })}
+                            className="h-9 w-full appearance-none rounded-lg border border-slate-700 bg-slate-950 pl-3 pr-8 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                          >
+                            <option value="">Use default credential</option>
+                            {localCreds.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name} ({c.type === 'key' ? 'SSH Key' : 'Password'})
+                              </option>
+                            ))}
+                          </select>
+                          <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                        </div>
                       ) : (
                         <div className="space-y-2">
                           <input
@@ -375,7 +599,6 @@ export function ImportConfigModal({
               </div>
             )}
 
-            {/* Parsed Sessions Table */}
             <div className="rounded-lg border border-slate-800 overflow-hidden">
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">

@@ -11,6 +11,7 @@ export interface Session {
   type?: 'ssh' | 'local';
   name: string;
   folder_id?: string;
+  source?: 'vault' | 'ssh_config';
   environment?: EnvironmentTag;
   agent_forward?: boolean;
   host: string;

@@ -5,6 +5,7 @@ import {
   DEFAULT_TERMINAL_SETTINGS,
   FONT_OPTIONS,
   TERMINAL_THEMES,
+  resolveTerminalFontFamily,
   type AppThemeId,
   type CursorStyleOption,
   type TerminalSettings,
@@ -35,6 +36,11 @@ export function TerminalAppearancePopover({
       theme: settings.syncTerminalWithAppTheme ? preset.pairedTerminalTheme : settings.theme,
     });
   };
+
+  const isPresetFont = FONT_OPTIONS.some((f) => f.value === settings.fontFamily);
+  const resolvedFont = resolveTerminalFontFamily(settings.fontFamily);
+  const activeTerminalTheme =
+    TERMINAL_THEMES[settings.theme]?.theme ?? TERMINAL_THEMES['deep-slate'].theme;
 
   return (
     <div
@@ -187,43 +193,75 @@ export function TerminalAppearancePopover({
           </div>
 
           {/* Font Family & Font Size */}
-          <div className="grid grid-cols-12 gap-3 border-t border-slate-800 pt-4">
-            <div className="col-span-8">
-              <label className="block text-xs font-medium text-slate-400 mb-1.5">Font Family</label>
-              <select
-                value={settings.fontFamily}
-                onChange={(e) => update({ fontFamily: e.target.value })}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
-              >
-                {FONT_OPTIONS.map((f) => (
-                  <option key={f.label} value={f.value}>
-                    {f.label}
-                  </option>
-                ))}
-              </select>
+          <div className="space-y-2.5 border-t border-slate-800 pt-4">
+            <div className="grid grid-cols-12 gap-3">
+              <div className="col-span-8">
+                <label className="block text-xs font-medium text-slate-400 mb-1.5">Font Family</label>
+                <select
+                  value={isPresetFont ? settings.fontFamily : '__custom__'}
+                  onChange={(e) => {
+                    if (e.target.value !== '__custom__') {
+                      update({ fontFamily: e.target.value });
+                    }
+                  }}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                >
+                  {FONT_OPTIONS.map((f) => (
+                    <option key={f.label} value={f.value}>
+                      {f.label}
+                    </option>
+                  ))}
+                  {!isPresetFont && <option value="__custom__">Custom System Font</option>}
+                </select>
+              </div>
+
+              <div className="col-span-4">
+                <label className="block text-xs font-medium text-slate-400 mb-1.5">Font Size</label>
+                <div className="flex items-center justify-between rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5">
+                  <button
+                    type="button"
+                    disabled={settings.fontSize <= 10}
+                    onClick={() => update({ fontSize: Math.max(10, settings.fontSize - 1) })}
+                    className="px-1.5 text-sm font-bold text-slate-300 hover:text-white disabled:opacity-30"
+                  >
+                    −
+                  </button>
+                  <span className="font-mono text-xs text-white">{settings.fontSize}px</span>
+                  <button
+                    type="button"
+                    disabled={settings.fontSize >= 28}
+                    onClick={() => update({ fontSize: Math.min(28, settings.fontSize + 1) })}
+                    className="px-1.5 text-sm font-bold text-slate-300 hover:text-white disabled:opacity-30"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
             </div>
 
-            <div className="col-span-4">
-              <label className="block text-xs font-medium text-slate-400 mb-1.5">Font Size</label>
-              <div className="flex items-center justify-between rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5">
-                <button
-                  type="button"
-                  disabled={settings.fontSize <= 10}
-                  onClick={() => update({ fontSize: Math.max(10, settings.fontSize - 1) })}
-                  className="px-1.5 text-sm font-bold text-slate-300 hover:text-white disabled:opacity-30"
-                >
-                  −
-                </button>
-                <span className="font-mono text-xs text-white">{settings.fontSize}px</span>
-                <button
-                  type="button"
-                  disabled={settings.fontSize >= 28}
-                  onClick={() => update({ fontSize: Math.min(28, settings.fontSize + 1) })}
-                  className="px-1.5 text-sm font-bold text-slate-300 hover:text-white disabled:opacity-30"
-                >
-                  +
-                </button>
-              </div>
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                Custom System Font Name (optional, e.g. <span className="font-mono text-slate-300">Adwaita Mono</span>, <span className="font-mono text-slate-300">Iosevka</span>)
+              </label>
+              <input
+                type="text"
+                value={settings.fontFamily}
+                onChange={(e) => update({ fontFamily: e.target.value })}
+                placeholder="Adwaita Mono, DejaVu Sans Mono, monospace"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+              />
+            </div>
+
+            <div
+              style={{
+                fontFamily: resolvedFont,
+                fontSize: `${settings.fontSize}px`,
+                backgroundColor: activeTerminalTheme.background,
+                color: activeTerminalTheme.foreground,
+              }}
+              className="rounded-lg border border-slate-800 px-3 py-2 truncate"
+            >
+              arash@workstation:~$ kubectl get nodes -o wide 0O 1lI {'{} [] => !='}
             </div>
           </div>
 

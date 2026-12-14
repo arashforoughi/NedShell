@@ -14,7 +14,7 @@ import {
   type ShortcutMap,
   type TabJumpModifier,
 } from './shortcutConfig';
-import { Activity,
+import { Maximize2, Minimize2, Activity,
   ArrowLeftRight,
   Bell,
   CheckSquare,
@@ -185,6 +185,7 @@ type ToolbarItemId =
   | 'layout'
   | 'theme'
   | 'shortcuts'
+  | 'fullscreen'
   | 'snippets'
   | 'sftp'
   | 'tunnels'
@@ -196,12 +197,13 @@ type ToolbarItemId =
   | 'audit'
   | 'find';
 
-const DEFAULT_PINNED_ITEMS: ToolbarItemId[] = ['layout', 'theme', 'shortcuts', 'snippets', 'sftp'];
+const DEFAULT_PINNED_ITEMS: ToolbarItemId[] = ['layout', 'theme', 'shortcuts', 'fullscreen', 'snippets', 'sftp'];
 
 const ALL_TOOLBAR_IDS: ToolbarItemId[] = [
   'layout',
   'theme',
   'shortcuts',
+  'fullscreen',
   'snippets',
   'sftp',
   'tunnels',
@@ -257,8 +259,8 @@ function loadPinnedToolbar(): ToolbarItemId[] {
     const valid = parsed.filter((id): id is ToolbarItemId =>
       ALL_TOOLBAR_IDS.includes(id as ToolbarItemId)
     );
-    if (!localStorage.getItem('nedshell_pinned_toolbar_v2')) {
-      localStorage.setItem('nedshell_pinned_toolbar_v2', '1');
+    if (!localStorage.getItem('nedshell_pinned_toolbar_v3')) {
+      localStorage.setItem('nedshell_pinned_toolbar_v3', '1');
       localStorage.setItem(PINNED_TOOLBAR_KEY, JSON.stringify(DEFAULT_PINNED_ITEMS));
       return DEFAULT_PINNED_ITEMS;
     }
@@ -652,6 +654,65 @@ export default function App() {
 
   const [showPalette, setShowPalette] = useState(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  useEffect(() => {
+    const syncFs = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      setIsFullscreen(Boolean(document.fullscreenElement || doc.webkitFullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', syncFs);
+    document.addEventListener('webkitfullscreenchange', syncFs);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFs);
+      document.removeEventListener('webkitfullscreenchange', syncFs);
+    };
+  }, []);
+
+  const toggleAppFullscreen = useCallback(async () => {
+    try {
+      const wailsRuntime = (window as unknown as {
+        runtime?: {
+          WindowToggleFullscreen?: () => void;
+          WindowIsFullscreen?: () => Promise<boolean>;
+        };
+      }).runtime;
+      if (wailsRuntime?.WindowToggleFullscreen) {
+        wailsRuntime.WindowToggleFullscreen();
+        if (wailsRuntime.WindowIsFullscreen) {
+          window.setTimeout(async () => {
+            try {
+              const fs = await wailsRuntime.WindowIsFullscreen!();
+              setIsFullscreen(Boolean(fs));
+            } catch {
+              setIsFullscreen((v) => !v);
+            }
+          }, 80);
+        } else {
+          setIsFullscreen((v) => !v);
+        }
+        return;
+      }
+      const doc = document as Document & {
+        webkitFullscreenElement?: Element | null;
+        webkitExitFullscreen?: () => Promise<void>;
+      };
+      const rootEl = document.documentElement as HTMLElement & {
+        webkitRequestFullscreen?: () => Promise<void>;
+      };
+      if (document.fullscreenElement || doc.webkitFullscreenElement) {
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else if (doc.webkitExitFullscreen) await doc.webkitExitFullscreen();
+        setIsFullscreen(false);
+      } else {
+        if (rootEl.requestFullscreen) await rootEl.requestFullscreen();
+        else if (rootEl.webkitRequestFullscreen) await rootEl.webkitRequestFullscreen();
+        setIsFullscreen(true);
+      }
+    } catch {
+      // Ignore fullscreen permission errors
+    }
+  }, []);
   const [shortcuts, setShortcuts] = useState<ShortcutMap>(() => loadShortcuts());
   const [tabJumpMod, setTabJumpMod] = useState<TabJumpModifier>(() => loadTabJumpModifier());
   const [recordingAction, setRecordingAction] = useState<ShortcutActionId | null>(null);
@@ -726,6 +787,7 @@ export default function App() {
   const [openSessionMenuId, setOpenSessionMenuId] = useState<string | null>(null);
   const [sessionMenuUpward, setSessionMenuUpward] = useState(false);
   const [draggedSessionId, setDraggedSessionId] = useState<string | null>(null);
+  const [workspaceDropSide, setWorkspaceDropSide] = useState<'left' | 'right' | 'center' | null>(null);
   const [sessionDropTarget, setSessionDropTarget] = useState<
     | { kind: 'folder'; folder: string }
     | { kind: 'session'; sessionId: string; position: 'before' | 'after' }
@@ -1024,6 +1086,13 @@ export default function App() {
         return;
       }
 
+      if (matchesShortcut(e, shortcuts.toggleFullscreen)) {
+        e.preventDefault();
+        e.stopPropagation();
+        void toggleAppFullscreen();
+        return;
+      }
+
       if (matchesShortcut(e, shortcuts.toggleBroadcast)) {
         if (tabs.length >= 2) {
           e.preventDefault();
@@ -1137,6 +1206,7 @@ export default function App() {
     recordingAction,
     showShortcutsModal,
     toggleSidebarVisibility,
+    toggleAppFullscreen,
   ]);
 
   const handleSettingsChange = (next: TerminalSettings) => {
@@ -1205,6 +1275,30 @@ export default function App() {
   useEffect(() => {
     refreshAll();
   }, [refreshAll]);
+
+  // Live ~/.ssh/config auto-sync on focus and every 3 seconds
+  useEffect(() => {
+    if (!status.authenticated) return;
+    let cancelled = false;
+    const syncSessionsQuietly = async () => {
+      try {
+        const sessRes = await api.getSessions();
+        if (cancelled) return;
+        setSessions(sessRes.sessions || []);
+        setFolders(sessRes.folders || []);
+      } catch {
+        // ignore transient polling errors
+      }
+    };
+    const onFocus = () => void syncSessionsQuietly();
+    window.addEventListener('focus', onFocus);
+    const timer = window.setInterval(syncSessionsQuietly, 3000);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', onFocus);
+      window.clearInterval(timer);
+    };
+  }, [status.authenticated]);
 
   useEffect(() => {
     if (!status.authenticated || !status.unlocked || status.auto_lock_minutes <= 0) {
@@ -1381,6 +1475,40 @@ export default function App() {
       }
       return next;
     });
+  };
+
+  const openSessionInSplit = (session: Session, side: 'left' | 'right') => {
+    if (tabs.length === 0) {
+      openSessionTab(session);
+      return;
+    }
+    if (session.type !== 'local') {
+      recordRecentSession(session.id);
+      if (session.folder_id && session.folder_id !== 'General') {
+        recordRecentFolder(session.folder_id);
+      }
+    }
+    const newTabId = `${session.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    setTabs((prev) => [...prev, { tabId: newTabId, session }]);
+    setActiveTabId(newTabId);
+    setLayoutMode('cols');
+    setPaneTabIds((prev) => {
+      const valid = prev.filter((id) => tabs.some((t) => t.tabId === id));
+      const anchor =
+        (activeTabId && valid.includes(activeTabId) ? activeTabId : valid[0]) ||
+        tabs[tabs.length - 1]?.tabId;
+      if (!anchor) return [newTabId];
+      if (side === 'left') {
+        const rightPane = valid.length >= 2 && valid[1] !== anchor ? valid[1] : anchor;
+        return [newTabId, rightPane];
+      }
+      const leftPane = valid[0] || anchor;
+      return [leftPane, newTabId];
+    });
+    if (!sidebarPinned) {
+      updateSidebarOpen(false);
+    }
+    notify(`Attached "${session.name}" on ${side === 'left' ? 'Left' : 'Right'} split pane`);
   };
 
   const reorderTabs = (sourceTabId: string, targetTabId: string) => {
@@ -1666,9 +1794,16 @@ export default function App() {
       {
         id: 'toggle-sidebar',
         label: sidebarOpen ? 'Hide Session Manager Sidebar' : 'Show Session Manager Sidebar',
-        subtitle: 'Toggle left session panel visibility (Ctrl+B)',
+        subtitle: `Toggle left session panel visibility (${shortcuts.toggleSidebar.label})`,
         keywords: 'sidebar panel hide show drawer',
         onSelect: toggleSidebarVisibility,
+      },
+      {
+        id: 'toggle-fullscreen',
+        label: isFullscreen ? 'Exit Fullscreen Mode' : 'Enter Fullscreen Mode',
+        subtitle: `Toggle fullscreen workspace (${shortcuts.toggleFullscreen.label})`,
+        keywords: 'fullscreen maximize window f11',
+        onSelect: () => void toggleAppFullscreen(),
       },
       {
         id: 'pin-sidebar',
@@ -1941,7 +2076,7 @@ export default function App() {
     totalUnreadAlerts,
   ]);
 
-  const groupedSessions = useMemo(() => {
+  const { groupedSessions, ungroupedSessions } = useMemo(() => {
     const q = search.toLowerCase();
     const filtered = sessions.filter(
       (s) =>
@@ -1949,21 +2084,27 @@ export default function App() {
         s.host.toLowerCase().includes(q) ||
         (s.folder_id || '').toLowerCase().includes(q)
     );
+    const explicitFolders = new Set(
+      folders.map((f) => (f.name || '').trim()).filter((n) => n && n !== 'General')
+    );
     const groups: Record<string, Session[]> = {};
     if (!q) {
-      const hasGeneralSession = sessions.some((s) => (s.folder_id || 'General') === 'General');
       for (const f of folders) {
         const key = (f.name || '').trim();
-        if (!key || groups[key]) continue;
-        if (key === 'General' && !hasGeneralSession) continue;
+        if (!key || key === 'General' || groups[key]) continue;
         groups[key] = [];
       }
     }
+    const ungrouped: Session[] = [];
     for (const s of filtered) {
-      const key = s.folder_id || 'General';
-      (groups[key] ||= []).push(s);
+      const rawKey = (s.folder_id || '').trim();
+      if (!rawKey || (rawKey === 'General' && !explicitFolders.has('General'))) {
+        ungrouped.push(s);
+      } else {
+        (groups[rawKey] ||= []).push(s);
+      }
     }
-    return groups;
+    return { groupedSessions: groups, ungroupedSessions: ungrouped };
   }, [sessions, folders, search]);
 
   const favoriteSessions = useMemo(() => {
@@ -2331,6 +2472,21 @@ export default function App() {
             setShowShortcutsModal((v) => !v);
           },
         },
+        {
+          id: 'fullscreen',
+          label: isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen',
+          subtitle: `Toggle fullscreen workspace mode (${shortcuts.toggleFullscreen.label})`,
+          icon: isFullscreen ? (
+            <Minimize2 className="h-4 w-4 text-cyan-400" />
+          ) : (
+            <Maximize2 className="h-4 w-4 text-cyan-400" />
+          ),
+          active: isFullscreen,
+          onTrigger: () => {
+            setShowToolsMenu(false);
+            void toggleAppFullscreen();
+          },
+        },
       ],
     },
   ];
@@ -2426,7 +2582,11 @@ export default function App() {
 
   const handleDissolveFolder = async (folderName: string, count: number) => {
     try {
+      const removedIds = new Set(
+        sessions.filter((s) => (s.folder_id || '').trim() === folderName).map((s) => s.id)
+      );
       await api.dissolveFolder(folderName);
+      setSelectedSessionIds((prev) => prev.filter((id) => !removedIds.has(id)));
       setCollapsedFolders((prev) => {
         const next = { ...prev };
         delete next[folderName];
@@ -2440,7 +2600,7 @@ export default function App() {
       await refreshAll();
       notify(
         count > 0
-          ? `Deleted folder "${folderName}" — moved ${count} server${count === 1 ? '' : 's'} to General`
+          ? `Deleted folder "${folderName}" and ${count} server${count === 1 ? '' : 's'}`
           : `Deleted folder "${folderName}"`
       );
     } catch (err) {
@@ -2672,7 +2832,7 @@ export default function App() {
                   updateSidebarOpen(true);
                 }}
                 className="group/brand relative flex h-9 w-9 items-center justify-center rounded-xl text-slate-200 hover:bg-slate-800/80 transition-colors"
-                title="Expand Session Manager (Ctrl+B)"
+                title={`Expand Session Manager (${shortcuts.toggleSidebar.label})`}
                 aria-label="Expand Session Manager"
               >
                 <span className="flex items-center justify-center transition-all duration-150 group-hover/brand:scale-75 group-hover/brand:opacity-0">
@@ -2688,7 +2848,7 @@ export default function App() {
                   type="button"
                   onClick={() => setShowPalette(true)}
                   className="group/nav relative flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800/80 hover:text-white transition-all"
-                  title="Quick Connect & Search (Ctrl+K)"
+                  title={`Quick Connect & Search (${shortcuts.commandPalette.label})`}
                   aria-label="Quick Connect & Search"
                 >
                   <span className="absolute -left-1.5 h-4 w-[3px] rounded-r-full bg-indigo-400 opacity-0 transition-opacity group-hover/nav:opacity-100" />
@@ -2709,7 +2869,7 @@ export default function App() {
                   type="button"
                   onClick={() => openHostTerminal(false)}
                   className="group/nav relative flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800/80 hover:text-cyan-300 transition-all"
-                  title="New Localhost Terminal"
+                  title={`New Localhost Terminal (${shortcuts.newTab.label})`}
                   aria-label="New Localhost Terminal"
                 >
                   <span className="absolute -left-1.5 h-4 w-[3px] rounded-r-full bg-cyan-400 opacity-0 transition-opacity group-hover/nav:opacity-100" />
@@ -2935,7 +3095,7 @@ export default function App() {
                   type="button"
                   onClick={() => updateSidebarOpen(false)}
                   className="rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
-                  title="Hide Session Manager (Ctrl+B)"
+                  title={`Hide Session Manager (${shortcuts.toggleSidebar.label})`}
                 >
                   <PanelLeftClose className="h-3.5 w-3.5" />
                 </button>
@@ -3163,6 +3323,7 @@ export default function App() {
                       setDraggedSessionId(sess.id);
                       e.dataTransfer.effectAllowed = 'move';
                       e.dataTransfer.setData('text/plain', sess.id);
+                      e.dataTransfer.setData('application/x-nedshell-session', sess.id);
                     }}
                     onDragOver={(e) => {
                       e.preventDefault();
@@ -3199,6 +3360,7 @@ export default function App() {
                     onDragEnd={() => {
                       setDraggedSessionId(null);
                       setSessionDropTarget(null);
+                      setWorkspaceDropSide(null);
                       window.setTimeout(() => {
                         draggingSessionRef.current = false;
                       }, 50);
@@ -3349,19 +3511,44 @@ export default function App() {
                             <Copy className="h-3.5 w-3.5 text-cyan-400" />
                             <span>Duplicate</span>
                           </button>
-                          <div className="my-1 border-t border-slate-800" />
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              setOpenSessionMenuId(null);
-                              await api.deleteSession(sess.id);
-                              refreshAll();
-                            }}
-                            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-rose-300 hover:bg-rose-500/15"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            <span>Delete</span>
-                          </button>
+                          {sess.source !== 'ssh_config' && (
+                            <>
+                              <div className="my-1 border-t border-slate-800" />
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  setOpenSessionMenuId(null);
+                                  const deletableSelected =
+                                    validSelectedSessions.length > 1 &&
+                                    (isChecked || validSelectedSessions.some((s) => s.id === sess.id))
+                                      ? validSelectedSessions.filter((s) => s.source !== 'ssh_config')
+                                      : [sess];
+                                  await Promise.all(
+                                    deletableSelected.map((s) => api.deleteSession(s.id))
+                                  );
+                                  setSelectedSessionIds([]);
+                                  setMultiSelectMode(false);
+                                  await refreshAll();
+                                  notify(
+                                    deletableSelected.length > 1
+                                      ? `Deleted ${deletableSelected.length} servers`
+                                      : `Deleted "${sess.name}"`
+                                  );
+                                }}
+                                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-rose-300 hover:bg-rose-500/15"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                <span>
+                                  {validSelectedSessions.length > 1 &&
+                                  (isChecked || validSelectedSessions.some((s) => s.id === sess.id))
+                                    ? `Delete Selected (${
+                                        validSelectedSessions.filter((s) => s.source !== 'ssh_config').length
+                                      })`
+                                    : 'Delete'}
+                                </span>
+                              </button>
+                            </>
+                          )}
                         </div>
                       )}
                     </div>
@@ -3478,6 +3665,13 @@ export default function App() {
                     </div>
                   )}
 
+                  {ungroupedSessions.length > 0 && (
+                    <div className="space-y-0.5 pb-1">
+                      {ungroupedSessions.map((sess) =>
+                        renderSessionRow(sess, `root:${sess.id}`, false)
+                      )}
+                    </div>
+                  )}
                   {Object.entries(groupedSessions).map(([folder, items]) => {
                     const isCollapsed = !isSearching && !!collapsedFolders[folder];
                     const selectedInFolder = items.filter((s) =>
@@ -3702,7 +3896,7 @@ export default function App() {
                                   </span>
                                 </button>
 
-                                {folder !== 'General' && (
+                                {folder !== 'General' && folder !== '~/.ssh/config' && (
                                   <>
                                     <button
                                       type="button"
@@ -3795,6 +3989,33 @@ export default function App() {
                     <span>Open {validSelectedSessions.length} Tiled Only</span>
                   </button>
                 )}
+                {validSelectedSessions.some((s) => s.source !== 'ssh_config') && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const deletable = validSelectedSessions.filter(
+                        (s) => s.source !== 'ssh_config'
+                      );
+                      if (deletable.length === 0) return;
+                      await Promise.all(deletable.map((s) => api.deleteSession(s.id)));
+                      setSelectedSessionIds([]);
+                      setMultiSelectMode(false);
+                      await refreshAll();
+                      notify(
+                        deletable.length > 1
+                          ? `Deleted ${deletable.length} servers`
+                          : `Deleted "${deletable[0].name}"`
+                      );
+                    }}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/25 transition-colors"
+                  >
+                    <Trash2 className="h-3 w-3 text-rose-400" />
+                    <span>
+                      Delete Selected (
+                      {validSelectedSessions.filter((s) => s.source !== 'ssh_config').length})
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -3853,7 +4074,7 @@ export default function App() {
                 }`}
                 title={
                   sidebarPinned
-                    ? 'Show Session Manager (Ctrl+B)'
+                    ? 'Show Session Manager (${shortcuts.toggleSidebar.label})'
                     : 'Open Session Manager (Auto-hide mode)'
                 }
               >
@@ -4010,7 +4231,7 @@ export default function App() {
                   type="button"
                   onClick={() => setShowPalette(true)}
                   className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800/80 hover:text-indigo-300 transition-colors"
-                  title="Command Palette & Quick Connect (Ctrl+K)"
+                  title={`Command Palette & Quick Connect (${shortcuts.commandPalette.label})`}
                 >
                   <svg
                     viewBox="0 0 24 24"
@@ -4142,6 +4363,26 @@ export default function App() {
                         aria-label="Keyboard Shortcuts"
                       >
                         <Keyboard className="h-3.5 w-3.5" />
+                      </button>
+                    );
+                  case 'fullscreen':
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => void toggleAppFullscreen()}
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                          isFullscreen
+                            ? 'border-cyan-500 bg-cyan-500/20 text-cyan-200'
+                            : 'border-slate-700 bg-slate-800/70 text-slate-300 hover:border-indigo-500/50 hover:text-white'
+                        }`}
+                        title={`${isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'} (${shortcuts.toggleFullscreen.label})`}
+                        aria-label="Toggle Fullscreen"
+                      >
+                        {isFullscreen ? (
+                          <Minimize2 className="h-3.5 w-3.5" />
+                        ) : (
+                          <Maximize2 className="h-3.5 w-3.5" />
+                        )}
                       </button>
                     );
                   case 'snippets':
@@ -4682,7 +4923,112 @@ export default function App() {
         )}
 
         <div className="flex flex-1 min-h-0">
-          <div ref={workspaceRef} className="relative flex-1 min-w-0 min-h-0 bg-[#090d16]">
+          <div
+            ref={workspaceRef}
+            onDragOver={(e) => {
+              const types = Array.from(e.dataTransfer.types || []);
+              const hasSessionDrag =
+                Boolean(draggedSessionId) ||
+                types.includes('application/x-nedshell-session');
+              const hasTabDrag = Boolean(draggedTabId);
+              if (!hasSessionDrag && !hasTabDrag) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
+              if (tabs.length === 0) {
+                if (workspaceDropSide !== 'center') setWorkspaceDropSide('center');
+                return;
+              }
+              const rect = e.currentTarget.getBoundingClientRect();
+              const side: 'left' | 'right' =
+                e.clientX < rect.left + rect.width / 2 ? 'left' : 'right';
+              if (workspaceDropSide !== side) setWorkspaceDropSide(side);
+            }}
+            onDragLeave={(e) => {
+              const related = e.relatedTarget as Node | null;
+              if (!related || !e.currentTarget.contains(related)) {
+                setWorkspaceDropSide(null);
+              }
+            }}
+            onDrop={(e) => {
+              const side = workspaceDropSide;
+              setWorkspaceDropSide(null);
+              const sessId =
+                draggedSessionId ||
+                e.dataTransfer.getData('application/x-nedshell-session') ||
+                e.dataTransfer.getData('text/plain');
+              const tabIdDrop = draggedTabId;
+              setDraggedSessionId(null);
+              setDraggedTabId(null);
+
+              if (sessId) {
+                const targetSess = sessions.find((s) => s.id === sessId);
+                if (targetSess) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (tabs.length === 0 || side === 'center' || !side) {
+                    openSessionTab(targetSess);
+                  } else {
+                    openSessionInSplit(targetSess, side);
+                  }
+                  return;
+                }
+              }
+
+              if (tabIdDrop && tabs.length >= 2 && (side === 'left' || side === 'right')) {
+                e.preventDefault();
+                e.stopPropagation();
+                const other =
+                  (activeTabId && activeTabId !== tabIdDrop ? activeTabId : null) ||
+                  tabs.find((t) => t.tabId !== tabIdDrop)?.tabId;
+                setLayoutMode('cols');
+                setPaneTabIds(
+                  other
+                    ? side === 'left'
+                      ? [tabIdDrop, other]
+                      : [other, tabIdDrop]
+                    : [tabIdDrop]
+                );
+                setActiveTabId(tabIdDrop);
+              }
+            }}
+            className="relative flex-1 min-w-0 min-h-0 bg-[#090d16]"
+          >
+            {workspaceDropSide && (
+              <div className="pointer-events-none absolute inset-0 z-40 flex">
+                {workspaceDropSide === 'center' ? (
+                  <div className="m-4 flex flex-1 items-center justify-center rounded-2xl border-2 border-dashed border-indigo-400 bg-indigo-500/15 backdrop-blur-[1px]">
+                    <div className="rounded-xl border border-indigo-400/50 bg-slate-950/90 px-4 py-2.5 text-xs font-semibold text-indigo-200 shadow-2xl">
+                      Drop to Open Terminal
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div
+                      className={`m-3 flex flex-1 items-center justify-center rounded-2xl border-2 transition-all ${
+                        workspaceDropSide === 'left'
+                          ? 'border-indigo-400 bg-indigo-500/20 shadow-inner'
+                          : 'border-dashed border-slate-700/60 bg-slate-950/20 opacity-50'
+                      }`}
+                    >
+                      <div className="rounded-xl border border-indigo-400/50 bg-slate-950/90 px-3.5 py-2 text-xs font-semibold text-indigo-200 shadow-xl">
+                        ← Split Left &amp; Attach
+                      </div>
+                    </div>
+                    <div
+                      className={`m-3 flex flex-1 items-center justify-center rounded-2xl border-2 transition-all ${
+                        workspaceDropSide === 'right'
+                          ? 'border-cyan-400 bg-cyan-500/20 shadow-inner'
+                          : 'border-dashed border-slate-700/60 bg-slate-950/20 opacity-50'
+                      }`}
+                    >
+                      <div className="rounded-xl border border-cyan-400/50 bg-slate-950/90 px-3.5 py-2 text-xs font-semibold text-cyan-200 shadow-xl">
+                        Split Right &amp; Attach →
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
             {tabs.length === 0 ? (
               <div className="h-full overflow-y-auto px-6 py-8">
                 <div className="mx-auto max-w-5xl space-y-7">
@@ -5532,7 +5878,7 @@ export default function App() {
       {status.auth_enabled && !status.authenticated && <LoginModal onLoggedIn={refreshAll} />}
 
       {showAboutModal && (
-        <AboutModal version="0.8.3" onClose={() => setShowAboutModal(false)} />
+        <AboutModal version="0.8.4" onClose={() => setShowAboutModal(false)} />
       )}
 
       {status.authenticated && (!status.unlocked || showVaultModal) && (
