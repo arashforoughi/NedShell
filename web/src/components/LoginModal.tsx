@@ -36,7 +36,7 @@ export function LoginModal({ onLoggedIn }: LoginModalProps) {
         <div className="flex items-center gap-3">
           <BrandLogo size={40} />
           <div>
-            <h2 className="text-lg font-semibold text-white">Sign in to NedShell</h2>
+            <h2 className="text-lg font-semibold text-white">Sign in to <span className="font-brand font-bold tracking-[-0.03em]">Ned<span className="bg-gradient-to-r from-[#2CE6F5] via-[#38BDF8] to-[#6C77E0] bg-clip-text text-transparent">Shell</span></span></h2>
             <p className="text-xs text-slate-400">Authentication is required for this instance.</p>
           </div>
         </div>

@@ -137,7 +137,7 @@ export function VaultModal({
             <BrandLogo size={40} />
             <div>
               <h2 className="text-lg font-semibold text-white">
-                {initialized ? 'Unlock NedShell Vault' : 'Create NedShell Master Password'}
+                {initialized ? <>Unlock <span className="font-brand font-bold tracking-[-0.03em]">Ned<span className="bg-gradient-to-r from-[#2CE6F5] via-[#38BDF8] to-[#6C77E0] bg-clip-text text-transparent">Shell</span></span> Vault</> : <>Create <span className="font-brand font-bold tracking-[-0.03em]">Ned<span className="bg-gradient-to-r from-[#2CE6F5] via-[#38BDF8] to-[#6C77E0] bg-clip-text text-transparent">Shell</span></span> Master Password</>}
               </h2>
               <p className="text-xs text-slate-400">
                 {initialized

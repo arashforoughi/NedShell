@@ -150,6 +150,22 @@ html, body, #root {
   margin: 0;
   background-color: var(--app-canvas-bg);
   color: var(--color-slate-200);
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.font-brand {
+  font-family: 'Space Grotesk', 'Plus Jakarta Sans', system-ui, sans-serif;
+  font-feature-settings: "ss01" on, "cv01" on;
+}
+
+.font-mono-tech {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.nedshell-wordmark-glow {
+  filter: drop-shadow(0 0 12px rgba(44, 230, 245, 0.28));
 }
 
 .nedshell-canvas-bg {

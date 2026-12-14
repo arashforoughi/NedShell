@@ -73,7 +73,7 @@ import { loadAlertSettings, saveAlertSettings, type AlertSettings } from './aler
 import { api } from './api';
 import { AlertSettingsModal } from './components/AlertSettingsModal';
 import { AuditLogDrawer } from './components/AuditLogDrawer';
-import { BrandLogo } from './components/BrandLogo';
+import { BrandLogo, BrandWordmark } from './components/BrandLogo';
 import { CommandPaletteModal, type PaletteAction } from './components/CommandPaletteModal';
 import { ExportSessionsModal } from './components/ExportSessionsModal';
 import { ImportConfigModal } from './components/ImportConfigModal';
@@ -2898,17 +2898,7 @@ export default function App() {
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-3 min-w-0">
                 <BrandLogo size={42} animated />
-                <div className="min-w-0">
-                  <div className="flex items-baseline gap-0.5 leading-none">
-                    <span className="text-2xl font-extrabold tracking-tight text-white">Ned</span>
-                    <span className="bg-gradient-to-r from-cyan-400 via-sky-400 to-indigo-400 bg-clip-text text-2xl font-extrabold tracking-tight text-transparent">
-                      Shell
-                    </span>
-                  </div>
-                  <p className="mt-1 text-[9.5px] font-semibold uppercase tracking-[0.14em] text-slate-400 truncate">
-                    SSH &amp; Tunnel Workspace
-                  </p>
-                </div>
+                <BrandWordmark size="md" showSubtitle />
               </div>
 
               <div className="flex items-center gap-1 shrink-0">
@@ -4688,15 +4678,7 @@ export default function App() {
                     <div className="flex items-center gap-4">
                       <BrandLogo size={54} />
                       <div>
-                        <div className="flex items-baseline gap-1">
-                          <span className="text-2xl font-extrabold tracking-tight text-white">Ned</span>
-                          <span className="bg-gradient-to-r from-cyan-400 via-sky-400 to-indigo-400 bg-clip-text text-2xl font-extrabold tracking-tight text-transparent">
-                            Shell
-                          </span>
-                          <span className="ml-2 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-indigo-300">
-                            Quick Launch
-                          </span>
-                        </div>
+                        <BrandWordmark size="lg" badge="Quick Launch" />
                         <p className="mt-1 text-xs text-slate-400">
                           {sessions.length} saved host{sessions.length === 1 ? '' : 's'} •{' '}
                           {tunnels.filter((t) => t.running).length}/{tunnels.length} active tunnel
