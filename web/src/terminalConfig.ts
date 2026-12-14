@@ -100,9 +100,19 @@ export const APP_THEMES: Record<AppThemeId, AppThemePreset> = {
 };
 
 export const FONT_OPTIONS: { label: string; value: string }[] = [
+  { label: 'SF Mono (macOS)', value: '"SF Mono", SFMono-Regular, ui-monospace, Menlo, Monaco, monospace' },
+  { label: 'Menlo (macOS)', value: 'Menlo, "SF Mono", Monaco, ui-monospace, monospace' },
+  { label: 'Monaco (macOS)', value: 'Monaco, Menlo, "SF Mono", ui-monospace, monospace' },
   { label: 'JetBrains Mono', value: '"JetBrains Mono", "Fira Code", monospace' },
   { label: 'Fira Code', value: '"Fira Code", "JetBrains Mono", monospace' },
   { label: 'Cascadia Code', value: '"Cascadia Code", "JetBrains Mono", monospace' },
+  { label: 'IBM Plex Mono', value: '"IBM Plex Mono", "JetBrains Mono", monospace' },
+  { label: 'Source Code Pro', value: '"Source Code Pro", "JetBrains Mono", monospace' },
+  { label: 'Roboto Mono', value: '"Roboto Mono", "JetBrains Mono", monospace' },
+  { label: 'Ubuntu Mono', value: '"Ubuntu Mono", "JetBrains Mono", monospace' },
+  { label: 'Inconsolata', value: '"Inconsolata", "JetBrains Mono", monospace' },
+  { label: 'Hack', value: '"Hack", "JetBrains Mono", monospace' },
+  { label: 'MesloLGS NF (Powerlevel10k)', value: '"MesloLGS NF", "MesloLGM Nerd Font", Menlo, monospace' },
   { label: 'System Monospace', value: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' },
 ];
 

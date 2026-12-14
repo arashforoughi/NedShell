@@ -56,8 +56,8 @@ export function AboutModal({ version = '0.8.1', onClose }: AboutModalProps) {
         {/* Hero Section */}
         <div className="relative px-6 pt-7 pb-5 border-b border-slate-800/80">
           <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-            <div className="relative flex h-20 w-20 shrink-0 items-center justify-center rounded-2xl border border-cyan-500/25 bg-slate-950/90 shadow-[0_0_30px_rgba(44,230,245,0.14)]">
-              <BrandLogo size={58} animated />
+            <div className="relative flex shrink-0 items-center justify-center drop-shadow-[0_6px_22px_rgba(44,230,245,0.2)]">
+              <BrandLogo size={88} animated />
             </div>
 
             <div className="min-w-0 flex-1">
