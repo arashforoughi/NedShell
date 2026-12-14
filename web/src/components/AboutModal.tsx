@@ -8,7 +8,7 @@ interface AboutModalProps {
   onClose: () => void;
 }
 
-export function AboutModal({ version = '0.8.1', onClose }: AboutModalProps) {
+export function AboutModal({ version = '0.8.3', onClose }: AboutModalProps) {
   useEscapeKey(onClose, true);
   const [copiedRepo, setCopiedRepo] = useState(false);
 

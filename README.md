@@ -51,7 +51,7 @@
 
 ## Download & Installation
 
-All versions, `.deb` / `.rpm` packages, and standalone binaries are published together on the **[GitHub Releases](https://github.com/arashforoughi/NedShell/releases)** page.
+All versions, native desktop installers (`.dmg`), Linux packages (`.deb` / `.rpm`), and standalone binaries are published together on the **[GitHub Releases](https://github.com/arashforoughi/NedShell/releases)** page.
 
 ### 1. Docker Compose (Prebuilt Container — Recommended)
 
@@ -83,7 +83,11 @@ sudo dnf install ./nedshell-0.8.3-1.x86_64.rpm
 
 NedShell starts automatically as a `systemd` service on `http://127.0.0.1:8080` (vault data in `/var/lib/nedshell`, config in `/etc/nedshell/nedshell.env`).
 
-### 4. Standalone Binaries (Linux / macOS / Windows)
+### 4. macOS Native Desktop App (`.dmg`)
+
+Download `NedShell_0.8.3_macOS_universal.dmg` (Apple Silicon & Intel) from **[GitHub Releases](https://github.com/arashforoughi/NedShell/releases)**, drag **NedShell** into `/Applications`, and launch it directly without a browser (vault data is stored in `~/Library/Application Support/NedShell`).
+
+### 5. Standalone Binaries (Linux / macOS / Windows)
 
 Download the archive for your OS from **[GitHub Releases](https://github.com/arashforoughi/NedShell/releases)**, extract it, and run:
 
@@ -91,7 +95,7 @@ Download the archive for your OS from **[GitHub Releases](https://github.com/ara
 ./nedshell --data-dir ./data --listen 127.0.0.1:8080
 ```
 
-### 5. First-Time Vault Setup & Local Dev Build
+### 6. First-Time Vault Setup & Local Dev Build
 
 - Open `http://127.0.0.1:8080`, create your **Master Vault Password** to initialize `vault.enc`, and optionally connect a Git, S3, or WebDAV backup target in the sidebar.
 - To build locally from source during development:

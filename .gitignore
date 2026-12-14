@@ -22,3 +22,4 @@ docker-compose.override.yml
 cmd/desktop/dist/*
 !cmd/desktop/dist/.gitkeep
 cmd/desktop/build/bin/
+web/wailsjs/
