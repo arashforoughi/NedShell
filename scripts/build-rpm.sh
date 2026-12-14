@@ -167,6 +167,7 @@ SVCEOF
     desktop_exec="/usr/bin/nedshell-desktop"
     rpm_desktop_install="install -m 0755 /work/payload/usr/bin/nedshell-desktop %{buildroot}/usr/bin/nedshell-desktop"
     rpm_desktop_file="%attr(0755,root,root) /usr/bin/nedshell
+${rpm_desktop_file}
 ${rpm_desktop_file}-desktop"
   fi
 
@@ -199,6 +200,7 @@ URL:            https://github.com/arashforoughi/NedShell
 Packager:       Arash Foroughi <arash@arashforoughi.com>
 Requires:       ca-certificates
 Recommends:     webkit2gtk4.1
+Recommends:     webkit2gtk4.1
 
 %description
 NedShell compiles into a single static binary with an embedded web interface,
@@ -214,6 +216,7 @@ mkdir -p %{buildroot}/usr/share/icons/hicolor/512x512/apps
 mkdir -p %{buildroot}/var/lib/nedshell
 
 install -m 0755 /work/payload/usr/bin/nedshell %{buildroot}/usr/bin/nedshell
+${rpm_desktop_install}
 ${rpm_desktop_install}
 install -m 0644 /work/payload/usr/lib/systemd/system/nedshell.service %{buildroot}/usr/lib/systemd/system/nedshell.service
 install -m 0640 /work/payload/etc/nedshell/nedshell.env %{buildroot}/etc/nedshell/nedshell.env
