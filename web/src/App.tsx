@@ -4712,11 +4712,7 @@ export default function App() {
                       </button>
                       <button
                         type="button"
-                        onClick={() =>
-                          window.dispatchEvent(
-                            new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true })
-                          )
-                        }
+                        onClick={() => setShowPalette(true)}
                         className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700/90 bg-slate-800/80 px-3 py-2 text-xs font-medium text-slate-200 transition-all hover:border-slate-600 hover:bg-slate-800 hover:text-white"
                       >
                         <Command className="h-3.5 w-3.5 text-sky-400" />
