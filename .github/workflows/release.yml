@@ -76,6 +76,8 @@ jobs:
           cp -r web/dist/. cmd/desktop/dist/
           go install github.com/wailsapp/wails/v2/cmd/wails@latest
           (cd cmd/desktop && "$(go env GOPATH)/bin/wails" build -platform darwin/universal -skipbindings -s)
+          cp cmd/desktop/build/darwin/icons.icns cmd/desktop/build/bin/NedShell.app/Contents/Resources/iconfile.icns
+          codesign --force --deep --sign - cmd/desktop/build/bin/NedShell.app
           mkdir -p dist dmg-stage
           cp -R cmd/desktop/build/bin/NedShell.app dmg-stage/
           ln -s /Applications dmg-stage/Applications

@@ -17,3 +17,8 @@ docker-compose.override.yml
 
 # Local .deb / binary release artifacts
 /dist/
+
+# Desktop Wails build outputs & embedded frontend bundle
+cmd/desktop/dist/*
+!cmd/desktop/dist/.gitkeep
+cmd/desktop/build/bin/
