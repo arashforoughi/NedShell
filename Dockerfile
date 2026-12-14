@@ -1,6 +1,6 @@
 # Stage 1: Build React + xterm.js + noVNC + Guacamole UI
 ARG REGISTRY=docker.devneeds.ir/
-FROM ${REGISTRY}node:22-alpine AS ui-builder
+FROM --platform=$BUILDPLATFORM ${REGISTRY}node:22-alpine AS ui-builder
 WORKDIR /app/web
 ARG NPM_REGISTRY=https://mirror-npm.runflare.com
 COPY web/package*.json ./
@@ -11,14 +11,16 @@ COPY web/ ./
 RUN npm run build
 
 # Stage 2: Build static Go binary with embedded UI
-FROM ${REGISTRY}golang:1.26-alpine AS go-builder
+FROM --platform=$BUILDPLATFORM ${REGISTRY}golang:1.26-alpine AS go-builder
 WORKDIR /app
+ARG TARGETOS=linux
+ARG TARGETARCH
 ARG GOPROXY=https://mirror-go.runflare.com,https://goproxy.cn,direct
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=ui-builder /app/web/dist ./cmd/server/dist
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /nedshell ./cmd/server
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags="-s -w" -o /nedshell ./cmd/server
 
 # Stage 3: Minimal runtime image with guacd (RDP proxy)
 FROM ${REGISTRY}alpine:3.21
