@@ -339,16 +339,25 @@ export function formatTagLabel(tag: string): string {
 }
 
 export function resolveFolderPath(folderId: string | undefined, folderMap: Map<string, Folder>): string {
-  if (!folderId) return '';
-  const parts: string[] = [];
-  const seen = new Set<string>();
-  let cur = folderMap.get(folderId);
-  while (cur && !seen.has(cur.id)) {
-    seen.add(cur.id);
-    parts.unshift(cur.name);
-    cur = cur.parent_id ? folderMap.get(cur.parent_id) : undefined;
+  const trimmed = (folderId || '').trim();
+  if (!trimmed || trimmed.toLowerCase() === 'general') return '';
+
+  // If folderId matches an explicit Folder entity ID, walk its parent chain
+  if (folderMap.has(trimmed)) {
+    const parts: string[] = [];
+    const seen = new Set<string>();
+    let cur = folderMap.get(trimmed);
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      parts.unshift(cur.name);
+      cur = cur.parent_id ? folderMap.get(cur.parent_id) : undefined;
+    }
+    const resolved = parts.join('/');
+    return resolved.toLowerCase() === 'general' ? '' : resolved;
   }
-  return parts.join('/');
+
+  // Otherwise folder_id is already stored as the folder path/name (e.g. "TRADINGTERMINAL/EC2")
+  return trimmed;
 }
 
 export function groupSessionsByFolder(sessions: Session[], folders: Folder[]): FolderSessionGroup[] {
@@ -548,9 +557,9 @@ export function exportSessions(format: ExportFormat, options: ExportOptions): Ex
 
     for (const group of sshGroups) {
       const iniGroup = sanitizeIniGroup(group.folderLabel);
-      lines.push(`# ----------------------------------------------------------------------------`);
+      lines.push('# ----------------------------------------------------------------------------');
       lines.push(`# Folder: ${group.folderLabel}`);
-      lines.push(`# ----------------------------------------------------------------------------`);
+      lines.push('# ----------------------------------------------------------------------------');
       lines.push(`[${iniGroup}]`);
 
       for (const s of group.sessions) {

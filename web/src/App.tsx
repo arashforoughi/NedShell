@@ -3040,57 +3040,63 @@ export default function App() {
                 className="w-full rounded-lg border border-slate-800 bg-slate-950 pl-8 pr-3 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
               />
             </div>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => setEditingSession(null)}
-                className="flex flex-1 min-w-0 items-center justify-center gap-1 rounded-lg bg-indigo-600 px-2 py-1.5 text-[11px] font-medium text-white hover:bg-indigo-500"
-                title="New Server"
-              >
-                <Plus className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">New Server</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setQuickConnectPrefill('')}
-                className="flex shrink-0 items-center justify-center rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20"
-                title="Quick Connect (Ad-hoc SSH session)"
-              >
-                <Zap className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setCreatingFolder((v) => !v);
-                  setNewFolderName('');
-                }}
-                className={`flex shrink-0 items-center justify-center rounded-lg border px-2 py-1.5 text-[11px] font-medium transition-colors ${
-                  creatingFolder
-                    ? 'border-cyan-500 bg-cyan-500/20 text-cyan-200'
-                    : 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700 hover:text-white'
-                }`}
-                title="New Folder"
-              >
-                <FolderPlus className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowImportModal(true)}
-                className="flex shrink-0 items-center justify-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-1.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
-                title="Import OpenSSH ~/.ssh/config"
-              >
-                <FileUp className="h-3.5 w-3.5 shrink-0" />
-                <span>Import</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowExportModal(true)}
-                className="flex shrink-0 items-center justify-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-1.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
-                title="Export Sessions (Excel, SSH Config, Ansible, CSV, JSON, Markdown)"
-              >
-                <Download className="h-3.5 w-3.5 shrink-0" />
-                <span>Export</span>
-              </button>
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setEditingSession(null)}
+                  className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white shadow-sm hover:bg-indigo-500 transition-colors"
+                  title="New Server"
+                >
+                  <Plus className="h-3.5 w-3.5 shrink-0" />
+                  <span>New Server</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQuickConnectPrefill('')}
+                  className="flex shrink-0 items-center justify-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/20 transition-colors"
+                  title="Quick Connect (Ad-hoc SSH session)"
+                >
+                  <Zap className="h-3.5 w-3.5 shrink-0" />
+                  <span>Quick</span>
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreatingFolder((v) => !v);
+                    setNewFolderName('');
+                  }}
+                  className={`flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-[11px] font-medium transition-colors ${
+                    creatingFolder
+                      ? 'border-cyan-500 bg-cyan-500/20 text-cyan-200'
+                      : 'border-slate-700/90 bg-slate-800/80 text-slate-200 hover:bg-slate-700 hover:text-white'
+                  }`}
+                  title="New Folder"
+                >
+                  <FolderPlus className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                  <span>Folder</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowImportModal(true)}
+                  className="flex items-center justify-center gap-1 rounded-lg border border-slate-700/90 bg-slate-800/80 px-2 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700 hover:text-white transition-colors"
+                  title="Import OpenSSH ~/.ssh/config"
+                >
+                  <FileUp className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+                  <span>Import</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowExportModal(true)}
+                  className="flex items-center justify-center gap-1 rounded-lg border border-slate-700/90 bg-slate-800/80 px-2 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700 hover:text-white transition-colors"
+                  title="Export Sessions (Excel, SSH Config, Ansible, CSV, JSON, Markdown)"
+                >
+                  <Download className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  <span>Export</span>
+                </button>
+              </div>
             </div>
             {creatingFolder && (
               <div className="flex items-center gap-1 pt-0.5">
