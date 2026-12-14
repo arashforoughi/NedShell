@@ -5,7 +5,6 @@ export type ExportFormat = 'xlsx' | 'ssh_config' | 'ansible' | 'csv' | 'json' | 
 export interface ExportFormatMeta {
   id: ExportFormat;
   label: string;
-  ext: string;
   filename: string;
   mimeType: string;
   description: string;
@@ -16,32 +15,28 @@ export const EXPORT_FORMATS: ExportFormatMeta[] = [
   {
     id: 'xlsx',
     label: 'Excel (.xlsx)',
-    ext: '.xlsx',
     filename: 'nedshell-sessions.xlsx',
     mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    description: 'Styled workbook with auto-sized columns for CMDB & audits',
+    description: 'Styled workbook grouped by folder with auto-sized columns',
     isBinary: true,
   },
   {
     id: 'ssh_config',
     label: 'SSH Config',
-    ext: '',
     filename: 'nedshell_ssh_config',
     mimeType: 'text/plain;charset=utf-8',
-    description: 'OpenSSH ~/.ssh/config Host blocks with ProxyJump & ForwardAgent',
+    description: 'OpenSSH ~/.ssh/config Host blocks divided by folder comments',
   },
   {
     id: 'ansible',
     label: 'Ansible Inventory',
-    ext: '.ini',
     filename: 'hosts.ini',
     mimeType: 'text/plain;charset=utf-8',
-    description: 'Grouped INI inventory with ansible_host, port, user & jump args',
+    description: 'INI inventory grouped by folder with host, port & ProxyJump args',
   },
   {
     id: 'csv',
     label: 'CSV (.csv)',
-    ext: '.csv',
     filename: 'nedshell-sessions.csv',
     mimeType: 'text/csv;charset=utf-8',
     description: 'UTF-8 spreadsheet compatible with Excel, Sheets & CLI scripts',
@@ -49,18 +44,16 @@ export const EXPORT_FORMATS: ExportFormatMeta[] = [
   {
     id: 'json',
     label: 'JSON (.json)',
-    ext: '.json',
     filename: 'nedshell-sessions.json',
     mimeType: 'application/json;charset=utf-8',
-    description: 'Structured inventory metadata (credential names only, no secrets)',
+    description: 'Structured inventory grouped by folder (no secrets included)',
   },
   {
     id: 'markdown',
     label: 'Markdown (.md)',
-    ext: '.md',
     filename: 'nedshell-servers.md',
     mimeType: 'text/markdown;charset=utf-8',
-    description: 'Clean documentation table ready for Obsidian, GitLab & GitHub',
+    description: 'Documentation tables sectioned by folder for Obsidian & Git',
   },
 ];
 
@@ -77,6 +70,12 @@ export interface ExportArtifact {
   previewText: string;
   blobData: BlobPart;
   hostCount: number;
+}
+
+export interface FolderSessionGroup {
+  folderKey: string;
+  folderLabel: string;
+  sessions: Session[];
 }
 
 function escapeXml(val: string): string {
@@ -324,7 +323,7 @@ function sanitizeIniGroup(raw: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9_]+/g, '_')
     .replace(/^_+|_+$/g, '');
-  return cleaned || 'ungrouped';
+  return cleaned || 'general';
 }
 
 function escapeCsvCell(val: string): string {
@@ -334,24 +333,55 @@ function escapeCsvCell(val: string): string {
   return val;
 }
 
+export function formatTagLabel(tag: string): string {
+  const idx = tag.indexOf(':');
+  return idx > 0 ? tag.slice(idx + 1) : tag;
+}
+
+export function resolveFolderPath(folderId: string | undefined, folderMap: Map<string, Folder>): string {
+  if (!folderId) return '';
+  const parts: string[] = [];
+  const seen = new Set<string>();
+  let cur = folderMap.get(folderId);
+  while (cur && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    parts.unshift(cur.name);
+    cur = cur.parent_id ? folderMap.get(cur.parent_id) : undefined;
+  }
+  return parts.join('/');
+}
+
+export function groupSessionsByFolder(sessions: Session[], folders: Folder[]): FolderSessionGroup[] {
+  const folderMap = new Map<string, Folder>();
+  folders.forEach((f) => folderMap.set(f.id, f));
+
+  const map = new Map<string, FolderSessionGroup>();
+  for (const s of sessions) {
+    const path = resolveFolderPath(s.folder_id, folderMap);
+    const key = path || '__general__';
+    const label = path || 'General';
+    let group = map.get(key);
+    if (!group) {
+      group = { folderKey: key, folderLabel: label, sessions: [] };
+      map.set(key, group);
+    }
+    group.sessions.push(s);
+  }
+
+  return Array.from(map.values()).sort((a, b) => {
+    if (a.folderKey === '__general__') return -1;
+    if (b.folderKey === '__general__') return 1;
+    return a.folderLabel.localeCompare(b.folderLabel);
+  });
+}
+
 export function exportSessions(format: ExportFormat, options: ExportOptions): ExportArtifact {
   const { sessions, allSessions, folders, credentials } = options;
 
   const folderMap = new Map<string, Folder>();
   folders.forEach((f) => folderMap.set(f.id, f));
 
-  const getFolderPath = (folderId?: string): string => {
-    if (!folderId) return '';
-    const parts: string[] = [];
-    const seen = new Set<string>();
-    let cur = folderMap.get(folderId);
-    while (cur && !seen.has(cur.id)) {
-      seen.add(cur.id);
-      parts.unshift(cur.name);
-      cur = cur.parent_id ? folderMap.get(cur.parent_id) : undefined;
-    }
-    return parts.join('/');
-  };
+  const getFolderPath = (folderId?: string): string => resolveFolderPath(folderId, folderMap);
 
   const credMap = new Map<string, CredentialMeta>();
   credentials.forEach((c) => credMap.set(c.id, c));
@@ -382,9 +412,12 @@ export function exportSessions(format: ExportFormat, options: ExportOptions): Ex
       .map((id) => aliasById.get(id) || '')
       .filter(Boolean);
 
+  const groupedAll = groupSessionsByFolder(sessions, folders);
+  const orderedSessions = groupedAll.flatMap((g) => g.sessions);
+
   const headers = [
-    'Name',
     'Folder',
+    'Name',
     'Environment',
     'Protocol',
     'Host',
@@ -397,13 +430,13 @@ export function exportSessions(format: ExportFormat, options: ExportOptions): Ex
     'Favorite',
   ];
 
-  const tableRows = sessions.map((s) => {
+  const tableRows = orderedSessions.map((s) => {
     const cred = s.credential_id ? credMap.get(s.credential_id) : undefined;
     const protocol = (s.protocol || 'ssh').toUpperCase();
     const defaultPort = protocol === 'RDP' ? 3389 : protocol === 'VNC' ? 5900 : 22;
     return [
+      getFolderPath(s.folder_id) || 'General',
       s.name || s.host,
-      getFolderPath(s.folder_id),
       s.environment || '',
       protocol,
       s.host,
@@ -412,7 +445,7 @@ export function exportSessions(format: ExportFormat, options: ExportOptions): Ex
       cred ? `${cred.name} (${cred.type})` : '',
       getJumpNames(s).join(' -> '),
       s.agent_forward ? 'Yes' : 'No',
-      (s.tags || []).join(', '),
+      (s.tags || []).map(formatTagLabel).join(', '),
       s.favorite ? 'Yes' : 'No',
     ];
   });
@@ -422,7 +455,7 @@ export function exportSessions(format: ExportFormat, options: ExportOptions): Ex
   if (format === 'xlsx') {
     const bytes = buildXlsxBytes(headers, tableRows);
     const previewLines = [
-      `# Excel Workbook (.xlsx) — ${sessions.length} server(s)`,
+      `# Excel Workbook (.xlsx) — ${orderedSessions.length} server(s) across ${groupedAll.length} folder(s)`,
       headers.join(' | '),
       '-'.repeat(84),
       ...tableRows.slice(0, 18).map((r) => r.join(' | ')),
@@ -433,7 +466,7 @@ export function exportSessions(format: ExportFormat, options: ExportOptions): Ex
       mimeType: meta.mimeType,
       previewText: previewLines.join('\n'),
       blobData: bytes as unknown as BlobPart,
-      hostCount: sessions.length,
+      hostCount: orderedSessions.length,
     };
   }
 
@@ -448,42 +481,49 @@ export function exportSessions(format: ExportFormat, options: ExportOptions): Ex
       mimeType: meta.mimeType,
       previewText: text,
       blobData: '\uFEFF' + text,
-      hostCount: sessions.length,
+      hostCount: orderedSessions.length,
     };
   }
 
   if (format === 'ssh_config') {
-    const sshSessions = sessions.filter((s) => (s.protocol || 'ssh') === 'ssh');
+    const sshSessions = orderedSessions.filter((s) => (s.protocol || 'ssh') === 'ssh');
+    const sshGroups = groupSessionsByFolder(sshSessions, folders);
     const blocks: string[] = [
       `# Generated by NedShell on ${new Date().toISOString()}`,
       `# Exported ${sshSessions.length} SSH host(s)`,
       '',
     ];
 
-    for (const s of sshSessions) {
-      const alias = aliasById.get(s.id) || sanitizeSshAlias(s.name || s.host);
-      const folderPath = getFolderPath(s.folder_id);
-      const metaComments: string[] = [];
-      if (s.name && s.name !== alias) metaComments.push(s.name);
-      if (folderPath) metaComments.push(`folder=${folderPath}`);
-      if (s.environment) metaComments.push(`env=${s.environment}`);
-      if (s.tags && s.tags.length > 0) metaComments.push(`tags=${s.tags.join(',')}`);
-
-      if (metaComments.length > 0) {
-        blocks.push(`# ${metaComments.join(' | ')}`);
-      }
-      blocks.push(`Host ${alias}`);
-      blocks.push(`    HostName ${s.host}`);
-      if (s.username) blocks.push(`    User ${s.username}`);
-      if (s.port && s.port !== 22) blocks.push(`    Port ${s.port}`);
-      const jumps = getJumpAliases(s);
-      if (jumps.length > 0) {
-        blocks.push(`    ProxyJump ${jumps.join(',')}`);
-      }
-      if (s.agent_forward) {
-        blocks.push('    ForwardAgent yes');
-      }
+    for (const group of sshGroups) {
+      blocks.push('# ============================================================================');
+      blocks.push(`# Folder: ${group.folderLabel}`);
+      blocks.push('# ============================================================================');
       blocks.push('');
+
+      for (const s of group.sessions) {
+        const alias = aliasById.get(s.id) || sanitizeSshAlias(s.name || s.host);
+        const metaComments: string[] = [];
+        if (s.name && s.name !== alias) metaComments.push(s.name);
+        if (s.environment) metaComments.push(`env=${s.environment}`);
+        const cleanTags = (s.tags || []).map(formatTagLabel);
+        if (cleanTags.length > 0) metaComments.push(`tags=${cleanTags.join(',')}`);
+
+        if (metaComments.length > 0) {
+          blocks.push(`# ${metaComments.join(' | ')}`);
+        }
+        blocks.push(`Host ${alias}`);
+        blocks.push(`    HostName ${s.host}`);
+        if (s.username) blocks.push(`    User ${s.username}`);
+        if (s.port && s.port !== 22) blocks.push(`    Port ${s.port}`);
+        const jumps = getJumpAliases(s);
+        if (jumps.length > 0) {
+          blocks.push(`    ProxyJump ${jumps.join(',')}`);
+        }
+        if (s.agent_forward) {
+          blocks.push('    ForwardAgent yes');
+        }
+        blocks.push('');
+      }
     }
 
     const text = blocks.join('\n');
@@ -497,34 +537,8 @@ export function exportSessions(format: ExportFormat, options: ExportOptions): Ex
   }
 
   if (format === 'ansible') {
-    const sshSessions = sessions.filter((s) => (s.protocol || 'ssh') === 'ssh');
-    const groups = new Map<string, string[]>();
-
-    for (const s of sshSessions) {
-      const folderPath = getFolderPath(s.folder_id);
-      const groupName = sanitizeIniGroup(folderPath || 'ungrouped');
-      const alias = aliasById.get(s.id) || sanitizeSshAlias(s.name || s.host);
-      const vars: string[] = [`ansible_host=${s.host}`];
-      if (s.port && s.port !== 22) vars.push(`ansible_port=${s.port}`);
-      if (s.username) vars.push(`ansible_user=${s.username}`);
-
-      const jumpSpecs = (s.jump_host_ids || [])
-        .map((id) => sessionById.get(id))
-        .filter((j): j is Session => Boolean(j))
-        .map((j) => {
-          const userPrefix = j.username ? `${j.username}@` : '';
-          const portSuffix = j.port && j.port !== 22 ? `:${j.port}` : '';
-          return `${userPrefix}${j.host}${portSuffix}`;
-        });
-      if (jumpSpecs.length > 0) {
-        vars.push(`ansible_ssh_common_args='-o ProxyJump=${jumpSpecs.join(',')}'`);
-      }
-
-      const line = `${alias} ${vars.join(' ')}`;
-      const list = groups.get(groupName) || [];
-      list.push(line);
-      groups.set(groupName, list);
-    }
+    const sshSessions = orderedSessions.filter((s) => (s.protocol || 'ssh') === 'ssh');
+    const sshGroups = groupSessionsByFolder(sshSessions, folders);
 
     const lines: string[] = [
       `# Generated by NedShell on ${new Date().toISOString()}`,
@@ -532,9 +546,33 @@ export function exportSessions(format: ExportFormat, options: ExportOptions): Ex
       '',
     ];
 
-    for (const [groupName, entries] of groups.entries()) {
-      lines.push(`[${groupName}]`);
-      lines.push(...entries);
+    for (const group of sshGroups) {
+      const iniGroup = sanitizeIniGroup(group.folderLabel);
+      lines.push(`# ----------------------------------------------------------------------------`);
+      lines.push(`# Folder: ${group.folderLabel}`);
+      lines.push(`# ----------------------------------------------------------------------------`);
+      lines.push(`[${iniGroup}]`);
+
+      for (const s of group.sessions) {
+        const alias = aliasById.get(s.id) || sanitizeSshAlias(s.name || s.host);
+        const vars: string[] = [`ansible_host=${s.host}`];
+        if (s.port && s.port !== 22) vars.push(`ansible_port=${s.port}`);
+        if (s.username) vars.push(`ansible_user=${s.username}`);
+
+        const jumpSpecs = (s.jump_host_ids || [])
+          .map((id) => sessionById.get(id))
+          .filter((j): j is Session => Boolean(j))
+          .map((j) => {
+            const userPrefix = j.username ? `${j.username}@` : '';
+            const portSuffix = j.port && j.port !== 22 ? `:${j.port}` : '';
+            return `${userPrefix}${j.host}${portSuffix}`;
+          });
+        if (jumpSpecs.length > 0) {
+          vars.push(`ansible_ssh_common_args='-o ProxyJump=${jumpSpecs.join(',')}'`);
+        }
+
+        lines.push(`${alias} ${vars.join(' ')}`);
+      }
       lines.push('');
     }
 
@@ -550,64 +588,74 @@ export function exportSessions(format: ExportFormat, options: ExportOptions): Ex
 
   if (format === 'markdown') {
     const mdEscape = (v: string) => (v || '—').replace(/\|/g, '\\|');
-    const cols = ['Name', 'Folder', 'Env', 'Protocol', 'Endpoint', 'User', 'Jump Host', 'Tags'];
+    const cols = ['Name', 'Env', 'Protocol', 'Endpoint', 'User', 'Jump Host', 'Tags'];
     const mdLines = [
       `# NedShell Server Inventory`,
       '',
-      `Exported on ${new Date().toISOString()} (${sessions.length} server(s))`,
+      `Exported on ${new Date().toISOString()} (${orderedSessions.length} server(s))`,
       '',
-      `| ${cols.join(' | ')} |`,
-      `| ${cols.map(() => '---').join(' | ')} |`,
-      ...sessions.map((s) => {
+    ];
+
+    for (const group of groupedAll) {
+      mdLines.push(`## ${group.folderLabel}`);
+      mdLines.push('');
+      mdLines.push(`| ${cols.join(' | ')} |`);
+      mdLines.push(`| ${cols.map(() => '---').join(' | ')} |`);
+
+      for (const s of group.sessions) {
         const proto = (s.protocol || 'ssh').toUpperCase();
         const defPort = proto === 'RDP' ? 3389 : proto === 'VNC' ? 5900 : 22;
         const port = s.port || defPort;
         const endpoint = `${s.host}:${port}`;
         const row = [
           mdEscape(s.name || s.host),
-          mdEscape(getFolderPath(s.folder_id)),
           mdEscape(s.environment || ''),
           proto,
           `\`${endpoint}\``,
           mdEscape(s.username || ''),
           mdEscape(getJumpNames(s).join(' → ')),
-          mdEscape((s.tags || []).join(', ')),
+          mdEscape((s.tags || []).map(formatTagLabel).join(', ')),
         ];
-        return `| ${row.join(' | ')} |`;
-      }),
-      '',
-    ];
+        mdLines.push(`| ${row.join(' | ')} |`);
+      }
+      mdLines.push('');
+    }
+
     const text = mdLines.join('\n');
     return {
       filename: meta.filename,
       mimeType: meta.mimeType,
       previewText: text,
       blobData: text,
-      hostCount: sessions.length,
+      hostCount: orderedSessions.length,
     };
   }
 
+  // JSON format grouped by folder
   const payload = {
     exported_at: new Date().toISOString(),
     generator: 'NedShell',
-    count: sessions.length,
-    servers: sessions.map((s) => {
-      const cred = s.credential_id ? credMap.get(s.credential_id) : undefined;
-      return {
-        name: s.name,
-        folder: getFolderPath(s.folder_id) || null,
-        environment: s.environment || null,
-        protocol: s.protocol || 'ssh',
-        host: s.host,
-        port: s.port,
-        username: s.username || null,
-        credential: cred ? { name: cred.name, type: cred.type } : null,
-        jump_hosts: getJumpNames(s),
-        agent_forward: Boolean(s.agent_forward),
-        tags: s.tags || [],
-        favorite: Boolean(s.favorite),
-      };
-    }),
+    total_servers: orderedSessions.length,
+    folders: groupedAll.map((group) => ({
+      folder: group.folderLabel,
+      count: group.sessions.length,
+      servers: group.sessions.map((s) => {
+        const cred = s.credential_id ? credMap.get(s.credential_id) : undefined;
+        return {
+          name: s.name,
+          environment: s.environment || null,
+          protocol: s.protocol || 'ssh',
+          host: s.host,
+          port: s.port,
+          username: s.username || null,
+          credential: cred ? { name: cred.name, type: cred.type } : null,
+          jump_hosts: getJumpNames(s),
+          agent_forward: Boolean(s.agent_forward),
+          tags: (s.tags || []).map(formatTagLabel),
+          favorite: Boolean(s.favorite),
+        };
+      }),
+    })),
   };
   const jsonText = JSON.stringify(payload, null, 2) + '\n';
   return {
@@ -615,7 +663,7 @@ export function exportSessions(format: ExportFormat, options: ExportOptions): Ex
     mimeType: meta.mimeType,
     previewText: jsonText,
     blobData: jsonText,
-    hostCount: sessions.length,
+    hostCount: orderedSessions.length,
   };
 }
 
