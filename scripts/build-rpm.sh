@@ -92,6 +92,7 @@ build_one_arch() {
   mkdir -p \
     "${payload_dir}/usr/bin" \
     "${payload_dir}/usr/lib/systemd/system" \
+    "${payload_dir}/usr/lib/sysusers.d" \
     "${payload_dir}/etc/nedshell" \
     "${payload_dir}/usr/share/applications" \
     "${payload_dir}/usr/share/icons/hicolor/512x512/apps" \
@@ -150,6 +151,11 @@ WantedBy=multi-user.target
 SVCEOF
   chmod 0644 "${payload_dir}/usr/lib/systemd/system/nedshell.service"
 
+  cat << 'SYSEOF' > "${payload_dir}/usr/lib/sysusers.d/nedshell.conf"
+u nedshell - "NedShell Service" /var/lib/nedshell /sbin/nologin
+SYSEOF
+  chmod 0644 "${payload_dir}/usr/lib/sysusers.d/nedshell.conf"
+
   if [ -f web/public/icon-512.png ]; then
     cp web/public/icon-512.png "${payload_dir}/usr/share/icons/hicolor/512x512/apps/nedshell.png"
   elif [ -f web/public/logo.png ]; then
@@ -165,9 +171,8 @@ SVCEOF
     cp "${desktop_bin}" "${payload_dir}/usr/bin/nedshell-desktop"
     chmod 0755 "${payload_dir}/usr/bin/nedshell-desktop"
     desktop_exec="/usr/bin/nedshell-desktop"
-    rpm_desktop_file="%attr(0755,root,root) /usr/bin/nedshell
-${rpm_desktop_file}
-${rpm_desktop_file}-desktop"
+    rpm_desktop_install="install -m 0755 /work/payload/usr/bin/nedshell-desktop %{buildroot}/usr/bin/nedshell-desktop"
+    rpm_desktop_file="%attr(0755,root,root) /usr/bin/nedshell-desktop"
   fi
 
   cat << DESKEOF > "${payload_dir}/usr/share/applications/nedshell.desktop"
@@ -199,7 +204,8 @@ URL:            https://github.com/arashforoughi/NedShell
 Packager:       Arash Foroughi <arash@arashforoughi.com>
 Requires:       ca-certificates
 Recommends:     webkit2gtk4.1
-Recommends:     webkit2gtk4.1
+Provides:       user(nedshell)
+Provides:       group(nedshell)
 
 %description
 NedShell compiles into a single static binary with an embedded web interface,
@@ -209,6 +215,7 @@ SFTP browser, and auto-reconnecting SSH port-forwarding controller.
 %install
 mkdir -p %{buildroot}/usr/bin
 mkdir -p %{buildroot}/usr/lib/systemd/system
+mkdir -p %{buildroot}/usr/lib/sysusers.d
 mkdir -p %{buildroot}/etc/nedshell
 mkdir -p %{buildroot}/usr/share/applications
 mkdir -p %{buildroot}/usr/share/icons/hicolor/512x512/apps
@@ -217,11 +224,15 @@ mkdir -p %{buildroot}/var/lib/nedshell
 install -m 0755 /work/payload/usr/bin/nedshell %{buildroot}/usr/bin/nedshell
 ${rpm_desktop_install}
 install -m 0644 /work/payload/usr/lib/systemd/system/nedshell.service %{buildroot}/usr/lib/systemd/system/nedshell.service
+install -m 0644 /work/payload/usr/lib/sysusers.d/nedshell.conf %{buildroot}/usr/lib/sysusers.d/nedshell.conf
 install -m 0640 /work/payload/etc/nedshell/nedshell.env %{buildroot}/etc/nedshell/nedshell.env
 install -m 0644 /work/payload/usr/share/applications/nedshell.desktop %{buildroot}/usr/share/applications/nedshell.desktop
 install -m 0644 /work/payload/usr/share/icons/hicolor/512x512/apps/nedshell.png %{buildroot}/usr/share/icons/hicolor/512x512/apps/nedshell.png
 
 %pre
+if command -v systemd-sysusers >/dev/null 2>&1; then
+  systemd-sysusers /usr/lib/sysusers.d/nedshell.conf >/dev/null 2>&1 || true
+fi
 if command -v getent >/dev/null 2>&1 && command -v groupadd >/dev/null 2>&1; then
   getent group nedshell >/dev/null 2>&1 || groupadd -r nedshell || true
 fi
@@ -257,7 +268,9 @@ fi
 %files
 %defattr(-,root,root,-)
 %attr(0755,root,root) /usr/bin/nedshell
+${rpm_desktop_file}
 %attr(0644,root,root) /usr/lib/systemd/system/nedshell.service
+%attr(0644,root,root) /usr/lib/sysusers.d/nedshell.conf
 %config(noreplace) %attr(0640,root,nedshell) /etc/nedshell/nedshell.env
 %attr(0644,root,root) /usr/share/applications/nedshell.desktop
 %attr(0644,root,root) /usr/share/icons/hicolor/512x512/apps/nedshell.png
