@@ -2,8 +2,11 @@
 ARG REGISTRY=docker.devneeds.ir/
 FROM ${REGISTRY}node:22-alpine AS ui-builder
 WORKDIR /app/web
+ARG NPM_REGISTRY=https://mirror-npm.runflare.com
 COPY web/package*.json ./
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm \
+    if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi && \
+    npm ci --prefer-offline --no-audit --no-fund
 COPY web/ ./
 RUN npm run build
 

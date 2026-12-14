@@ -46,6 +46,8 @@ jobs:
           build-args: |
             REGISTRY=
             GOPROXY=https://proxy.golang.org,direct
+            NPM_REGISTRY=
+            APK_MIRROR=
 
   release-assets:
     runs-on: ubuntu-latest

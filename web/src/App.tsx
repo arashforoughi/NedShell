@@ -2676,15 +2676,7 @@ export default function App() {
                 aria-label="Expand Session Manager"
               >
                 <span className="flex items-center justify-center transition-all duration-150 group-hover/brand:scale-75 group-hover/brand:opacity-0">
-                  <button
-                  type="button"
-                  onClick={() => setShowAboutModal(true)}
-                  className="rounded-lg p-0.5 transition-transform hover:scale-105 focus:outline-none"
-                  title="About NedShell"
-                  aria-label="About NedShell"
-                >
                   <BrandLogo size={32} animated />
-                </button>
                 </span>
                 <PanelLeft className="pointer-events-none absolute h-4 w-4 text-slate-100 opacity-0 scale-75 transition-all duration-150 group-hover/brand:opacity-100 group-hover/brand:scale-100" />
               </button>
@@ -5540,7 +5532,7 @@ export default function App() {
       {status.auth_enabled && !status.authenticated && <LoginModal onLoggedIn={refreshAll} />}
 
       {showAboutModal && (
-        <AboutModal version="0.8.1" onClose={() => setShowAboutModal(false)} />
+        <AboutModal version="0.8.3" onClose={() => setShowAboutModal(false)} />
       )}
 
       {status.authenticated && (!status.unlocked || showVaultModal) && (
