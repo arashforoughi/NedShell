@@ -491,6 +491,19 @@ func (s *Store) DeleteSnippet(id string) error {
 	return s.saveSessionsLocked()
 }
 
+
+func (s *Store) GetSSHConfigSettings() model.SSHConfigSettings {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.sessions.SSHConfigSettings
+}
+
+func (s *Store) UpdateSSHConfigSettings(cfg model.SSHConfigSettings) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sessions.SSHConfigSettings = cfg
+	return s.saveSessionsLocked()
+}
 func (s *Store) GetTunnels() []model.TunnelRule {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

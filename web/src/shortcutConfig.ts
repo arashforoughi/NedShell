@@ -11,9 +11,13 @@ export type ShortcutActionId =
   | 'terminalSearch'
   | 'terminalCopy'
   | 'terminalPaste'
+  | 'clipboardHistory'
   | 'fontZoomIn'
   | 'fontZoomOut'
-  | 'fontZoomReset';
+  | 'fontZoomReset'
+  | 'appZoomIn'
+  | 'appZoomOut'
+  | 'appZoomReset';
 
 export type TabJumpModifier = 'alt' | 'ctrl+alt' | 'off';
 
@@ -65,12 +69,12 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
     label: 'Ctrl + T',
   },
   closeTab: {
-    ctrl: false,
+    ctrl: true,
     shift: false,
-    alt: true,
+    alt: false,
     meta: false,
     code: 'KeyW',
-    label: 'Alt + W',
+    label: 'Ctrl + W',
   },
   commandPalette: {
     ctrl: true,
@@ -136,6 +140,14 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
     code: 'KeyV',
     label: 'Ctrl + Shift + V',
   },
+  clipboardHistory: {
+    ctrl: false,
+    shift: false,
+    alt: true,
+    meta: false,
+    code: 'KeyV',
+    label: 'Alt + V',
+  },
   fontZoomIn: {
     ctrl: true,
     shift: false,
@@ -159,6 +171,30 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
     meta: false,
     code: 'Digit0',
     label: 'Ctrl + 0',
+  },
+  appZoomIn: {
+    ctrl: true,
+    shift: true,
+    alt: false,
+    meta: false,
+    code: 'Equal',
+    label: 'Ctrl + Shift + +',
+  },
+  appZoomOut: {
+    ctrl: true,
+    shift: true,
+    alt: false,
+    meta: false,
+    code: 'Minus',
+    label: 'Ctrl + Shift + -',
+  },
+  appZoomReset: {
+    ctrl: true,
+    shift: true,
+    alt: false,
+    meta: false,
+    code: 'Digit0',
+    label: 'Ctrl + Shift + 0',
   },
 };
 
@@ -206,6 +242,24 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     description: 'Enter or exit fullscreen workspace mode',
   },
   {
+    id: 'appZoomIn',
+    category: 'Workspace',
+    title: 'Zoom In Application UI',
+    description: 'Scale up the entire NedShell interface (sidebars, tabs, modals & terminal)',
+  },
+  {
+    id: 'appZoomOut',
+    category: 'Workspace',
+    title: 'Zoom Out Application UI',
+    description: 'Scale down the entire NedShell interface',
+  },
+  {
+    id: 'appZoomReset',
+    category: 'Workspace',
+    title: 'Reset Application Zoom',
+    description: 'Restore 100% application interface scale',
+  },
+  {
     id: 'toggleBroadcast',
     category: 'Workspace',
     title: 'Toggle Broadcast Input',
@@ -236,16 +290,22 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     description: 'Paste clipboard text into the active terminal',
   },
   {
+    id: 'clipboardHistory',
+    category: 'Terminal',
+    title: 'Clipboard History',
+    description: 'Open recent clipboard entries and paste any previous item',
+  },
+  {
     id: 'fontZoomIn',
     category: 'Terminal',
     title: 'Increase Terminal Font Size',
-    description: 'Zoom terminal font larger without zooming the browser window',
+    description: 'Zoom terminal font larger without scaling sidebars',
   },
   {
     id: 'fontZoomOut',
     category: 'Terminal',
     title: 'Decrease Terminal Font Size',
-    description: 'Zoom terminal font smaller without zooming the browser window',
+    description: 'Zoom terminal font smaller without scaling sidebars',
   },
   {
     id: 'fontZoomReset',
@@ -394,6 +454,14 @@ export function loadShortcuts(): ShortcutMap {
       }
       if (merged.commandPalette.code === 'KeyK' && merged.commandPalette.ctrl && !merged.commandPalette.shift && !merged.commandPalette.alt && !merged.commandPalette.meta) {
         merged.commandPalette = { ...DEFAULT_SHORTCUTS.commandPalette };
+        migrated = true;
+      }
+    }
+
+    if (!localStorage.getItem('nedshell_shortcuts_migrated_v4')) {
+      localStorage.setItem('nedshell_shortcuts_migrated_v4', '1');
+      if (merged.closeTab.code === 'KeyW' && merged.closeTab.alt && !merged.closeTab.ctrl && !merged.closeTab.shift && !merged.closeTab.meta) {
+        merged.closeTab = { ...DEFAULT_SHORTCUTS.closeTab };
         migrated = true;
       }
     }

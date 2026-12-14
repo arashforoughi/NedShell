@@ -46,11 +46,17 @@ type TunnelRule struct {
 	AutoReconnect bool   `json:"auto_reconnect,omitempty"`
 }
 
+type SSHConfigSettings struct {
+	Hidden       bool   `json:"hidden,omitempty"`
+	CredentialID string `json:"credential_id,omitempty"`
+}
+
 type SessionsFile struct {
 	Folders  []Folder     `json:"folders"`
 	Sessions []Session    `json:"sessions"`
 	Snippets []Snippet    `json:"snippets,omitempty"`
-	Tunnels  []TunnelRule `json:"tunnels,omitempty"`
+	Tunnels           []TunnelRule      `json:"tunnels,omitempty"`
+	SSHConfigSettings SSHConfigSettings `json:"ssh_config_settings,omitempty"`
 }
 
 type Credential struct {

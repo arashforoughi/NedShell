@@ -124,6 +124,36 @@ export const api = {
 
   getSessions: () => request<SessionsResponse>('/api/sessions'),
 
+  readClipboard: () => request<{ text: string }>('/api/clipboard'),
+
+  getClipboardHistory: () => request<{ items: { id: string; text: string; created_at: string }[] }>('/api/clipboard/history'),
+
+  deleteClipboardHistory: (id?: string) =>
+    request<{ ok?: boolean }>(id ? `/api/clipboard/history?id=${encodeURIComponent(id)}` : '/api/clipboard/history', {
+      method: 'DELETE',
+    }),
+
+  writeClipboard: (text: string) =>
+    request<{ ok?: boolean }>('/api/clipboard', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+    }),
+
+  saveSSHConfigSettings: (payload: { hidden?: boolean; credential_id?: string }) =>
+    request<{ hidden?: boolean; credential_id?: string }>('/api/ssh-config/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  updateSessionCredential: (sessionId: string, credentialId: string) =>
+    request<{ ok?: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}/credential`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ credential_id: credentialId }),
+    }),
+
   saveSession: (session: Session) =>
     request<Session>('/api/sessions', {
       method: 'POST',

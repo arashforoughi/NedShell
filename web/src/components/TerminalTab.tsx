@@ -16,6 +16,7 @@ import {
   MemoryStick,
   Search,
   X,
+  KeyRound,
   RefreshCw } from "lucide-react";
 
 function formatNetRate(bytesPerSec = 0): string {
@@ -31,14 +32,16 @@ import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import { api } from '../api';
+import { recordLocalClipboardHistory } from './ClipboardHistoryModal';
 import { TERMINAL_THEMES,
   resolveTerminalFontFamily, type TerminalSettings } from '../terminalConfig';
 import { loadShortcuts, loadTabJumpModifier, matchesShortcut, SHORTCUT_EVENT, type ShortcutMap, type TabJumpModifier } from '../shortcutConfig';
-import type { HostTelemetry } from '../types';
+import type { CredentialMeta, HostTelemetry } from '../types';
 
 export interface TerminalTabHandle {
   reconnect: () => void;
   sendRaw: (data: string) => void;
+  pasteText: (data: string) => void;
   focus: () => void;
   openSearch: () => void;
   toggleTmuxBar: () => void;
@@ -72,6 +75,10 @@ interface TerminalTabProps {
   onMaximizePane?: () => void;
   onRemovePane?: () => void;
 
+  credentials?: CredentialMeta[];
+  currentCredentialId?: string;
+  onChangeSessionCredential?: (sessionId: string, credentialId: string) => Promise<void>;
+  onOpenVaultModal?: () => void;
   onRecordingStateChange?: (state: {
     isRecording: boolean;
     hasRecording: boolean;
@@ -126,7 +133,11 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
     
     alertSettings,
     onBackgroundAlert,
-  },
+        credentials = [],
+      currentCredentialId = '',
+      onChangeSessionCredential,
+      onOpenVaultModal,
+    },
     ref
   ) {
   const recorderRef = useRef<SessionRecorder>(new SessionRecorder());
@@ -142,6 +153,13 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
   const lastAlertAtRef = useRef(0);
   const [connectSeq, setConnectSeq] = useState(0);
   const [disconnectedMsg, setDisconnectedMsg] = useState<string | null>(null);
+  const [needsVaultChange, setNeedsVaultChange] = useState(false);
+  const [selectedVaultId, setSelectedVaultId] = useState(currentCredentialId);
+  const [savingVaultChange, setSavingVaultChange] = useState(false);
+
+  useEffect(() => {
+    setSelectedVaultId(currentCredentialId);
+  }, [currentCredentialId]);
   const [tmuxBarOpen, setTmuxBarOpen] = useState(false);
 
   const triggerReconnect = useCallback(() => {
@@ -230,6 +248,15 @@ return () => window.removeEventListener("keydown", onKey);
           wsRef.current.send(encoderRef.current.encode(data));
         }
       },
+      pasteText: (data: string) => {
+        if (!data) return;
+        const t = termRef.current;
+        if (t) {
+          if (t.hasSelection()) t.clearSelection();
+          t.paste(data);
+          t.focus();
+        }
+      },
       focus: () => {
         termRef.current?.focus();
       },
@@ -315,6 +342,8 @@ return () => window.removeEventListener("keydown", onKey);
     }, [isVisible, telemetryEnabled, connected, disconnected, fetchTelemetry]);
 
     const [clipboardHint, setClipboardHint] = useState<string | null>(null);
+  const [quickPasteOpen, setQuickPasteOpen] = useState(false);
+  const quickPasteInputRef = useRef<HTMLInputElement | null>(null);
     const clipboardHintTimerRef = useRef<number | null>(null);
     const lastCopiedRef = useRef<string>('');
 
@@ -393,6 +422,8 @@ return () => window.removeEventListener("keydown", onKey);
 
       const copyTextToClipboard = async (text: string): Promise<boolean> => {
         if (!text) return false;
+        recordLocalClipboardHistory(text);
+        void api.writeClipboard(text).catch(() => {});
         try {
           if (navigator.clipboard && window.isSecureContext) {
             await navigator.clipboard.writeText(text);
@@ -419,6 +450,23 @@ return () => window.removeEventListener("keydown", onKey);
       };
 
       const pasteFromClipboard = async () => {
+        // 1. Read directly from native OS pasteboard (pbpaste / wl-paste / xclip) so external browser/app text pastes on right-click
+        try {
+          const res = await api.readClipboard();
+          if (res && typeof res.text === 'string' && res.text.length > 0) {
+            lastCopiedRef.current = res.text;
+            recordLocalClipboardHistory(res.text);
+            if (term.hasSelection()) {
+              term.clearSelection();
+            }
+            term.paste(res.text);
+            term.focus();
+            flashClipboardHint('Pasted');
+            return;
+          }
+        } catch {
+          // Fall back to browser clipboard APIs if backend clipboard is unavailable
+        }
         try {
           if (navigator.clipboard?.readText) {
             const text = await navigator.clipboard.readText();
@@ -432,8 +480,34 @@ return () => window.removeEventListener("keydown", onKey);
             }
           }
         } catch {
-          // Browser may block OS clipboard read on non-HTTPS origins
+          // Browser or WKWebView may block navigator.clipboard.readText() on non-HTTPS origins
         }
+        // Fallback 1: Native textarea + execCommand("paste") inside user gesture (works in macOS WKWebView & Chromium)
+        try {
+          const ta = document.createElement('textarea');
+          ta.style.position = 'fixed';
+          ta.style.left = '-9999px';
+          ta.style.top = '0';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.focus();
+          const ok = document.execCommand('paste');
+          const pastedVal = ta.value;
+          document.body.removeChild(ta);
+          if (ok && pastedVal) {
+            lastCopiedRef.current = pastedVal;
+            if (term.hasSelection()) {
+              term.clearSelection();
+            }
+            term.paste(pastedVal);
+            term.focus();
+            flashClipboardHint('Pasted');
+            return;
+          }
+        } catch {
+          // Ignore execCommand restriction
+        }
+        // Fallback 2: Last selection copied inside NedShell
         if (lastCopiedRef.current) {
           if (term.hasSelection()) {
             term.clearSelection();
@@ -442,7 +516,9 @@ return () => window.removeEventListener("keydown", onKey);
           term.focus();
           flashClipboardHint('Pasted selection');
         } else {
-          flashClipboardHint('Clipboard blocked on HTTP — use Ctrl+Shift+V');
+          // Fallback 3: Open auto-focused Quick Paste box so native Cmd+V / Ctrl+V works on HTTP
+          setQuickPasteOpen(true);
+          window.setTimeout(() => quickPasteInputRef.current?.focus(), 20);
         }
       };
 
@@ -459,10 +535,14 @@ return () => window.removeEventListener("keydown", onKey);
           sc.commandPalette,
           sc.toggleSidebar,
           sc.toggleBroadcast,
+          sc.clipboardHistory,
           sc.shortcutsModal,
           sc.fontZoomIn,
           sc.fontZoomOut,
           sc.fontZoomReset,
+          sc.appZoomIn,
+          sc.appZoomOut,
+          sc.appZoomReset,
         ];
         if (workspaceBindings.some((b) => matchesShortcut(ev, b))) {
           return false;
@@ -941,6 +1021,50 @@ return () => window.removeEventListener("keydown", onKey);
           />
         )}
 
+        {quickPasteOpen && (
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            className={`absolute right-3 ${splitMode ? 'top-9' : 'top-3'} z-30 flex items-center gap-1.5 rounded-lg border border-cyan-500/50 bg-slate-900/95 px-2.5 py-1.5 text-xs shadow-xl backdrop-blur`}
+          >
+            <input
+              ref={quickPasteInputRef}
+              type="text"
+              placeholder="Press Cmd+V / Ctrl+V here to paste..."
+              onPaste={(e) => {
+                e.preventDefault();
+                const text = e.clipboardData?.getData('text/plain') || '';
+                if (text && termRef.current) {
+                  lastCopiedRef.current = text;
+                  if (termRef.current.hasSelection()) termRef.current.clearSelection();
+                  termRef.current.paste(text);
+                  flashClipboardHint('Pasted');
+                }
+                setQuickPasteOpen(false);
+                termRef.current?.focus();
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setQuickPasteOpen(false);
+                  termRef.current?.focus();
+                }
+              }}
+              className="w-56 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white placeholder-slate-400 focus:border-cyan-400 focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                setQuickPasteOpen(false);
+                termRef.current?.focus();
+              }}
+              className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+              title="Close (Esc)"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         {clipboardHint && (
           <div
             className={`pointer-events-none absolute right-14 ${
@@ -1038,21 +1162,71 @@ return () => window.removeEventListener("keydown", onKey);
 
       {disconnectedMsg && (
         <div className="absolute inset-x-0 bottom-10 z-30 flex justify-center px-4 pointer-events-none">
-          <div className="pointer-events-auto flex items-center gap-3 rounded-xl border border-amber-500/40 bg-slate-900/95 px-4 py-2.5 shadow-2xl shadow-black/80 backdrop-blur-md">
-            <span className="h-2 w-2 rounded-full bg-amber-400 animate-pulse" />
-            <div className="text-xs">
+          <div className="pointer-events-auto flex flex-wrap items-center gap-3 rounded-xl border border-amber-500/40 bg-slate-900/95 px-4 py-3 shadow-2xl shadow-black/80 backdrop-blur-md max-w-2xl">
+            <span className="h-2 w-2 shrink-0 rounded-full bg-amber-400 animate-pulse" />
+            <div className="text-xs min-w-0">
               <div className="font-semibold text-white">{disconnectedMsg}</div>
               <div className="text-[11px] text-slate-400">
-                {sessionLabel || "Remote host"} closed the connection
+                {needsVaultChange
+                  ? 'Select a different Vault key/password below and reconnect:'
+                  : `${sessionLabel || 'Remote host'} closed the connection`}
               </div>
             </div>
+
+            {sessionId !== '__host__' &&
+              sessionId !== '__local__' &&
+              onChangeSessionCredential && (
+                <div className="flex items-center gap-1.5">
+                  <KeyRound className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
+                  <select
+                    value={selectedVaultId}
+                    onChange={(e) => setSelectedVaultId(e.target.value)}
+                    className="h-8 max-w-[200px] rounded-lg border border-slate-700 bg-slate-950 px-2.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                  >
+                    <option value="">Default / None</option>
+                    {credentials.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.type === 'key' ? 'Key' : 'Pass'})
+                      </option>
+                    ))}
+                  </select>
+                  {onOpenVaultModal && (
+                    <button
+                      type="button"
+                      onClick={onOpenVaultModal}
+                      className="rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5 text-[11px] text-slate-200 hover:bg-slate-700"
+                      title="Open Vault to add a new key or password"
+                    >
+                      + Vault
+                    </button>
+                  )}
+                </div>
+              )}
+
             <button
               type="button"
-              onClick={triggerReconnect}
-              className="ml-2 flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+              disabled={savingVaultChange}
+              onClick={async () => {
+                if (
+                  sessionId !== '__host__' &&
+                  sessionId !== '__local__' &&
+                  onChangeSessionCredential &&
+                  selectedVaultId !== currentCredentialId
+                ) {
+                  setSavingVaultChange(true);
+                  try {
+                    await onChangeSessionCredential(sessionId, selectedVaultId);
+                  } finally {
+                    setSavingVaultChange(false);
+                  }
+                }
+                setNeedsVaultChange(false);
+                triggerReconnect();
+              }}
+              className="ml-auto flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              Reconnect
+              {selectedVaultId !== currentCredentialId ? 'Switch Vault & Reconnect' : 'Reconnect'}
               <kbd className="rounded bg-indigo-800/80 px-1 py-0.2 font-mono text-[10px]">
                 Enter
               </kbd>

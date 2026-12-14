@@ -11,10 +11,15 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"bytes"
 	"os"
+	"os/exec"
+	"runtime"
+	"path/filepath"
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/arashforoughi/NedShell/internal/audit"
@@ -286,8 +291,24 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 	// --- Sessions CRUD ---
 	mux.HandleFunc("GET /api/sessions", func(w http.ResponseWriter, r *http.Request) {
 		data := store.GetSessions()
+		sshCfgSettings := store.GetSSHConfigSettings()
+		if sshCfgSettings.CredentialID == "" && store.IsUnlocked() {
+			discovered := ssh.DiscoverLocalSSHPrivateKeys()
+			if len(discovered) == 1 {
+				if creds, err := store.ListCredentials(); err == nil {
+					for _, c := range creds {
+						if c.Type == "key" && (c.Name == discovered[0].Name || strings.HasSuffix(c.Name, "/"+filepath.Base(discovered[0].Path))) {
+							sshCfgSettings.CredentialID = c.ID
+							_ = store.UpdateSSHConfigSettings(sshCfgSettings)
+							break
+						}
+					}
+				}
+			}
+		}
+		data.SSHConfigSettings = sshCfgSettings
 		sshCfgSessions := ssh.GetLocalSSHConfigSessions()
-		if len(sshCfgSessions) > 0 || ssh.LocalSSHConfigExists() {
+		if !sshCfgSettings.Hidden && (len(sshCfgSessions) > 0 || ssh.LocalSSHConfigExists()) {
 			hasFolder := false
 			for _, f := range data.Folders {
 				if strings.EqualFold(strings.TrimSpace(f.Name), ssh.LocalSSHConfigFolder) {
@@ -298,9 +319,105 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 			if !hasFolder {
 				data.Folders = append([]model.Folder{{ID: "ssh_config", Name: ssh.LocalSSHConfigFolder}}, data.Folders...)
 			}
+			if sshCfgSettings.CredentialID != "" {
+				for i := range sshCfgSessions {
+					sshCfgSessions[i].CredentialID = sshCfgSettings.CredentialID
+				}
+			}
 			data.Sessions = append(sshCfgSessions, data.Sessions...)
 		}
 		writeJSON(w, http.StatusOK, data)
+	})
+
+
+	// --- Native System Clipboard Bridge & History ---
+	ensureClipboardWatcher()
+
+	mux.HandleFunc("GET /api/clipboard", func(w http.ResponseWriter, r *http.Request) {
+		text, err := readSystemClipboard()
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		recordClipboardEntry(text)
+		writeJSON(w, http.StatusOK, map[string]string{"text": text})
+	})
+
+	mux.HandleFunc("POST /api/clipboard", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Text string `json:"text"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := writeSystemClipboard(req.Text); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		recordClipboardEntry(req.Text)
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("GET /api/clipboard/history", func(w http.ResponseWriter, r *http.Request) {
+		if text, err := readSystemClipboard(); err == nil && text != "" {
+			recordClipboardEntry(text)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": getClipboardHistory()})
+	})
+
+	mux.HandleFunc("DELETE /api/clipboard/history", func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimSpace(r.URL.Query().Get("id"))
+		deleteClipboardHistory(id)
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/ssh-config/settings", func(w http.ResponseWriter, r *http.Request) {
+		var req model.SSHConfigSettings
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := store.UpdateSSHConfigSettings(req); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, req)
+	})
+
+	mux.HandleFunc("POST /api/sessions/{id}/credential", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		var req struct {
+			CredentialID string `json:"credential_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if strings.HasPrefix(id, "sshcfg_") {
+			cfg := store.GetSSHConfigSettings()
+			cfg.CredentialID = strings.TrimSpace(req.CredentialID)
+			if err := store.UpdateSSHConfigSettings(cfg); err != nil {
+				writeErr(w, http.StatusInternalServerError, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "credential_id": cfg.CredentialID})
+			return
+		}
+		for _, s := range store.GetSessions().Sessions {
+			if s.ID == id {
+				updated := s
+				updated.CredentialID = strings.TrimSpace(req.CredentialID)
+				if err := store.UpsertSession(updated); err != nil {
+					writeErr(w, http.StatusInternalServerError, err)
+					return
+				}
+				autoPush("chore(sessions): update credential for " + updated.Name)
+				writeJSON(w, http.StatusOK, updated)
+				return
+			}
+		}
+		writeErr(w, http.StatusNotFound, fmt.Errorf("session not found"))
 	})
 
 	mux.HandleFunc("POST /api/sessions", func(w http.ResponseWriter, r *http.Request) {
@@ -1326,4 +1443,196 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 			return srv.Shutdown(ctx)
 		},
 	}, nil
+}
+
+
+func readSystemClipboard() (string, error) {
+	var candidates [][]string
+	switch runtime.GOOS {
+	case "darwin":
+		candidates = [][]string{{"pbpaste"}}
+	case "windows":
+		candidates = [][]string{{"powershell.exe", "-NoProfile", "-Command", "Get-Clipboard -Raw"}}
+	default:
+		candidates = [][]string{
+			{"wl-paste", "--no-newline"},
+			{"xclip", "-o", "-selection", "clipboard"},
+			{"xsel", "--clipboard", "--output"},
+		}
+	}
+	var lastErr error
+	for _, args := range candidates {
+		path, err := exec.LookPath(args[0])
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		out, err := exec.Command(path, args[1:]...).Output()
+		if err == nil {
+			return string(out), nil
+		}
+		lastErr = err
+	}
+	if lastErr != nil {
+		return "", lastErr
+	}
+	return "", fmt.Errorf("no clipboard utility available")
+}
+
+func writeSystemClipboard(text string) error {
+	var candidates [][]string
+	switch runtime.GOOS {
+	case "darwin":
+		candidates = [][]string{{"pbcopy"}}
+	case "windows":
+		candidates = [][]string{{"clip.exe"}}
+	default:
+		candidates = [][]string{
+			{"wl-copy"},
+			{"xclip", "-i", "-selection", "clipboard"},
+			{"xsel", "--clipboard", "--input"},
+		}
+	}
+	var lastErr error
+	for _, args := range candidates {
+		path, err := exec.LookPath(args[0])
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		cmd := exec.Command(path, args[1:]...)
+		cmd.Stdin = bytes.NewBufferString(text)
+		if err := cmd.Run(); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+	}
+	if lastErr != nil {
+		return lastErr
+	}
+	return fmt.Errorf("no clipboard utility available")
+}
+
+
+type clipboardHistoryItem struct {
+	ID        string `json:"id"`
+	Text      string `json:"text"`
+	CreatedAt string `json:"created_at"`
+}
+
+var (
+	clipMu          sync.Mutex
+	clipItems       []clipboardHistoryItem
+	clipLoaded      bool
+	clipWatcherOnce sync.Once
+)
+
+func clipboardHistoryFilePath() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	dir := filepath.Join(home, ".nedshell")
+	_ = os.MkdirAll(dir, 0o700)
+	return filepath.Join(dir, "clipboard_history.json")
+}
+
+func loadClipboardHistoryLocked() {
+	if clipLoaded {
+		return
+	}
+	clipLoaded = true
+	p := clipboardHistoryFilePath()
+	if p == "" {
+		return
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return
+	}
+	_ = json.Unmarshal(raw, &clipItems)
+}
+
+func saveClipboardHistoryLocked() {
+	p := clipboardHistoryFilePath()
+	if p == "" {
+		return
+	}
+	raw, err := json.MarshalIndent(clipItems, "", "  ")
+	if err == nil {
+		_ = os.WriteFile(p, raw, 0o600)
+	}
+}
+
+func recordClipboardEntry(text string) {
+	if strings.TrimSpace(text) == "" || len(text) > 65536 {
+		return
+	}
+	clipMu.Lock()
+	defer clipMu.Unlock()
+	loadClipboardHistoryLocked()
+	if len(clipItems) > 0 && clipItems[0].Text == text {
+		return
+	}
+	filtered := make([]clipboardHistoryItem, 0, len(clipItems)+1)
+	for _, item := range clipItems {
+		if item.Text != text {
+			filtered = append(filtered, item)
+		}
+	}
+	entry := clipboardHistoryItem{
+		ID:        strconv.FormatInt(time.Now().UnixNano(), 36),
+		Text:      text,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	clipItems = append([]clipboardHistoryItem{entry}, filtered...)
+	if len(clipItems) > 50 {
+		clipItems = clipItems[:50]
+	}
+	saveClipboardHistoryLocked()
+}
+
+func getClipboardHistory() []clipboardHistoryItem {
+	clipMu.Lock()
+	defer clipMu.Unlock()
+	loadClipboardHistoryLocked()
+	out := make([]clipboardHistoryItem, len(clipItems))
+	copy(out, clipItems)
+	return out
+}
+
+func deleteClipboardHistory(id string) {
+	clipMu.Lock()
+	defer clipMu.Unlock()
+	loadClipboardHistoryLocked()
+	if id == "" {
+		clipItems = nil
+	} else {
+		next := make([]clipboardHistoryItem, 0, len(clipItems))
+		for _, item := range clipItems {
+			if item.ID != id {
+				next = append(next, item)
+			}
+		}
+		clipItems = next
+	}
+	saveClipboardHistoryLocked()
+}
+
+func ensureClipboardWatcher() {
+	clipWatcherOnce.Do(func() {
+		if text, err := readSystemClipboard(); err == nil && text != "" {
+			recordClipboardEntry(text)
+		}
+		go func() {
+			ticker := time.NewTicker(1200 * time.Millisecond)
+			defer ticker.Stop()
+			for range ticker.C {
+				if text, err := readSystemClipboard(); err == nil && text != "" {
+					recordClipboardEntry(text)
+				}
+			}
+		}()
+	})
 }

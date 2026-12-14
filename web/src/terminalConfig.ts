@@ -42,6 +42,7 @@ export interface TerminalSettings {
   theme: TerminalThemeId;
   fontFamily: string;
   fontSize: number;
+  appZoom: number;
   cursorStyle: CursorStyleOption;
   cursorBlink: boolean;
 }
@@ -335,16 +336,28 @@ export const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
   theme: 'deep-slate',
   fontFamily: FONT_OPTIONS[0].value,
   fontSize: 14,
+  appZoom: 100,
   cursorStyle: 'block',
   cursorBlink: true,
 };
 
 const STORAGE_KEY = 'nedshell_terminal_settings';
 
-export function applyAppThemeToDocument(appTheme: AppThemeId): void {
+export function applyAppZoomToDocument(appZoom: number): void {
+  if (typeof document === 'undefined') return;
+  const clamped = Number.isFinite(appZoom) ? Math.min(150, Math.max(75, Math.round(appZoom))) : 100;
+  document.documentElement.style.zoom = '';
+  document.documentElement.style.fontSize = `${(16 * clamped) / 100}px`;
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('resize'));
+  }
+}
+
+export function applyAppThemeToDocument(appTheme: AppThemeId, appZoom = 100): void {
   if (typeof document === 'undefined') return;
   const resolved: AppThemeId = appTheme in APP_THEMES ? appTheme : 'midnight-slate';
   document.documentElement.setAttribute('data-app-theme', resolved);
+  applyAppZoomToDocument(appZoom);
 }
 
 export function loadTerminalSettings(): TerminalSettings {
@@ -376,13 +389,19 @@ export function loadTerminalSettings(): TerminalSettings {
         ? parsed.cursorStyle
         : DEFAULT_TERMINAL_SETTINGS.cursorStyle;
 
-    applyAppThemeToDocument(appTheme);
+    const appZoom =
+      typeof parsed.appZoom === 'number' && parsed.appZoom >= 75 && parsed.appZoom <= 150
+        ? Math.round(parsed.appZoom)
+        : DEFAULT_TERMINAL_SETTINGS.appZoom;
+
+    applyAppThemeToDocument(appTheme, appZoom);
     return {
       appTheme,
       syncTerminalWithAppTheme,
       theme: themeId,
       fontFamily: typeof parsed.fontFamily === 'string' && parsed.fontFamily ? parsed.fontFamily : DEFAULT_TERMINAL_SETTINGS.fontFamily,
       fontSize,
+      appZoom,
       cursorStyle,
       cursorBlink: typeof parsed.cursorBlink === 'boolean' ? parsed.cursorBlink : true,
     };
@@ -393,7 +412,7 @@ export function loadTerminalSettings(): TerminalSettings {
 }
 
 export function saveTerminalSettings(settings: TerminalSettings): void {
-  applyAppThemeToDocument(settings.appTheme);
+  applyAppThemeToDocument(settings.appTheme, settings.appZoom);
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
   } catch {

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import {
+  useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import {
   DEFAULT_SHORTCUTS,
   SHORTCUT_DEFINITIONS,
@@ -14,7 +15,10 @@ import {
   type ShortcutMap,
   type TabJumpModifier,
 } from './shortcutConfig';
-import { Maximize2, Minimize2, Activity,
+import {
+  ClipboardList,
+  EyeOff,
+  Eye, Maximize2, Minimize2, Activity,
   ArrowLeftRight,
   Bell,
   CheckSquare,
@@ -87,6 +91,7 @@ import { SftpDrawer } from './components/SftpDrawer';
 import { SnippetsDrawer } from './components/SnippetsDrawer';
 import { SnippetVariablesModal } from './components/SnippetVariablesModal';
 import { StorageSettingsModal } from './components/StorageSettingsModal';
+import { ClipboardHistoryModal } from './components/ClipboardHistoryModal';
 import { TerminalAppearancePopover } from './components/TerminalAppearancePopover';
 import { RdpTab } from './components/RdpTab';
 import { TerminalTab, type TerminalTabHandle } from './components/TerminalTab';
@@ -195,6 +200,7 @@ type ToolbarItemId =
   | 'stats'
   | 'alerts'
   | 'audit'
+  | 'clipboard-history'
   | 'find';
 
 const DEFAULT_PINNED_ITEMS: ToolbarItemId[] = ['layout', 'theme', 'shortcuts', 'fullscreen', 'snippets', 'sftp'];
@@ -213,6 +219,7 @@ const ALL_TOOLBAR_IDS: ToolbarItemId[] = [
   'stats',
   'alerts',
   'audit',
+  'clipboard-history',
   'find',
 ];
 
@@ -370,6 +377,7 @@ export default function App() {
   });
   const [sessions, setSessions] = useState<Session[]>([]);
   const [folders, setFolders] = useState<FolderItem[]>([]);
+  const [sshConfigSettings, setSshConfigSettings] = useState<{ hidden?: boolean; credential_id?: string }>({});
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [renamingFolder, setRenamingFolder] = useState<string | null>(null);
@@ -654,6 +662,7 @@ export default function App() {
 
   const [showPalette, setShowPalette] = useState(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+  const [showClipboardHistory, setShowClipboardHistory] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   useEffect(() => {
@@ -1093,6 +1102,41 @@ export default function App() {
         return;
       }
 
+      if (matchesShortcut(e, shortcuts.appZoomIn) || ((e.ctrlKey || e.metaKey) && e.altKey && (e.code === 'Equal' || e.code === 'NumpadAdd'))) {
+        e.preventDefault();
+        e.stopPropagation();
+        setTerminalSettings((prev) => {
+          const nextZoom = Math.min(150, (prev.appZoom || 100) + 5);
+          const next = { ...prev, appZoom: nextZoom };
+          saveTerminalSettings(next);
+          return next;
+        });
+        return;
+      }
+
+      if (matchesShortcut(e, shortcuts.appZoomOut) || ((e.ctrlKey || e.metaKey) && e.altKey && (e.code === 'Minus' || e.code === 'NumpadSubtract'))) {
+        e.preventDefault();
+        e.stopPropagation();
+        setTerminalSettings((prev) => {
+          const nextZoom = Math.max(75, (prev.appZoom || 100) - 5);
+          const next = { ...prev, appZoom: nextZoom };
+          saveTerminalSettings(next);
+          return next;
+        });
+        return;
+      }
+
+      if (matchesShortcut(e, shortcuts.appZoomReset) || ((e.ctrlKey || e.metaKey) && e.altKey && (e.code === 'Digit0' || e.code === 'Numpad0'))) {
+        e.preventDefault();
+        e.stopPropagation();
+        setTerminalSettings((prev) => {
+          const next = { ...prev, appZoom: 100 };
+          saveTerminalSettings(next);
+          return next;
+        });
+        return;
+      }
+
       if (matchesShortcut(e, shortcuts.toggleBroadcast)) {
         if (tabs.length >= 2) {
           e.preventDefault();
@@ -1109,6 +1153,17 @@ export default function App() {
         setTabContextMenu(null);
         setShowPalette(false);
         setShowShortcutsModal((prev) => !prev);
+        return;
+      }
+
+      if (matchesShortcut(e, shortcuts.clipboardHistory)) {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowToolsMenu(false);
+        setTabContextMenu(null);
+        setShowPalette(false);
+        setShowShortcutsModal(false);
+        setShowClipboardHistory((prev) => !prev);
         return;
       }
 
@@ -1262,6 +1317,7 @@ export default function App() {
     ]);
     setSessions(sessRes.sessions || []);
     setFolders(sessRes.folders || []);
+    setSshConfigSettings(sessRes.ssh_config_settings || {});
     setSnippets(snipRes || []);
     setTunnels(tunRes || []);
     if (st.unlocked) {
@@ -1286,6 +1342,7 @@ export default function App() {
         if (cancelled) return;
         setSessions(sessRes.sessions || []);
         setFolders(sessRes.folders || []);
+        setSshConfigSettings(sessRes.ssh_config_settings || {});
       } catch {
         // ignore transient polling errors
       }
@@ -2409,6 +2466,16 @@ export default function App() {
               title: activeTab ? activeTabTitle : 'Session Replay',
             });
             setShowToolsMenu(false);
+          },
+        },
+        {
+          id: 'clipboard-history',
+          label: 'Clipboard History',
+          subtitle: `Browse & paste recent copied items (${shortcuts.clipboardHistory.label})`,
+          icon: <ClipboardList className="h-4 w-4 text-cyan-400" />,
+          onTrigger: () => {
+            setShowToolsMenu(false);
+            setShowClipboardHistory(true);
           },
         },
         {
@@ -3896,6 +3963,57 @@ export default function App() {
                                   </span>
                                 </button>
 
+                                {folder === '~/.ssh/config' && (
+                                  <>
+                                    <div className="my-1 border-t border-slate-800" />
+                                    <div className="px-2.5 py-1.5 space-y-1">
+                                      <label className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                        Default Vault (Key / Pass)
+                                      </label>
+                                      <select
+                                        value={sshConfigSettings.credential_id || ''}
+                                        onChange={async (e) => {
+                                          const nextCred = e.target.value;
+                                          setOpenFolderMenu(null);
+                                          const nextCfg = { ...sshConfigSettings, credential_id: nextCred };
+                                          setSshConfigSettings(nextCfg);
+                                          await api.saveSSHConfigSettings(nextCfg);
+                                          await refreshAll();
+                                          notify(
+                                            nextCred
+                                              ? 'Updated Vault credential for ~/.ssh/config'
+                                              : 'Using local ~/.ssh key for ~/.ssh/config'
+                                          );
+                                        }}
+                                        className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white focus:border-indigo-500 focus:outline-none"
+                                      >
+                                        <option value="">Auto (~/.ssh key)</option>
+                                        {credentials.map((c) => (
+                                          <option key={c.id} value={c.id}>
+                                            {c.name} ({c.type === 'key' ? 'Pub Key' : 'Password'})
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                    <div className="my-1 border-t border-slate-800" />
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        setOpenFolderMenu(null);
+                                        const nextCfg = { ...sshConfigSettings, hidden: true };
+                                        setSshConfigSettings(nextCfg);
+                                        await api.saveSSHConfigSettings(nextCfg);
+                                        await refreshAll();
+                                        notify('Hidden ~/.ssh/config from sessions list');
+                                      }}
+                                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-amber-300 hover:bg-amber-500/15"
+                                    >
+                                      <EyeOff className="h-3.5 w-3.5" />
+                                      <span>Hide ~/.ssh/config</span>
+                                    </button>
+                                  </>
+                                )}
+
                                 {folder !== 'General' && folder !== '~/.ssh/config' && (
                                   <>
                                     <button
@@ -3945,6 +4063,23 @@ export default function App() {
                       </div>
                     );
                   })}
+                  {sshConfigSettings.hidden && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const nextCfg = { ...sshConfigSettings, hidden: false };
+                        setSshConfigSettings(nextCfg);
+                        await api.saveSSHConfigSettings(nextCfg);
+                        await refreshAll();
+                        notify('Showing ~/.ssh/config in sessions list');
+                      }}
+                      className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-slate-700/80 bg-slate-900/40 px-2.5 py-1.5 text-[11px] text-slate-400 hover:border-indigo-500/50 hover:text-slate-200 transition-colors"
+                      title="Restore ~/.ssh/config folder in sessions list"
+                    >
+                      <Eye className="h-3.5 w-3.5 text-indigo-400" />
+                      <span>Show ~/.ssh/config</span>
+                    </button>
+                  )}
                 </>
               );
             })()}
@@ -4521,6 +4656,18 @@ export default function App() {
                       >
                         <ArrowLeftRight className="h-3.5 w-3.5" />
                         {activeTunnelCount > 0 ? `Tunnels (${activeTunnelCount})` : 'Tunnels'}
+                      </button>
+                    );
+                  case 'clipboard-history':
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setShowClipboardHistory(true)}
+                        className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/60 px-2.5 py-1 text-xs text-slate-300 hover:text-white whitespace-nowrap"
+                        title={`Clipboard History (${shortcuts.clipboardHistory.label})`}
+                      >
+                        <ClipboardList className="h-3.5 w-3.5 text-cyan-400" />
+                        Clipboard
                       </button>
                     );
                   case 'find':
@@ -5546,6 +5693,24 @@ export default function App() {
                       sessionSubtitle={`${t.session.username}@${t.session.host}`}
                       settings={terminalSettings}
                       alertSettings={alertSettings}
+                      credentials={credentials}
+                      currentCredentialId={
+                        sessions.find((s) => s.id === t.session.id)?.credential_id ??
+                        t.session.credential_id ??
+                        ''
+                      }
+                      onChangeSessionCredential={async (sessId, credId) => {
+                        await api.updateSessionCredential(sessId, credId);
+                        setTabs((prev) =>
+                          prev.map((tab) =>
+                            tab.session.id === sessId
+                              ? { ...tab, session: { ...tab.session, credential_id: credId } }
+                              : tab
+                          )
+                        );
+                        await refreshAll();
+                      }}
+                      onOpenVaultModal={() => setShowVaultModal(true)}
                       telemetryEnabled={telemetryEnabled}
                       broadcastMode={broadcastMode}
                       broadcastMuted={mutedBroadcastTabIds.includes(t.tabId)}
@@ -5702,6 +5867,27 @@ export default function App() {
             notify('Storage & sync settings updated');
           }}
           onClose={() => setShowStorageModal(false)}
+        />
+      )}
+
+      {showClipboardHistory && (
+        <ClipboardHistoryModal
+          shortcutLabel={shortcuts.clipboardHistory.label}
+          hasActiveTerminal={Boolean(activeTabId && tabRefs.current[activeTabId])}
+          onPasteItem={(text) => {
+            if (activeTabId && tabRefs.current[activeTabId]) {
+              tabRefs.current[activeTabId].pasteText(text);
+              notify('Pasted from clipboard history');
+            } else {
+              notify('Copied to clipboard');
+            }
+          }}
+          onClose={() => {
+            setShowClipboardHistory(false);
+            if (activeTabId) {
+              window.setTimeout(() => tabRefs.current[activeTabId]?.focus(), 10);
+            }
+          }}
         />
       )}
 
@@ -5878,7 +6064,7 @@ export default function App() {
       {status.auth_enabled && !status.authenticated && <LoginModal onLoggedIn={refreshAll} />}
 
       {showAboutModal && (
-        <AboutModal version="0.8.4" onClose={() => setShowAboutModal(false)} />
+        <AboutModal version="0.8.5" onClose={() => setShowAboutModal(false)} />
       )}
 
       {status.authenticated && (!status.unlocked || showVaultModal) && (

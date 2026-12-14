@@ -26,9 +26,15 @@ export interface Session {
   ignore_cert?: boolean;
 }
 
+export interface SSHConfigSettings {
+  hidden?: boolean;
+  credential_id?: string;
+}
+
 export interface SessionsResponse {
   folders: Folder[];
   sessions: Session[];
+  ssh_config_settings?: SSHConfigSettings;
 }
 
 export interface CredentialMeta {
