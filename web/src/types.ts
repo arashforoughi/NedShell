@@ -43,6 +43,8 @@ export interface CredentialMeta {
   type: 'password' | 'key';
   public_key?: string;
   fingerprint?: string;
+  read_only?: boolean;
+  source?: string;
 }
 
 export interface CredentialPayload extends CredentialMeta {

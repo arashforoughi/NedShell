@@ -18,6 +18,7 @@ type LocalSSHKeyFile struct {
 	Name       string
 	Path       string
 	PrivateKey string
+	PublicKey  string
 }
 
 var localSSHCache struct {
@@ -239,10 +240,15 @@ func DiscoverLocalSSHPrivateKeys() []LocalSSHKeyFile {
 		if filepath.Dir(p) == sshDir {
 			label = "~/.ssh/" + filepath.Base(p)
 		}
+		pubText := ""
+		if pubRaw, err := os.ReadFile(p + ".pub"); err == nil {
+			pubText = strings.TrimSpace(string(pubRaw))
+		}
 		out = append(out, LocalSSHKeyFile{
 			Name:       label,
 			Path:       p,
 			PrivateKey: trimmed + "\n",
+			PublicKey:  pubText,
 		})
 	}
 	return out

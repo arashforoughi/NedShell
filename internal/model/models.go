@@ -68,6 +68,8 @@ type Credential struct {
 	Passphrase  string `json:"passphrase,omitempty"`
 	PublicKey   string `json:"public_key,omitempty"`
 	Fingerprint string `json:"fingerprint,omitempty"`
+	ReadOnly    bool   `json:"read_only,omitempty"`
+	Source      string `json:"source,omitempty"`
 }
 
 type VaultData struct {

@@ -102,3 +102,16 @@ func DerivePublicKeyInfo(privateKeyPEM, passphrase string) (string, string) {
 	pub := signer.PublicKey()
 	return strings.TrimSpace(string(gossh.MarshalAuthorizedKey(pub))), gossh.FingerprintSHA256(pub)
 }
+
+// PublicKeyInfoFromAuthorizedKey parses an OpenSSH .pub file line to extract its canonical line and SHA256 fingerprint.
+func PublicKeyInfoFromAuthorizedKey(pubLine string) (string, string) {
+	trimmed := strings.TrimSpace(pubLine)
+	if trimmed == "" {
+		return "", ""
+	}
+	pub, _, _, _, err := gossh.ParseAuthorizedKey([]byte(trimmed))
+	if err != nil || pub == nil {
+		return trimmed, ""
+	}
+	return trimmed, gossh.FingerprintSHA256(pub)
+}

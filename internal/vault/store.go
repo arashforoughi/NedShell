@@ -14,6 +14,8 @@ import (
 	"github.com/arashforoughi/NedShell/internal/ssh"
 )
 
+var ErrReadOnlyCredential = errors.New("system SSH keys from ~/.ssh cannot be deleted from the vault")
+
 var (
 	ErrVaultLocked       = errors.New("vault is locked")
 	ErrSessionNotFound   = errors.New("session not found")
@@ -545,6 +547,60 @@ func (s *Store) DeleteTunnel(id string) error {
 	return s.saveSessionsLocked()
 }
 
+
+func localSSHKeyCredentials() []model.Credential {
+	discovered := ssh.DiscoverLocalSSHPrivateKeys()
+	if len(discovered) == 0 {
+		return nil
+	}
+	usedIDs := make(map[string]int, len(discovered))
+	out := make([]model.Credential, 0, len(discovered))
+	for _, k := range discovered {
+		base := strings.Map(func(r rune) rune {
+			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+				return r
+			}
+			return '_'
+		}, filepath.Base(k.Path))
+		base = strings.Trim(base, "_")
+		if base == "" {
+			base = "key"
+		}
+		id := "local_ssh_" + base
+		usedIDs[id]++
+		if usedIDs[id] > 1 {
+			id = fmt.Sprintf("%s_%d", id, usedIDs[id])
+		}
+		pubKey, fp := DerivePublicKeyInfo(k.PrivateKey, "")
+		if pubKey == "" && k.PublicKey != "" {
+			pubKey, fp = PublicKeyInfoFromAuthorizedKey(k.PublicKey)
+		}
+		out = append(out, model.Credential{
+			ID:          id,
+			Name:        k.Name,
+			Type:        "key",
+			PrivateKey:  k.PrivateKey,
+			PublicKey:   pubKey,
+			Fingerprint: fp,
+			ReadOnly:    true,
+			Source:      "local_ssh",
+		})
+	}
+	return out
+}
+
+func lookupLocalSSHKeyCredential(id string) (model.Credential, bool) {
+	if !strings.HasPrefix(id, "local_ssh_") {
+		return model.Credential{}, false
+	}
+	for _, c := range localSSHKeyCredentials() {
+		if c.ID == id {
+			return c, true
+		}
+	}
+	return model.Credential{}, false
+}
+
 func (s *Store) ListCredentials() ([]model.Credential, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -553,8 +609,36 @@ func (s *Store) ListCredentials() ([]model.Credential, error) {
 		return nil, ErrVaultLocked
 	}
 	s.lastActivity = time.Now()
-	out := make([]model.Credential, 0, len(s.vault.Credentials))
+
+	localCreds := localSSHKeyCredentials()
+	localKeys := make(map[string]bool, len(localCreds))
+	localFPs := make(map[string]bool, len(localCreds))
+	out := make([]model.Credential, 0, len(localCreds)+len(s.vault.Credentials))
+
+	for _, lc := range localCreds {
+		if norm := strings.TrimSpace(lc.PrivateKey); norm != "" {
+			localKeys[norm] = true
+		}
+		if lc.Fingerprint != "" {
+			localFPs[lc.Fingerprint] = true
+		}
+		out = append(out, model.Credential{
+			ID:          lc.ID,
+			Name:        lc.Name,
+			Type:        lc.Type,
+			PublicKey:   lc.PublicKey,
+			Fingerprint: lc.Fingerprint,
+			ReadOnly:    true,
+			Source:      "local_ssh",
+		})
+	}
+
 	for _, c := range s.vault.Credentials {
+		isLegacySSH := strings.HasPrefix(c.ID, "cred_ssh_") || c.Source == "local_ssh"
+		norm := strings.TrimSpace(c.PrivateKey)
+		if isLegacySSH && ((norm != "" && localKeys[norm]) || (c.Fingerprint != "" && localFPs[c.Fingerprint])) {
+			continue
+		}
 		pubKey := c.PublicKey
 		fp := c.Fingerprint
 		if c.Type == "key" && pubKey == "" && c.PrivateKey != "" {
@@ -566,6 +650,8 @@ func (s *Store) ListCredentials() ([]model.Credential, error) {
 			Type:        c.Type,
 			PublicKey:   pubKey,
 			Fingerprint: fp,
+			ReadOnly:    c.ReadOnly || isLegacySSH,
+			Source:      c.Source,
 		})
 	}
 	return out, nil
@@ -581,6 +667,9 @@ func (s *Store) GetCredential(id string) (model.Credential, error) {
 	s.lastActivity = time.Now()
 	c, ok := s.vault.Credentials[id]
 	if !ok {
+		if lc, lok := lookupLocalSSHKeyCredential(id); lok {
+			return lc, nil
+		}
 		return model.Credential{}, fmt.Errorf("%w: %s", ErrCredentialMissing, id)
 	}
 	if c.Type == "key" && c.PublicKey == "" && c.PrivateKey != "" {
@@ -674,6 +763,12 @@ func (s *Store) DeleteCredential(id string) error {
 	if !s.unlocked {
 		return ErrVaultLocked
 	}
+	if strings.HasPrefix(id, "local_ssh_") || strings.HasPrefix(id, "cred_ssh_") {
+		return ErrReadOnlyCredential
+	}
+	if existing, ok := s.vault.Credentials[id]; ok && (existing.ReadOnly || existing.Source == "local_ssh") {
+		return ErrReadOnlyCredential
+	}
 	s.lastActivity = time.Now()
 	delete(s.vault.Credentials, id)
 	return s.saveVaultLocked()
@@ -690,10 +785,13 @@ func (s *Store) buildHopForSessionLocked(sess model.Session, localIdentityFile s
 	if sess.CredentialID != "" {
 		c, ok := s.vault.Credentials[sess.CredentialID]
 		if !ok {
+			c, ok = lookupLocalSSHKeyCredential(sess.CredentialID)
+		}
+		if !ok {
 			c, ok = lookupEphemeralCred(sess.CredentialID)
-			if !ok {
-				return ssh.Hop{}, fmt.Errorf("%w: %s (for %s)", ErrCredentialMissing, sess.CredentialID, sess.Name)
-			}
+		}
+		if !ok {
+			return ssh.Hop{}, fmt.Errorf("%w: %s (for %s)", ErrCredentialMissing, sess.CredentialID, sess.Name)
 		}
 		cred = c
 		hasCred = true

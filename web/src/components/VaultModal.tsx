@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useEscapeKey } from '../hooks/usePanelDismiss';
-import { Check, Copy, KeyRound, Plus, Shield, Sparkles, Trash2, X } from 'lucide-react';
+import { Check, Copy, KeyRound, Lock, Plus, Shield, Sparkles, Trash2, X } from 'lucide-react';
 import { api } from '../api';
 import type { CredentialMeta } from '../types';
 import { BrandLogo } from './BrandLogo';
@@ -219,9 +219,20 @@ export function VaultModal({
                     className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <KeyRound className="h-4 w-4 shrink-0 text-indigo-400" />
+                      <KeyRound
+                        className={`h-4 w-4 shrink-0 ${
+                          c.read_only || c.source === 'local_ssh' ? 'text-emerald-400' : 'text-indigo-400'
+                        }`}
+                      />
                       <div className="min-w-0">
-                        <div className="text-sm font-medium text-slate-200 truncate">{c.name}</div>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-sm font-medium text-slate-200 truncate">{c.name}</span>
+                          {(c.read_only || c.source === 'local_ssh') && (
+                            <span className="shrink-0 rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                              ~/.ssh
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[11px] text-slate-500 truncate font-mono">
                           <span className="uppercase">{c.type}</span>
                           {c.fingerprint ? ` · ${c.fingerprint}` : ''}
@@ -249,14 +260,23 @@ export function VaultModal({
                           )}
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => void handleDelete(c.id)}
-                        className="text-slate-500 hover:text-rose-400 p-1"
-                        title="Delete credential"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
+                      {c.read_only || c.source === 'local_ssh' ? (
+                        <span
+                          className="inline-flex items-center justify-center p-1 text-slate-500"
+                          title="System SSH key from ~/.ssh (cannot be deleted from vault)"
+                        >
+                          <Lock className="h-3.5 w-3.5" />
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void handleDelete(c.id)}
+                          className="text-slate-500 hover:text-rose-400 p-1"
+                          title="Delete credential"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
                     </div>
                   </li>
                 ))}

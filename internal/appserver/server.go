@@ -910,6 +910,10 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 	mux.HandleFunc("DELETE /api/credentials/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if err := store.DeleteCredential(id); err != nil {
+			if errors.Is(err, vault.ErrReadOnlyCredential) {
+				writeErr(w, http.StatusForbidden, err)
+				return
+			}
 			writeErr(w, http.StatusLocked, err)
 			return
 		}
