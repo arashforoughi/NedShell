@@ -156,12 +156,26 @@ SVCEOF
     cp web/public/logo.png "${payload_dir}/usr/share/icons/hicolor/512x512/apps/nedshell.png"
   fi
 
-  cat << 'DESKEOF' > "${payload_dir}/usr/share/applications/nedshell.desktop"
+  local desktop_exec="xdg-open http://127.0.0.1:8080"
+  local desktop_bin_var="DESKTOP_BIN_${go_arch}"
+  local desktop_bin="${!desktop_bin_var:-}"
+  local rpm_desktop_install=""
+  local rpm_desktop_file=""
+  if [ -n "${desktop_bin}" ] && [ -f "${desktop_bin}" ]; then
+    cp "${desktop_bin}" "${payload_dir}/usr/bin/nedshell-desktop"
+    chmod 0755 "${payload_dir}/usr/bin/nedshell-desktop"
+    desktop_exec="/usr/bin/nedshell-desktop"
+    rpm_desktop_install="install -m 0755 /work/payload/usr/bin/nedshell-desktop %{buildroot}/usr/bin/nedshell-desktop"
+    rpm_desktop_file="%attr(0755,root,root) /usr/bin/nedshell
+${rpm_desktop_file}-desktop"
+  fi
+
+  cat << DESKEOF > "${payload_dir}/usr/share/applications/nedshell.desktop"
 [Desktop Entry]
 Type=Application
 Name=NedShell
-Comment=Self-Hosted Web SSH Workspace, SFTP Browser & Encrypted Vault
-Exec=xdg-open http://127.0.0.1:8080
+Comment=Native SSH Workspace, SFTP Browser & Encrypted Vault
+Exec=${desktop_exec}
 Icon=nedshell
 Terminal=false
 Categories=Network;System;Utility;
@@ -184,6 +198,7 @@ License:        MIT
 URL:            https://github.com/arashforoughi/NedShell
 Packager:       Arash Foroughi <arash@arashforoughi.com>
 Requires:       ca-certificates
+Recommends:     webkit2gtk4.1
 
 %description
 NedShell compiles into a single static binary with an embedded web interface,
@@ -199,6 +214,7 @@ mkdir -p %{buildroot}/usr/share/icons/hicolor/512x512/apps
 mkdir -p %{buildroot}/var/lib/nedshell
 
 install -m 0755 /work/payload/usr/bin/nedshell %{buildroot}/usr/bin/nedshell
+${rpm_desktop_install}
 install -m 0644 /work/payload/usr/lib/systemd/system/nedshell.service %{buildroot}/usr/lib/systemd/system/nedshell.service
 install -m 0640 /work/payload/etc/nedshell/nedshell.env %{buildroot}/etc/nedshell/nedshell.env
 install -m 0644 /work/payload/usr/share/applications/nedshell.desktop %{buildroot}/usr/share/applications/nedshell.desktop

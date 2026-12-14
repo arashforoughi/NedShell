@@ -1,4 +1,4 @@
-name: Release Container, Debian, RPM & Binary Packages
+name: Release Container, Desktop, Debian & RPM Packages
 
 on:
   push:
@@ -49,7 +49,46 @@ jobs:
             NPM_REGISTRY=
             APK_MIRROR=
 
+  macos-desktop:
+    runs-on: macos-latest
+    env:
+      GOPROXY: https://proxy.golang.org,direct
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26"
+
+      - name: Build frontend & native macOS Universal Desktop App (.dmg)
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          npm --prefix web ci
+          npm --prefix web run build
+          mkdir -p cmd/desktop/dist
+          find cmd/desktop/dist -mindepth 1 ! -name '.gitkeep' -delete
+          cp -r web/dist/. cmd/desktop/dist/
+          go install github.com/wailsapp/wails/v2/cmd/wails@latest
+          (cd cmd/desktop && "$(go env GOPATH)/bin/wails" build -platform darwin/universal -skipbindings -s)
+          mkdir -p dist dmg-stage
+          cp -R cmd/desktop/build/bin/NedShell.app dmg-stage/
+          ln -s /Applications dmg-stage/Applications
+          hdiutil create -volname "NedShell ${VERSION}" -srcfolder dmg-stage -ov -format UDZO "dist/NedShell_${VERSION}_macOS_universal.dmg"
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-desktop
+          path: dist/*.dmg
+
   release-assets:
+    needs: [macos-desktop]
     runs-on: ubuntu-latest
     env:
       GOPROXY: https://proxy.golang.org,direct
@@ -66,14 +105,32 @@ jobs:
         with:
           go-version: "1.26"
 
-      - name: Install rpmbuild
-        run: sudo apt-get update && sudo apt-get install -y rpm
+      - name: Install rpmbuild & WebKitGTK desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm libgtk-3-dev libwebkit2gtk-4.1-dev
 
-      - name: Build .deb packages (amd64 & arm64)
-        run: ./scripts/build-deb.sh "${GITHUB_REF_NAME#v}" all
+      - name: Build frontend & native Linux desktop binary (amd64)
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+          mkdir -p cmd/server/dist cmd/desktop/dist
+          find cmd/server/dist -mindepth 1 ! -name '.gitkeep' -delete
+          find cmd/desktop/dist -mindepth 1 ! -name '.gitkeep' -delete
+          cp -r web/dist/. cmd/server/dist/
+          cp -r web/dist/. cmd/desktop/dist/
+          go install github.com/wailsapp/wails/v2/cmd/wails@latest
+          (cd cmd/desktop && "$(go env GOPATH)/bin/wails" build -skipbindings -s -tags webkit2_41)
 
-      - name: Build .rpm packages (x86_64 & aarch64)
-        run: SKIP_WEB_BUILD=1 ./scripts/build-rpm.sh "${GITHUB_REF_NAME#v}" all
+      - name: Build .deb packages (amd64 with native desktop + arm64)
+        run: |
+          DESKTOP_BIN_amd64="${GITHUB_WORKSPACE}/cmd/desktop/build/bin/NedShell" \
+          SKIP_WEB_BUILD=1 ./scripts/build-deb.sh "${GITHUB_REF_NAME#v}" all
+
+      - name: Build .rpm packages (x86_64 with native desktop + aarch64)
+        run: |
+          DESKTOP_BIN_amd64="${GITHUB_WORKSPACE}/cmd/desktop/build/bin/NedShell" \
+          SKIP_WEB_BUILD=1 ./scripts/build-rpm.sh "${GITHUB_REF_NAME#v}" all
 
       - name: Build standalone binaries (Linux, macOS, Windows)
         run: |
@@ -93,20 +150,30 @@ jobs:
               tar -czf "dist/nedshell_${VERSION}_${os}_${arch}.tar.gz" -C "$stage" "nedshell_${VERSION}_${os}_${arch}"
             fi
           done
-          (cd dist && sha256sum *.deb *.rpm *.tar.gz *.zip > SHA256SUMS.txt)
+
+      - name: Download macOS .dmg artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-desktop
+          path: dist/
+
+      - name: Generate SHA256SUMS.txt
+        run: (cd dist && sha256sum *.dmg *.deb *.rpm *.tar.gz *.zip > SHA256SUMS.txt)
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
           body: |
+            ### Native Desktop & Packages
+            - **macOS (Apple Silicon & Intel):** Download `NedShell_${{ github.ref_name }}_macOS_universal.dmg` and drag **NedShell** to `/Applications`.
+            - **Debian / Ubuntu / RHEL / Fedora:** `.deb` and `.rpm` packages include both the `systemd` daemon (`/usr/bin/nedshell`) and the native GTK/WebKitGTK desktop app (`/usr/bin/nedshell-desktop`).
             ### Container Image
             ```bash
             docker pull ghcr.io/arashforoughi/nedshell:${{ github.ref_name }}
             ```
-            ### Packages & Standalone Binaries
-            Download the `.deb` / `.rpm` installer or standalone binary archive for your OS/architecture below.
           files: |
+            dist/*.dmg
             dist/*.deb
             dist/*.rpm
             dist/*.tar.gz

@@ -1,0 +1,19 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "NedShell",
+  "outputfilename": "NedShell",
+  "frontend:dir": "../../web",
+  "frontend:install": "npm ci",
+  "frontend:build": "npm run build",
+  "author": {
+    "name": "Arash Foroughi",
+    "email": "arash@arashforoughi.com"
+  },
+  "info": {
+    "companyName": "Arash Foroughi",
+    "productName": "NedShell",
+    "productVersion": "0.8.3",
+    "copyright": "Copyright © 2026 Arash Foroughi",
+    "comments": "Self-Hosted Web SSH Workspace, SFTP Browser & Encrypted Vault"
+  }
+}

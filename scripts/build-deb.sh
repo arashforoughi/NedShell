@@ -126,12 +126,21 @@ SVCEOF
     cp web/public/logo.png "${pkg_root}/usr/share/icons/hicolor/512x512/apps/nedshell.png"
   fi
 
-  cat << 'DESKEOF' > "${pkg_root}/usr/share/applications/nedshell.desktop"
+  local desktop_exec="xdg-open http://127.0.0.1:8080"
+  local desktop_bin_var="DESKTOP_BIN_${arch}"
+  local desktop_bin="${!desktop_bin_var:-}"
+  if [ -n "${desktop_bin}" ] && [ -f "${desktop_bin}" ]; then
+    cp "${desktop_bin}" "${pkg_root}/usr/bin/nedshell-desktop"
+    chmod 0755 "${pkg_root}/usr/bin/nedshell-desktop"
+    desktop_exec="/usr/bin/nedshell-desktop"
+  fi
+
+  cat << DESKEOF > "${pkg_root}/usr/share/applications/nedshell.desktop"
 [Desktop Entry]
 Type=Application
 Name=NedShell
-Comment=Self-Hosted Web SSH Workspace, SFTP Browser & Encrypted Vault
-Exec=xdg-open http://127.0.0.1:8080
+Comment=Native SSH Workspace, SFTP Browser & Encrypted Vault
+Exec=${desktop_exec}
 Icon=nedshell
 Terminal=false
 Categories=Network;System;Utility;
@@ -151,7 +160,7 @@ Architecture: ${arch}
 Installed-Size: ${installed_kb}
 Maintainer: Arash Foroughi <arash@arashforoughi.com>
 Depends: ca-certificates, adduser
-Recommends: guacd
+Recommends: guacd, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37
 Homepage: https://github.com/arashforoughi/NedShell
 Description: Self-hosted Web SSH, SFTP, VNC/RDP Workspace & Encrypted Vault
  NedShell compiles into a single static binary with an embedded web interface,
