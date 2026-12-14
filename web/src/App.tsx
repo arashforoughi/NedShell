@@ -73,7 +73,8 @@ import { loadAlertSettings, saveAlertSettings, type AlertSettings } from './aler
 import { api } from './api';
 import { AlertSettingsModal } from './components/AlertSettingsModal';
 import { AuditLogDrawer } from './components/AuditLogDrawer';
-import { BrandLogo, BrandWordmark } from './components/BrandLogo';
+import { BrandLogo } from './components/BrandLogo';
+import { AboutModal } from './components/AboutModal';
 import { CommandPaletteModal, type PaletteAction } from './components/CommandPaletteModal';
 import { ExportSessionsModal } from './components/ExportSessionsModal';
 import { ImportConfigModal } from './components/ImportConfigModal';
@@ -715,6 +716,7 @@ export default function App() {
   const [quickConnectPrefill, setQuickConnectPrefill] = useState<string | null>(null);
   const [showStorageModal, setShowStorageModal] = useState(false);
   const [showVaultModal, setShowVaultModal] = useState(false);
+  const [showAboutModal, setShowAboutModal] = useState(false);
   const [showKnownHosts, setShowKnownHosts] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
@@ -1197,12 +1199,6 @@ export default function App() {
       setCredentials(creds || []);
     } else {
       setCredentials([]);
-      setTabs([]);
-      setRecordingByTab({});
-      setTabAlerts({});
-      setActiveTabId(null);
-      setPaneTabIds([]);
-      setLayoutMode('single');
     }
   }, []);
 
@@ -1611,13 +1607,7 @@ export default function App() {
 
   const handleLock = async () => {
     await api.lockVault();
-    setTabs([]);
-    setRecordingByTab({});
-    setTabAlerts({});
-    setActiveTabId(null);
-    setPaneTabIds([]);
-    setLayoutMode('single');
-    setBroadcastMode(false);
+    setShowVaultModal(false);
     await refreshAll();
   };
 
@@ -1776,9 +1766,16 @@ export default function App() {
         onSelect: () => setShowKnownHosts(true),
       },
       {
+        id: 'about-nedshell',
+        label: 'About NedShell',
+        subtitle: 'Version info, architecture highlights & Arash Foroughi links',
+        keywords: 'about version creator arash foroughi github linkedin',
+        onSelect: () => setShowAboutModal(true),
+      },
+      {
         id: 'lock-vault',
         label: 'Lock Vault Now',
-        subtitle: 'Wipe decrypted keys from RAM and close active sessions',
+        subtitle: 'Wipe decrypted keys from RAM while keeping active sessions alive',
         keywords: 'security sleep',
         onSelect: handleLock,
       },
@@ -2679,7 +2676,15 @@ export default function App() {
                 aria-label="Expand Session Manager"
               >
                 <span className="flex items-center justify-center transition-all duration-150 group-hover/brand:scale-75 group-hover/brand:opacity-0">
+                  <button
+                  type="button"
+                  onClick={() => setShowAboutModal(true)}
+                  className="rounded-lg p-0.5 transition-transform hover:scale-105 focus:outline-none"
+                  title="About NedShell"
+                  aria-label="About NedShell"
+                >
                   <BrandLogo size={32} animated />
+                </button>
                 </span>
                 <PanelLeft className="pointer-events-none absolute h-4 w-4 text-slate-100 opacity-0 scale-75 transition-all duration-150 group-hover/brand:opacity-100 group-hover/brand:scale-100" />
               </button>
@@ -2896,10 +2901,26 @@ export default function App() {
         >
           <div className="border-b border-slate-800 bg-gradient-to-b from-slate-900 to-slate-900/40 px-4 pt-3.5 pb-2.5">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => setShowAboutModal(true)}
+                className="group flex items-center gap-3 min-w-0 text-left rounded-lg transition-transform hover:scale-[1.01] focus:outline-none"
+                title="About NedShell"
+                aria-label="About NedShell"
+              >
                 <BrandLogo size={42} animated />
-                <BrandWordmark size="md" showSubtitle />
-              </div>
+                <div className="min-w-0">
+                  <div className="flex items-baseline gap-0.5 leading-none">
+                    <span className="text-2xl font-extrabold tracking-tight text-white">Ned</span>
+                    <span className="bg-gradient-to-r from-cyan-400 via-sky-400 to-indigo-400 bg-clip-text text-2xl font-extrabold tracking-tight text-transparent">
+                      Shell
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[9.5px] font-semibold uppercase tracking-[0.14em] text-slate-400 group-hover:text-cyan-300/80 transition-colors truncate">
+                    SSH &amp; Tunnel Workspace
+                  </p>
+                </div>
+              </button>
 
               <div className="flex items-center gap-1 shrink-0">
                 <button
@@ -4676,9 +4697,25 @@ export default function App() {
                   {/* Top Workspace Header */}
                   <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-800/90 bg-slate-900/55 px-6 py-5 shadow-xl shadow-black/25">
                     <div className="flex items-center gap-4">
-                      <BrandLogo size={54} />
+                      <button
+                        type="button"
+                        onClick={() => setShowAboutModal(true)}
+                        className="shrink-0 rounded-xl transition-transform hover:scale-105 focus:outline-none"
+                        title="About NedShell"
+                        aria-label="About NedShell"
+                      >
+                        <BrandLogo size={54} />
+                      </button>
                       <div>
-                        <BrandWordmark size="lg" badge="Quick Launch" />
+                        <div className="flex items-baseline gap-1">
+                          <span className="text-2xl font-extrabold tracking-tight text-white">Ned</span>
+                          <span className="bg-gradient-to-r from-cyan-400 via-sky-400 to-indigo-400 bg-clip-text text-2xl font-extrabold tracking-tight text-transparent">
+                            Shell
+                          </span>
+                          <span className="ml-2 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-indigo-300">
+                            Quick Launch
+                          </span>
+                        </div>
                         <p className="mt-1 text-xs text-slate-400">
                           {sessions.length} saved host{sessions.length === 1 ? '' : 's'} •{' '}
                           {tunnels.filter((t) => t.running).length}/{tunnels.length} active tunnel
@@ -5502,10 +5539,15 @@ export default function App() {
 
       {status.auth_enabled && !status.authenticated && <LoginModal onLoggedIn={refreshAll} />}
 
+      {showAboutModal && (
+        <AboutModal version="0.8.1" onClose={() => setShowAboutModal(false)} />
+      )}
+
       {status.authenticated && (!status.unlocked || showVaultModal) && (
         <VaultModal
           initialized={status.initialized}
           unlocked={status.unlocked}
+          activeSessionCount={tabs.length}
           credentials={credentials}
           onUnlocked={refreshAll}
           onCredentialsChanged={refreshAll}

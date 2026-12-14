@@ -128,8 +128,7 @@ func main() {
 	if minsStr := os.Getenv("VAULT_AUTO_LOCK_MINUTES"); minsStr != "" {
 		if mins, err := strconv.Atoi(minsStr); err == nil && mins > 0 {
 			store.EnableAutoLock(time.Duration(mins)*time.Minute, func() {
-				log.Printf("vault auto-locked after %d minutes of inactivity", mins)
-				closeAllSessions()
+				log.Printf("vault auto-locked after %d minutes of inactivity (active sessions preserved)", mins)
 			})
 			log.Printf("vault auto-lock enabled (%d minutes)", mins)
 		}
@@ -267,7 +266,6 @@ func main() {
 
 	mux.HandleFunc("POST /api/vault/lock", func(w http.ResponseWriter, r *http.Request) {
 		store.Lock()
-		closeAllSessions()
 		writeJSON(w, http.StatusOK, map[string]bool{"unlocked": false})
 	})
 

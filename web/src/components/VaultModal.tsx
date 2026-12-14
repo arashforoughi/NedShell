@@ -8,6 +8,7 @@ import { BrandLogo } from './BrandLogo';
 interface VaultModalProps {
   initialized: boolean;
   unlocked: boolean;
+  activeSessionCount?: number;
   credentials: CredentialMeta[];
   onUnlocked: () => void;
   onCredentialsChanged: () => void;
@@ -17,6 +18,7 @@ interface VaultModalProps {
 export function VaultModal({
   initialized,
   unlocked,
+  activeSessionCount = 0,
   credentials,
   onUnlocked,
   onCredentialsChanged,
@@ -124,20 +126,20 @@ export function VaultModal({
   if (!unlocked) {
     return (
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 backdrop-blur-sm p-4"
+        className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/95 backdrop-blur-md p-4"
         data-modal-backdrop="true"
         onMouseDown={unlocked && onClose ? onClose : undefined}
       >
         <form
           onSubmit={handleUnlock}
-          className="w-full max-w-md rounded-xl border border-slate-800 bg-slate-900 p-6 shadow-2xl"
+          className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl"
           onMouseDown={(e) => e.stopPropagation()}
         >
           <div className="flex items-center gap-3 mb-4">
-            <BrandLogo size={40} />
+            <BrandLogo size={40} animated />
             <div>
               <h2 className="text-lg font-semibold text-white">
-                {initialized ? <>Unlock <span className="font-brand font-bold tracking-[-0.03em]">Ned<span className="bg-gradient-to-r from-[#2CE6F5] via-[#38BDF8] to-[#6C77E0] bg-clip-text text-transparent">Shell</span></span> Vault</> : <>Create <span className="font-brand font-bold tracking-[-0.03em]">Ned<span className="bg-gradient-to-r from-[#2CE6F5] via-[#38BDF8] to-[#6C77E0] bg-clip-text text-transparent">Shell</span></span> Master Password</>}
+                {initialized ? 'Unlock NedShell Vault' : 'Create NedShell Master Password'}
               </h2>
               <p className="text-xs text-slate-400">
                 {initialized
@@ -146,6 +148,15 @@ export function VaultModal({
               </p>
             </div>
           </div>
+
+          {initialized && activeSessionCount > 0 && (
+            <div className="mb-3.5 flex items-center gap-2 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-3 py-2 text-xs text-cyan-200">
+              <span className="h-2 w-2 shrink-0 rounded-full bg-cyan-400 animate-pulse" />
+              <span>
+                {activeSessionCount} active session{activeSessionCount === 1 ? '' : 's'} kept alive in background — unlock to resume
+              </span>
+            </div>
+          )}
 
           <input
             type="password"
