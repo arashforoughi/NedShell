@@ -75,6 +75,7 @@ import { AlertSettingsModal } from './components/AlertSettingsModal';
 import { AuditLogDrawer } from './components/AuditLogDrawer';
 import { BrandLogo } from './components/BrandLogo';
 import { CommandPaletteModal, type PaletteAction } from './components/CommandPaletteModal';
+import { ExportSessionsModal } from './components/ExportSessionsModal';
 import { ImportConfigModal } from './components/ImportConfigModal';
 import { KnownHostsModal } from './components/KnownHostsModal';
 import { LoginModal } from './components/LoginModal';
@@ -716,6 +717,7 @@ export default function App() {
   const [showVaultModal, setShowVaultModal] = useState(false);
   const [showKnownHosts, setShowKnownHosts] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
+  const [showExportModal, setShowExportModal] = useState(false);
   const [selectedSessionIds, setSelectedSessionIds] = useState<string[]>([]);
   const [multiSelectMode, setMultiSelectMode] = useState(false);
   const [favoritesCollapsed, setFavoritesCollapsed] = useState(false);
@@ -1737,6 +1739,13 @@ export default function App() {
         subtitle: 'Parse hosts, IdentityFiles, and ProxyJump chains',
         keywords: 'ssh config upload',
         onSelect: () => setShowImportModal(true),
+      },
+      {
+        id: 'export-sessions',
+        label: 'Export Sessions Inventory (Excel, SSH Config, Ansible, CSV, JSON)',
+        subtitle: 'Download hosts list as .xlsx, ~/.ssh/config, hosts.ini, CSV, JSON, or Markdown',
+        keywords: 'export download excel xlsx csv ssh config ansible inventory backup',
+        onSelect: () => setShowExportModal(true),
       },
       {
         id: 'appearance',
@@ -3067,11 +3076,20 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowImportModal(true)}
-                className="flex shrink-0 items-center justify-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
+                className="flex shrink-0 items-center justify-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-1.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
                 title="Import OpenSSH ~/.ssh/config"
               >
                 <FileUp className="h-3.5 w-3.5 shrink-0" />
                 <span>Import</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowExportModal(true)}
+                className="flex shrink-0 items-center justify-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-1.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
+                title="Export Sessions (Excel, SSH Config, Ansible, CSV, JSON, Markdown)"
+              >
+                <Download className="h-3.5 w-3.5 shrink-0" />
+                <span>Export</span>
               </button>
             </div>
             {creatingFolder && (
@@ -5519,6 +5537,18 @@ export default function App() {
             notify(`Imported ${count} SSH session(s)`);
           }}
           onClose={() => setShowImportModal(false)}
+        />
+      )}
+
+      {status.authenticated && status.unlocked && showExportModal && (
+        <ExportSessionsModal
+          sessions={sessions}
+          folders={folders}
+          credentials={credentials}
+          searchQuery={search}
+          selectedSessionIds={selectedSessionIds}
+          onExported={(msg) => notify(msg)}
+          onClose={() => setShowExportModal(false)}
         />
       )}
 
