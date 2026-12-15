@@ -489,14 +489,19 @@ export const api = {
       tag_name: string;
       html_url: string;
       update_available: boolean;
+      platform?: string;
+      asset_name?: string;
     }>('/api/update/check'),
 
   applyUpdate: () =>
     request<{
       ok: boolean;
+      installed?: boolean;
+      relaunching?: boolean;
       tag_name: string;
       html_url: string;
       asset_name?: string;
       download_path?: string;
+      message?: string;
     }>('/api/update/apply', { method: 'POST' }),
 };
