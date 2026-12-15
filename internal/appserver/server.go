@@ -1489,7 +1489,7 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 
 	// --- Activity & Connection Audit Log ---
 
-	const currentAppVersion = "0.8.7"
+	const currentAppVersion = "0.8.8"
 	initUpdateRoutes(mux, currentAppVersion)
 
 	mux.HandleFunc("GET /api/audit", func(w http.ResponseWriter, r *http.Request) {

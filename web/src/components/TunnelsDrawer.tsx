@@ -126,9 +126,9 @@ export function TunnelsDrawer({
   const [type, setType] = useState<'local' | 'remote' | 'socks5'>('local');
 
   // Local (-L) & SOCKS5 (-D) ports/targets
-  const [localPort, setLocalPort] = useState(8081);
+  const [localPort, setLocalPort] = useState('8081');
   const [remoteHost, setRemoteHost] = useState('127.0.0.1');
-  const [remotePort, setRemotePort] = useState(80);
+  const [remotePort, setRemotePort] = useState('80');
 
   // Remote (-R) specific bind & local target host
   const [remoteBindHost, setRemoteBindHost] = useState('127.0.0.1');
@@ -171,10 +171,10 @@ export function TunnelsDrawer({
     setError('');
     setType(preset.type);
     setName(preset.label);
-    setLocalPort(freeLocal);
+    setLocalPort(String(freeLocal));
     if (preset.type === 'local') {
       setRemoteHost(preset.remoteHost);
-      setRemotePort(preset.remotePort);
+      setRemotePort(String(preset.remotePort));
     }
     setAutoReconnect(true);
   };
@@ -415,7 +415,7 @@ export function TunnelsDrawer({
                 min={1}
                 max={65535}
                 value={localPort}
-                onChange={(e) => setLocalPort(Number(e.target.value))}
+                onChange={(e) => setLocalPort(e.target.value.replace(/\D/g, ''))}
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white focus:border-indigo-500 focus:outline-none"
               />
             </div>
@@ -437,7 +437,7 @@ export function TunnelsDrawer({
                 min={1}
                 max={65535}
                 value={remotePort}
-                onChange={(e) => setRemotePort(Number(e.target.value))}
+                onChange={(e) => setRemotePort(e.target.value.replace(/\D/g, ''))}
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white focus:border-indigo-500 focus:outline-none"
               />
             </div>
@@ -467,7 +467,7 @@ export function TunnelsDrawer({
                   min={1}
                   max={65535}
                   value={remotePort}
-                  onChange={(e) => setRemotePort(Number(e.target.value))}
+                  onChange={(e) => setRemotePort(e.target.value.replace(/\D/g, ''))}
                   className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white focus:border-indigo-500 focus:outline-none"
                 />
               </div>
@@ -494,7 +494,7 @@ export function TunnelsDrawer({
                   min={1}
                   max={65535}
                   value={localPort}
-                  onChange={(e) => setLocalPort(Number(e.target.value))}
+                  onChange={(e) => setLocalPort(e.target.value.replace(/\D/g, ''))}
                   className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white focus:border-indigo-500 focus:outline-none"
                 />
               </div>
@@ -513,7 +513,7 @@ export function TunnelsDrawer({
               min={1}
               max={65535}
               value={localPort}
-              onChange={(e) => setLocalPort(Number(e.target.value))}
+              onChange={(e) => setLocalPort(e.target.value.replace(/\D/g, ''))}
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-white focus:border-indigo-500 focus:outline-none"
             />
           </div>
