@@ -24,6 +24,7 @@ export interface Session {
   protocol?: 'ssh' | 'vnc' | 'rdp';
   domain?: string;
   ignore_cert?: boolean;
+  disk_mount?: string;
 }
 
 export interface SSHConfigSettings {
@@ -90,6 +91,7 @@ export interface OpenTab {
   tabId: string;
   session: Session;
   customTitle?: string;
+  initialCommand?: string;
 }
 
 export interface ImportedSessionDraft extends Session {
@@ -155,6 +157,8 @@ export interface HostTelemetry {
   mem_used_bytes: number;
   mem_total_bytes: number;
   mem_percent: number;
+  disk_mount?: string;
+  disk_mounts?: string[];
   disk_used_bytes: number;
   disk_total_bytes: number;
   disk_percent: number;

@@ -49,12 +49,21 @@ type DesktopApp struct {
 
 func (a *DesktopApp) startup(ctx context.Context) {
 	a.ctx = ctx
+	// Safety fallback so window is always shown even if domReady is delayed
+	go func() {
+		time.Sleep(1200 * time.Millisecond)
+		runtime.WindowShow(ctx)
+	}()
 }
 
 func (a *DesktopApp) domReady(ctx context.Context) {
 	if a.serverURL != "" {
 		runtime.WindowExecJS(ctx, fmt.Sprintf("if (window.location.origin !== %q) { window.location.replace(%q); }", a.serverURL, a.serverURL+"/"))
 	}
+	go func() {
+		time.Sleep(140 * time.Millisecond)
+		runtime.WindowShow(ctx)
+	}()
 }
 
 func (a *DesktopApp) shutdown(ctx context.Context) {
@@ -91,6 +100,7 @@ func main() {
 		Height:           900,
 		MinWidth:         1024,
 		MinHeight:        680,
+		StartHidden:      true,
 		BackgroundColour: &options.RGBA{R: 9, G: 13, B: 22, A: 255},
 		AssetServer: &assetserver.Options{
 			Assets:  distFS,
@@ -102,7 +112,7 @@ func main() {
 		Mac: &mac.Options{
 			TitleBar: mac.TitleBarDefault(),
 			About: &mac.AboutInfo{
-				Title:   "NedShell v0.8.8",
+				Title:   "NedShell v0.8.9",
 				Message: "Self-Hosted Web SSH Workspace, SFTP Browser & Encrypted Vault\nCreated by Arash Foroughi",
 				Icon:    appIcon,
 			},

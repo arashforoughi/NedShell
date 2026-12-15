@@ -114,6 +114,8 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 	}
 
 	auditLog := audit.NewLogger(*dataDir)
+	prefsStore := NewPreferencesStore(*dataDir)
+	recStore := NewRecordingStore(*dataDir, prefsStore)
 	sftpMgr := ssh.NewSFTPManager(knownHosts.Verify)
 	termRegistry := ssh.NewTerminalRegistry()
 
@@ -1136,22 +1138,31 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 	// --- Host Health Telemetry ---
 	mux.HandleFunc("GET /api/telemetry/{id}", func(w http.ResponseWriter, r *http.Request) {
 		sessionID := r.PathValue("id")
+		diskMount := strings.TrimSpace(r.URL.Query().Get("mount"))
 		if sessionID == "__local__" || sessionID == "__host__" {
 			if ssh.IsContainerVMHost() {
 				host, port, username := ssh.HostTargetConfig()
 				cands, _ := store.BuildHostMachineHops("Localhost", host, port, username)
-				writeJSON(w, http.StatusOK, telemetryMgr.CollectHostWithFallback(cands))
+				writeJSON(w, http.StatusOK, telemetryMgr.CollectHostWithFallback(cands, diskMount))
 				return
 			}
-			writeJSON(w, http.StatusOK, telemetryMgr.CollectLocal())
+			writeJSON(w, http.StatusOK, telemetryMgr.CollectLocal(diskMount))
 			return
+		}
+		if diskMount == "" {
+			for _, s := range store.GetSessions().Sessions {
+				if s.ID == sessionID && strings.TrimSpace(s.DiskMount) != "" {
+					diskMount = strings.TrimSpace(s.DiskMount)
+					break
+				}
+			}
 		}
 		hops, err := store.ResolveHopsPassive(sessionID)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, telemetryMgr.Collect(sessionID, hops))
+		writeJSON(w, http.StatusOK, telemetryMgr.Collect(sessionID, hops, diskMount))
 	})
 
 	// --- Remote tmux Session Inspection & Management ---
@@ -1489,7 +1500,9 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 
 	// --- Activity & Connection Audit Log ---
 
-	const currentAppVersion = "0.8.8"
+	const currentAppVersion = "0.8.9"
+	initPreferenceRoutes(mux, prefsStore)
+	initRecordingRoutes(mux, recStore, prefsStore)
 	initUpdateRoutes(mux, currentAppVersion)
 
 	mux.HandleFunc("GET /api/audit", func(w http.ResponseWriter, r *http.Request) {

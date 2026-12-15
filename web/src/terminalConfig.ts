@@ -503,6 +503,57 @@ export function applyAppThemeToDocument(appTheme: AppThemeId, appZoom = 100): vo
   applyAppZoomToDocument(appZoom);
 }
 
+export function parseTerminalSettingsObject(parsed: Partial<TerminalSettings>): TerminalSettings {
+  const appTheme: AppThemeId =
+    parsed.appTheme && parsed.appTheme in APP_THEMES
+      ? parsed.appTheme
+      : DEFAULT_TERMINAL_SETTINGS.appTheme;
+  const syncTerminalWithAppTheme =
+    typeof parsed.syncTerminalWithAppTheme === 'boolean'
+      ? parsed.syncTerminalWithAppTheme
+      : true;
+  const themeId: TerminalThemeId =
+    parsed.theme && parsed.theme in TERMINAL_THEMES
+      ? parsed.theme
+      : APP_THEMES[appTheme].pairedTerminalTheme;
+  const fontSize =
+    typeof parsed.fontSize === 'number' && parsed.fontSize >= 10 && parsed.fontSize <= 28
+      ? parsed.fontSize
+      : DEFAULT_TERMINAL_SETTINGS.fontSize;
+  const cursorStyle: CursorStyleOption =
+    parsed.cursorStyle === 'block' || parsed.cursorStyle === 'underline' || parsed.cursorStyle === 'bar'
+      ? parsed.cursorStyle
+      : DEFAULT_TERMINAL_SETTINGS.cursorStyle;
+  const appZoom =
+    typeof parsed.appZoom === 'number' && parsed.appZoom >= 75 && parsed.appZoom <= 150
+      ? Math.round(parsed.appZoom)
+      : DEFAULT_TERMINAL_SETTINGS.appZoom;
+  const telemetryTheme: TelemetryThemeId =
+    parsed.telemetryTheme && parsed.telemetryTheme in TELEMETRY_THEMES
+      ? parsed.telemetryTheme
+      : DEFAULT_TERMINAL_SETTINGS.telemetryTheme;
+  const telemetryHeight =
+    typeof parsed.telemetryHeight === 'number' && parsed.telemetryHeight >= 22 && parsed.telemetryHeight <= 52
+      ? Math.round(parsed.telemetryHeight)
+      : DEFAULT_TERMINAL_SETTINGS.telemetryHeight;
+
+  return {
+    appTheme,
+    syncTerminalWithAppTheme,
+    theme: themeId,
+    telemetryTheme,
+    telemetryHeight,
+    fontFamily:
+      typeof parsed.fontFamily === 'string' && parsed.fontFamily
+        ? parsed.fontFamily
+        : DEFAULT_TERMINAL_SETTINGS.fontFamily,
+    fontSize,
+    appZoom,
+    cursorStyle,
+    cursorBlink: typeof parsed.cursorBlink === 'boolean' ? parsed.cursorBlink : true,
+  };
+}
+
 export function loadTerminalSettings(): TerminalSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -511,66 +562,28 @@ export function loadTerminalSettings(): TerminalSettings {
       return { ...DEFAULT_TERMINAL_SETTINGS };
     }
     const parsed = JSON.parse(raw) as Partial<TerminalSettings>;
-    const appTheme: AppThemeId =
-      parsed.appTheme && parsed.appTheme in APP_THEMES
-        ? parsed.appTheme
-        : DEFAULT_TERMINAL_SETTINGS.appTheme;
-    const syncTerminalWithAppTheme =
-      typeof parsed.syncTerminalWithAppTheme === 'boolean'
-        ? parsed.syncTerminalWithAppTheme
-        : true;
-    const themeId: TerminalThemeId =
-      parsed.theme && parsed.theme in TERMINAL_THEMES
-        ? parsed.theme
-        : APP_THEMES[appTheme].pairedTerminalTheme;
-    const fontSize =
-      typeof parsed.fontSize === 'number' && parsed.fontSize >= 10 && parsed.fontSize <= 28
-        ? parsed.fontSize
-        : DEFAULT_TERMINAL_SETTINGS.fontSize;
-    const cursorStyle =
-      parsed.cursorStyle === 'block' || parsed.cursorStyle === 'underline' || parsed.cursorStyle === 'bar'
-        ? parsed.cursorStyle
-        : DEFAULT_TERMINAL_SETTINGS.cursorStyle;
-
-    const appZoom =
-      typeof parsed.appZoom === 'number' && parsed.appZoom >= 75 && parsed.appZoom <= 150
-        ? Math.round(parsed.appZoom)
-        : DEFAULT_TERMINAL_SETTINGS.appZoom;
-
-    const telemetryTheme: TelemetryThemeId =
-      parsed.telemetryTheme && parsed.telemetryTheme in TELEMETRY_THEMES
-        ? parsed.telemetryTheme
-        : DEFAULT_TERMINAL_SETTINGS.telemetryTheme;
-
-    const telemetryHeight =
-      typeof parsed.telemetryHeight === 'number' && parsed.telemetryHeight >= 22 && parsed.telemetryHeight <= 52
-        ? Math.round(parsed.telemetryHeight)
-        : DEFAULT_TERMINAL_SETTINGS.telemetryHeight;
-
-    applyAppThemeToDocument(appTheme, appZoom);
-    return {
-      appTheme,
-      syncTerminalWithAppTheme,
-      theme: themeId,
-      telemetryTheme,
-      telemetryHeight,
-      fontFamily: typeof parsed.fontFamily === 'string' && parsed.fontFamily ? parsed.fontFamily : DEFAULT_TERMINAL_SETTINGS.fontFamily,
-      fontSize,
-      appZoom,
-      cursorStyle,
-      cursorBlink: typeof parsed.cursorBlink === 'boolean' ? parsed.cursorBlink : true,
-    };
+    const resolved = parseTerminalSettingsObject(parsed);
+    applyAppThemeToDocument(resolved.appTheme, resolved.appZoom);
+    return resolved;
   } catch {
     applyAppThemeToDocument(DEFAULT_TERMINAL_SETTINGS.appTheme);
     return { ...DEFAULT_TERMINAL_SETTINGS };
   }
 }
 
-export function saveTerminalSettings(settings: TerminalSettings): void {
+export function saveTerminalSettings(settings: TerminalSettings, syncBackend = true): void {
   applyAppThemeToDocument(settings.appTheme, settings.appZoom);
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    localStorage.setItem('nedshell_telemetry_bar_height', String(settings.telemetryHeight));
   } catch {
     // Ignore storage quota errors
+  }
+  if (syncBackend && typeof fetch !== 'undefined') {
+    void fetch('/api/preferences', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ terminal_settings: settings }),
+    }).catch(() => {});
   }
 }

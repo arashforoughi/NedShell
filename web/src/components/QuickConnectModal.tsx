@@ -11,6 +11,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '../api';
+import { SearchableSelect } from './SearchableSelect';
 import type { CredentialMeta, Session } from '../types';
 
 interface QuickConnectModalProps {
@@ -266,21 +267,14 @@ export function QuickConnectModal({
             </div>
 
             {authMode === 'vault' && (
-              <select
-                required
+              <SearchableSelect
+                size="sm"
                 value={credentialId}
-                onChange={(e) => setCredentialId(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
-              >
-                <option value="" disabled>
-                  Select credential from Vault...
-                </option>
-                {credentials.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.type})
-                  </option>
-                ))}
-              </select>
+                onChange={setCredentialId}
+                options={credentials.map((c) => ({ value: c.id, label: c.name, sublabel: c.type === 'key' ? 'SSH Key' : 'Password' }))}
+                placeholder="Select credential from Vault..."
+                searchPlaceholder="Search Vault credentials..."
+              />
             )}
 
             {authMode === 'password' && (
@@ -374,18 +368,15 @@ export function QuickConnectModal({
             )}
 
             <div className="flex gap-1.5">
-              <select
+              <SearchableSelect
+                size="sm"
                 value={selectedJump}
-                onChange={(e) => setSelectedJump(e.target.value)}
-                className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
-              >
-                <option value="">Direct connection (or select hop)...</option>
-                {availableJumpTargets.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.username}@{s.host})
-                  </option>
-                ))}
-              </select>
+                onChange={setSelectedJump}
+                options={availableJumpTargets.map((s) => ({ value: s.id, label: s.name, sublabel: `${s.username}@${s.host}` }))}
+                placeholder="Direct connection (or select hop)..."
+                searchPlaceholder="Search jump servers..."
+                className="min-w-0 flex-1"
+              />
               <button
                 type="button"
                 onClick={handleAddHop}

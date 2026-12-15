@@ -15,6 +15,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { useEscapeKey } from '../hooks/usePanelDismiss';
+import { SearchableSelect } from './SearchableSelect';
 import {
   APP_THEMES,
   DEFAULT_TERMINAL_SETTINGS,
@@ -363,31 +364,14 @@ export function TerminalAppearancePopover({
                   <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-300 mb-1">
                     Terminal Font
                   </label>
-                  <select
+                  <SearchableSelect
+                    size="sm"
                     value={isPresetFont ? draft.fontFamily : '__custom__'}
-                    onChange={(e) => {
-                      if (e.target.value !== '__custom__') {
-                        update({ fontFamily: e.target.value });
-                      }
-                    }}
-                    style={{ colorScheme: draft.appTheme === 'daylight-light' ? 'light' : 'dark' }}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
-                  >
-                    {FONT_OPTIONS.map((f) => (
-                      <option
-                        key={f.label}
-                        value={f.value}
-                        className="bg-slate-900 text-slate-100"
-                      >
-                        {f.label}
-                      </option>
-                    ))}
-                    {!isPresetFont && (
-                      <option value="__custom__" className="bg-slate-900 text-slate-100">
-                        Custom System Font
-                      </option>
-                    )}
-                  </select>
+                    onChange={(val) => { if (val !== '__custom__') update({ fontFamily: val }); }}
+                    options={[...FONT_OPTIONS.map((f) => ({ value: f.value, label: f.label })), ...(!isPresetFont ? [{ value: '__custom__', label: 'Custom System Font' }] : [])]}
+                    placeholder="Select font..."
+                    searchPlaceholder="Search fonts..."
+                  />
                 </div>
 
                 <div className="col-span-4">

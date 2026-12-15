@@ -32,6 +32,7 @@ import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import { api } from '../api';
+import { SearchableSelect } from './SearchableSelect';
 import { recordLocalClipboardHistory } from './ClipboardHistoryModal';
 import { TELEMETRY_THEMES, TERMINAL_THEMES,
   resolveTerminalFontFamily, type TerminalSettings } from '../terminalConfig';
@@ -67,6 +68,8 @@ interface TerminalTabProps {
   sessionSubtitle?: string;
   settings: TerminalSettings;
   telemetryEnabled?: boolean;
+  onNotify?: (msg: string) => void;
+  initialCommand?: string;
   broadcastMode?: boolean;
   broadcastMuted?: boolean;
   onToggleBroadcastMute?: () => void;
@@ -168,6 +171,8 @@ export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
       sessionSubtitle,
       settings,
       telemetryEnabled = true,
+      onNotify,
+      initialCommand,
       broadcastMode = false,
       broadcastMuted = false,
       onToggleBroadcastMute,
@@ -263,9 +268,23 @@ return () => window.removeEventListener("keydown", onKey);
     onBroadcastRef.current = onBroadcastData;
 
     const [connected, setConnected] = useState(false);
+    const initialCommandSentRef = useRef(false);
+    useEffect(() => {
+      if (!connected || !initialCommand || initialCommandSentRef.current) return;
+      initialCommandSentRef.current = true;
+      const t = window.setTimeout(() => {
+        if (wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({ type: "input", data: `${initialCommand}\r` }));
+        }
+      }, 260);
+      return () => window.clearTimeout(t);
+    }, [connected, initialCommand]);
     const [disconnected, setDisconnected] = useState(false);
     const [attempt] = useState(0);
     const [telemetry, setTelemetry] = useState<HostTelemetry | null>(null);
+    const [customDiskMount, setCustomDiskMount] = useState<string>("");
+    const [editingMount, setEditingMount] = useState(false);
+    const [mountDraft, setMountDraft] = useState("");
     const [telemetryBarHeight, setTelemetryBarHeight] = useState<number>(() => {
       try {
         const saved = localStorage.getItem('nedshell_telemetry_bar_height');
@@ -371,28 +390,61 @@ return () => window.removeEventListener("keydown", onKey);
       emitRecordingState();
     },
     stopRecording: () => {
-      recorderRef.current.stop();
+      if (recorderRef.current.isRecording) {
+        recorderRef.current.stop();
+        if (recorderRef.current.hasData()) {
+          void api
+            .saveRecording({
+              title: recorderRef.current.getTitle(),
+              subtitle: recorderRef.current.getSubtitle(),
+              session_id: sessionId,
+              cast_data: recorderRef.current.toCast(),
+              duration_sec: recorderRef.current.getDurationSec(),
+              event_count: recorderRef.current.getEventCount(),
+            })
+            .catch(() => {});
+        }
+      }
       emitRecordingState();
     },
     toggleRecording: () => {
       if (recorderRef.current.isRecording) {
         recorderRef.current.stop();
+        if (recorderRef.current.hasData()) {
+          void api
+            .saveRecording({
+              title: recorderRef.current.getTitle(),
+              subtitle: recorderRef.current.getSubtitle(),
+              session_id: sessionId,
+              cast_data: recorderRef.current.toCast(),
+              duration_sec: recorderRef.current.getDurationSec(),
+              event_count: recorderRef.current.getEventCount(),
+            })
+            .then(() => {
+              onNotify?.('Recording saved to Session Replay History');
+            })
+            .catch(() => {});
+        }
       } else {
         const t = termInstanceRef.current;
         recorderRef.current.start(
           t?.cols ?? 80,
           t?.rows ?? 24,
-          (sessionLabel || 'NedShell Session'),
+          sessionLabel || 'NedShell Session',
           sessionSubtitle || ''
         );
       }
       emitRecordingState();
     },
     downloadCast: () => {
-      recorderRef.current.downloadCast();
+      void recorderRef.current.downloadCast().then((saved) => {
+        onNotify?.(`Saved .cast to ${saved}`);
+      });
     },
     downloadLog: () => {
-      recorderRef.current.downloadLog();
+      void recorderRef.current.downloadLog().then((saved) => {
+        onNotify?.(`Saved .log to ${saved}`);
+      });
     },
     reconnect: triggerReconnect,
     getCastData: () => {
@@ -422,14 +474,15 @@ return () => window.removeEventListener("keydown", onKey);
       return () => window.removeEventListener("keydown", onWinKeyDown, true);
     }, [disconnected, disconnectedMsg, isVisible]);
 
-    const fetchTelemetry = useCallback(async () => {
+    const fetchTelemetry = useCallback(async (overrideMount?: string) => {
       try {
-        const res = await api.getTelemetry(sessionId);
+        const m = overrideMount !== undefined ? overrideMount : customDiskMount;
+        const res = await api.getTelemetry(sessionId, m || undefined);
         setTelemetry(res);
       } catch {
         // Ignore transient polling errors
       }
-    }, [sessionId]);
+    }, [sessionId, customDiskMount]);
 
     useEffect(() => {
       if (!isVisible || !telemetryEnabled || !connected || disconnected) {
@@ -1253,17 +1306,66 @@ return () => window.removeEventListener("keydown", onKey);
                       )}
                     </span>
 
-                    <span className={`flex items-center gap-2 shrink-0 ${barPreset.dividerClass} ${barPreset.pillClass}`}>
+                    <span
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (!editingMount) {
+                          setMountDraft(customDiskMount || telemetry.disk_mount || '/');
+                          setEditingMount(true);
+                        }
+                      }}
+                      title={`Disk mount: ${telemetry.disk_mount || '/'} (click to change filesystem mount)`}
+                      className={`flex items-center gap-2 shrink-0 cursor-pointer hover:opacity-90 ${barPreset.dividerClass} ${barPreset.pillClass}`}
+                    >
                       <HardDrive style={{ width: barIconPx, height: barIconPx }} className={barPreset.diskIconClass} />
-                      <span className={barPreset.labelClass}>DISK</span>
-                      {renderTelemetryGauge(telemetry.disk_percent, 'disk', barPreset.gaugeStyle, barPreset.trackClass, telemetryBarHeight)}
-                      <span className={barPreset.gaugeStyle === 'none' ? metricColor(telemetry.disk_percent) : barPreset.valueClass}>
-                        {Math.round(telemetry.disk_percent)}%
+                      <span className={barPreset.labelClass}>
+                        DISK{telemetry.disk_mount && telemetry.disk_mount !== '/' ? ` (${telemetry.disk_mount})` : ''}
                       </span>
-                      {barPreset.gaugeStyle === 'none' && (
-                        <span className={`hidden xl:inline ${barPreset.labelClass}`}>
-                          ({formatGiB(telemetry.disk_used_bytes)}/{formatGiB(telemetry.disk_total_bytes)})
-                        </span>
+                      {editingMount ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const nextM = mountDraft.trim() || '/';
+                            setCustomDiskMount(nextM);
+                            setEditingMount(false);
+                            void fetchTelemetry(nextM);
+                          }}
+                          onClick={(e) => e.stopPropagation()}
+                          className="inline-flex items-center gap-1"
+                        >
+                          <input
+                            autoFocus
+                            list={`mounts-${sessionId}`}
+                            value={mountDraft}
+                            onChange={(e) => setMountDraft(e.target.value)}
+                            onBlur={() => setEditingMount(false)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') {
+                                e.stopPropagation();
+                                setEditingMount(false);
+                              }
+                            }}
+                            className="h-5 w-24 rounded border border-sky-500/60 bg-slate-950 px-1.5 font-mono text-[11px] text-white focus:outline-none"
+                          />
+                          <datalist id={`mounts-${sessionId}`}>
+                            {(telemetry.disk_mounts || ['/']).map((m) => (
+                              <option key={m} value={m} />
+                            ))}
+                          </datalist>
+                        </form>
+                      ) : (
+                        <>
+                          {renderTelemetryGauge(telemetry.disk_percent, 'disk', barPreset.gaugeStyle, barPreset.trackClass, telemetryBarHeight)}
+                          <span className={barPreset.gaugeStyle === 'none' ? metricColor(telemetry.disk_percent) : barPreset.valueClass}>
+                            {Math.round(telemetry.disk_percent)}%
+                          </span>
+                          {barPreset.gaugeStyle === 'none' && (
+                            <span className={`hidden xl:inline ${barPreset.labelClass}`}>
+                              ({formatGiB(telemetry.disk_used_bytes)}/{formatGiB(telemetry.disk_total_bytes)})
+                            </span>
+                          )}
+                        </>
                       )}
                     </span>
 
@@ -1312,18 +1414,15 @@ return () => window.removeEventListener("keydown", onKey);
               onChangeSessionCredential && (
                 <div className="flex items-center gap-1.5">
                   <KeyRound className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
-                  <select
+                  <SearchableSelect
+                    size="sm"
                     value={selectedVaultId}
-                    onChange={(e) => setSelectedVaultId(e.target.value)}
-                    className="h-8 max-w-[200px] rounded-lg border border-slate-700 bg-slate-950 px-2.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
-                  >
-                    <option value="">Default / None</option>
-                    {credentials.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} ({c.type === 'key' ? 'Key' : 'Pass'})
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setSelectedVaultId}
+                    options={[{ value: '', label: 'Default / None' }, ...credentials.map((c) => ({ value: c.id, label: c.name, sublabel: c.type === 'key' ? 'SSH Key' : 'Password' }))]}
+                    placeholder="Default / None"
+                    searchPlaceholder="Search Vault..."
+                    className="w-52"
+                  />
                   {onOpenVaultModal && (
                     <button
                       type="button"

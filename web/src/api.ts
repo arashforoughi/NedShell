@@ -332,8 +332,8 @@ export const api = {
       `/api/sftp/${encodeURIComponent(sessionId)}/entry?path=${encodeURIComponent(remotePath)}`,
       { method: 'DELETE' }
     ),
-  getTelemetry: (sessionId: string) =>
-    request<HostTelemetry>(`/api/telemetry/${sessionId}`),
+  getTelemetry: (sessionId: string, mount?: string) =>
+    request<HostTelemetry>(`/api/telemetry/${encodeURIComponent(sessionId)}${mount ? `?mount=${encodeURIComponent(mount)}` : ''}`),
   quickConnect: (payload: {
     host: string;
     port: number;
@@ -482,7 +482,110 @@ export const api = {
     if (!res.ok) throw new Error(await res.text());
   },
 
-  checkForUpdate: () =>
+  getPreferences: () =>
+    request<{
+      terminal_settings?: Record<string, unknown>;
+      recording_history_limit?: number;
+    }>('/api/preferences'),
+
+  savePreferences: (payload: {
+    terminal_settings?: Record<string, unknown>;
+    recording_history_limit?: number;
+  }) =>
+    request<{
+      terminal_settings?: Record<string, unknown>;
+      recording_history_limit?: number;
+    }>('/api/preferences', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  getRecordings: () =>
+    request<{
+      limit: number;
+      items: Array<{
+        id: string;
+        title: string;
+        subtitle?: string;
+        session_id?: string;
+        created_at: string;
+        duration_sec: number;
+        event_count: number;
+        size_bytes: number;
+      }>;
+    }>('/api/recordings'),
+
+  saveRecording: (payload: {
+    title: string;
+    subtitle?: string;
+    session_id?: string;
+    cast_data: string;
+    duration_sec: number;
+    event_count: number;
+  }) =>
+    request<{
+      id: string;
+      title: string;
+      subtitle?: string;
+      session_id?: string;
+      created_at: string;
+      duration_sec: number;
+      event_count: number;
+      size_bytes: number;
+    }>('/api/recordings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  getRecordingById: (id: string) =>
+    request<{
+      meta: {
+        id: string;
+        title: string;
+        subtitle?: string;
+        session_id?: string;
+        created_at: string;
+        duration_sec: number;
+        event_count: number;
+        size_bytes: number;
+      };
+      cast_data: string;
+    }>(`/api/recordings/${encodeURIComponent(id)}`),
+
+  deleteRecording: (id: string) =>
+    request<{ deleted: string }>(`/api/recordings/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  updateRecordingSettings: (limit: number) =>
+    request<{
+      limit: number;
+      items: Array<{
+        id: string;
+        title: string;
+        subtitle?: string;
+        session_id?: string;
+        created_at: string;
+        duration_sec: number;
+        event_count: number;
+        size_bytes: number;
+      }>;
+    }>('/api/recordings/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ limit }),
+    }),
+
+  saveRecordingToDownloads: (filename: string, content: string) =>
+    request<{ saved_path: string }>('/api/recordings/save-local', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename, content }),
+    }),
+
+    checkForUpdate: () =>
     request<{
       current_version: string;
       latest_version: string;

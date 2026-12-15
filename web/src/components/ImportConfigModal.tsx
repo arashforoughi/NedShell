@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useEscapeKey } from '../hooks/usePanelDismiss';
-import { Check, ChevronDown, FileUp, KeyRound, Lock, Plus, Upload, X } from 'lucide-react';
+import { Check, FileUp, KeyRound, Lock, Plus, Upload, X } from 'lucide-react';
 import { api } from '../api';
+import { SearchableSelect } from './SearchableSelect';
 import type {
   CredentialMeta,
   CredentialPayload,
@@ -320,21 +321,13 @@ export function ImportConfigModal({
                     <span>{creatingVaultCred ? 'Cancel New' : 'Import / New Vault'}</span>
                   </button>
                 </div>
-                <div className="relative">
-                  <select
-                    value={defaultCredId}
-                    onChange={(e) => setDefaultCredId(e.target.value)}
-                    className="h-[38px] w-full appearance-none rounded-lg border border-slate-700 bg-slate-950 pl-3 pr-9 text-sm text-white focus:border-indigo-500 focus:outline-none"
-                  >
-                    <option value="">None (assign later)</option>
-                    {localCreds.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} ({c.type === 'key' ? 'SSH Key' : 'Password'})
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                </div>
+                <SearchableSelect
+                  value={defaultCredId}
+                  onChange={setDefaultCredId}
+                  options={[{ value: '', label: 'None (assign later)' }, ...localCreds.map((c) => ({ value: c.id, label: c.name, sublabel: c.type === 'key' ? 'SSH Key' : 'Password' }))]}
+                  placeholder="None (assign later)"
+                  searchPlaceholder="Search Vault credentials..."
+                />
               </div>
             </div>
 
@@ -554,21 +547,14 @@ export function ImportConfigModal({
                       </div>
 
                       {m.mode === 'existing' ? (
-                        <div className="relative">
-                          <select
-                            value={m.existingId}
-                            onChange={(e) => updateMapping(path, { existingId: e.target.value })}
-                            className="h-9 w-full appearance-none rounded-lg border border-slate-700 bg-slate-950 pl-3 pr-8 text-xs text-white focus:border-indigo-500 focus:outline-none"
-                          >
-                            <option value="">Use default credential</option>
-                            {localCreds.map((c) => (
-                              <option key={c.id} value={c.id}>
-                                {c.name} ({c.type === 'key' ? 'SSH Key' : 'Password'})
-                              </option>
-                            ))}
-                          </select>
-                          <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                        </div>
+                        <SearchableSelect
+                          size="sm"
+                          value={m.existingId}
+                          onChange={(val) => updateMapping(path, { existingId: val })}
+                          options={[{ value: '', label: 'Use default credential' }, ...localCreds.map((c) => ({ value: c.id, label: c.name, sublabel: c.type === 'key' ? 'SSH Key' : 'Password' }))]}
+                          placeholder="Use default credential"
+                          searchPlaceholder="Search Vault credentials..."
+                        />
                       ) : (
                         <div className="space-y-2">
                           <input

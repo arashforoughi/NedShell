@@ -23,6 +23,7 @@ type Session struct {
 	Protocol     string   `json:"protocol,omitempty"`
 	Domain       string   `json:"domain,omitempty"`
 	IgnoreCert   bool     `json:"ignore_cert,omitempty"`
+	DiskMount    string   `json:"disk_mount,omitempty"`
 }
 
 type Snippet struct {

@@ -34,7 +34,7 @@ import {
   Copy,
   Download,
   Edit2,
-  FileText,
+  Terminal,
   FileUp,
   Folder,
   FolderOpen,
@@ -86,6 +86,7 @@ import { KnownHostsModal } from './components/KnownHostsModal';
 import { LoginModal } from './components/LoginModal';
 import { QuickConnectModal } from './components/QuickConnectModal';
 import { SessionModal } from './components/SessionModal';
+import { SearchableSelect } from './components/SearchableSelect';
 import { SessionReplayModal } from './components/SessionReplayModal';
 import { SftpDrawer } from './components/SftpDrawer';
 import { SnippetsDrawer } from './components/SnippetsDrawer';
@@ -103,6 +104,7 @@ import { formatDuration } from './sessionRecorder';
 import { extractSnippetVars } from './snippetVars';
 import {
   loadTerminalSettings,
+  parseTerminalSettingsObject,
   saveTerminalSettings,
   type TerminalSettings,
 } from './terminalConfig';
@@ -410,6 +412,7 @@ interface BeforeInstallPromptEvent extends Event {
 }
 
 export default function App() {
+  const [initialStatusLoaded, setInitialStatusLoaded] = useState(false);
   const [status, setStatus] = useState<VaultStatus>({
     auth_enabled: false,
     authenticated: true,
@@ -1369,7 +1372,28 @@ export default function App() {
     });
   };
 
-  const refreshAll = useCallback(async () => {
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const prefs = await api.getPreferences();
+        if (cancelled || !prefs?.terminal_settings) return;
+        const resolved = parseTerminalSettingsObject(
+          prefs.terminal_settings as Partial<TerminalSettings>
+        );
+        setTerminalSettings(resolved);
+        saveTerminalSettings(resolved, false);
+      } catch {
+        // Ignore if preferences are not initialized yet
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+    const refreshAll = useCallback(async () => {
+    try {
     const st = await api.getStatus();
     setStatus(st);
     if (!st.authenticated) {
@@ -1401,6 +1425,9 @@ export default function App() {
       setCredentials(creds || []);
     } else {
       setCredentials([]);
+    }
+    } finally {
+      setInitialStatusLoaded(true);
     }
   }, []);
 
@@ -1581,15 +1608,20 @@ export default function App() {
     }
   };
 
-  const openHostTerminal = (_splitPane = false) => {
-    openSessionTab({
-      id: '__local__',
-      type: 'local',
-      name: 'Localhost',
-      host: 'localhost',
-      port: 0,
-      username: 'local',
-      credential_id: '',
+  const openHostTerminal = (_splitPane = false, initialCommand?: string, customTitle?: string) => {
+    const session: Session = { id: '__local__', type: 'local', name: 'Localhost', host: 'localhost', port: 0, username: 'local', credential_id: '' };
+    const tabId = `${session.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    setTabs((prev) => [...prev, { tabId, session, customTitle, initialCommand }]);
+    setActiveTabId(tabId);
+    if (!sidebarPinned) updateSidebarOpen(false);
+    if (layoutMode === 'single') { setPaneTabIds([tabId]); return; }
+    const cap = maxPanesForLayout(layoutMode);
+    setPaneTabIds((prev) => {
+      if (prev.length < cap) return [...prev, tabId];
+      const idx = activeTabId ? prev.indexOf(activeTabId) : -1;
+      const next = [...prev];
+      if (idx !== -1) next[idx] = tabId; else next[next.length - 1] = tabId;
+      return next;
     });
   };
 
@@ -2414,7 +2446,7 @@ export default function App() {
           title={
             activeRec?.isRecording
               ? 'Stop Session Recording'
-              : 'Record Terminal Session (.cast / .log)'
+              : 'Record Terminal Session'
           }
         >
           <Circle
@@ -2430,34 +2462,18 @@ export default function App() {
         </button>
 
         {activeRec?.hasRecording && (
-          <>
-            <button
-              onClick={() => tabRefs.current[activeTab.tabId]?.downloadCast()}
-              className="flex items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2 py-1 font-mono text-[11px] text-cyan-300 hover:bg-cyan-500/25 whitespace-nowrap"
-              title="Download Asciinema v2 Recording (.cast)"
-            >
-              <Download className="h-3 w-3" /> .cast
-            </button>
-            <button
-              onClick={() => tabRefs.current[activeTab.tabId]?.downloadLog()}
-              className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800/80 px-2 py-1 font-mono text-[11px] text-slate-200 hover:bg-slate-700 whitespace-nowrap"
-              title="Download Plain-Text Session Log (.log)"
-            >
-              <FileText className="h-3 w-3" /> .log
-            </button>
-            <button
-              onClick={() =>
-                setReplayModal({
-                  castData: tabRefs.current[activeTab.tabId]?.getCastData() ?? null,
-                  title: activeTabTitle,
-                })
-              }
-              className="flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/25 whitespace-nowrap"
-              title="Replay Recorded Session in Browser"
-            >
-              <Play className="h-3 w-3" /> Replay
-            </button>
-          </>
+          <button
+            onClick={() =>
+              setReplayModal({
+                castData: tabRefs.current[activeTab.tabId]?.getCastData() ?? null,
+                title: activeTabTitle,
+              })
+            }
+            className="flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/25 whitespace-nowrap"
+            title="Open Session Replay & History"
+          >
+            <Play className="h-3 w-3" /> Replay
+          </button>
         )}
       </div>
     );
@@ -2934,7 +2950,37 @@ export default function App() {
     }
   };
 
-    const handleDuplicateSession = async (sess: Session) => {
+    const [movingSessions, setMovingSessions] = useState<Session[] | null>(null);
+  const [moveTargetFolder, setMoveTargetFolder] = useState('');
+  const [moveNewFolder, setMoveNewFolder] = useState('');
+  const [moveBusy, setMoveBusy] = useState(false);
+
+  const handleConfirmMoveToFolder = async () => {
+    if (!movingSessions || movingSessions.length === 0) return;
+    const destFolder = moveNewFolder.trim() || moveTargetFolder.trim();
+    setMoveBusy(true);
+    try {
+      for (const s of movingSessions) {
+        if (s.source === 'ssh_config') {
+          await api.saveSession({ ...s, id: '', source: 'vault', folder_id: destFolder });
+        } else {
+          await api.saveSession({ ...s, folder_id: destFolder });
+        }
+      }
+      setMovingSessions(null);
+      setMoveNewFolder('');
+      setSelectedSessionIds([]);
+      setMultiSelectMode(false);
+      await refreshAll();
+      notify(movingSessions.length > 1 ? `Moved ${movingSessions.length} servers to "${destFolder || 'Root'}"` : `Moved "${movingSessions[0].name}" to "${destFolder || 'Root'}"`);
+    } catch (err) {
+      notify(`Move failed: ${(err as Error).message}`);
+    } finally {
+      setMoveBusy(false);
+    }
+  };
+
+  const handleDuplicateSession = async (sess: Session) => {
     try {
       const existingNames = new Set(sessions.map((s) => s.name));
       let copyName = `${sess.name} (Copy)`;
@@ -2955,6 +3001,10 @@ export default function App() {
       notify(`Duplicate failed: ${(err as Error).message}`);
     }
   };
+
+  if (!initialStatusLoaded) {
+    return <div className="h-screen w-screen bg-[#090d16]" />;
+  }
 
   return (
     <div className="relative flex h-screen w-screen overflow-hidden nedshell-canvas-bg text-slate-200">
@@ -3731,7 +3781,21 @@ export default function App() {
                             className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800"
                           >
                             <Copy className="h-3.5 w-3.5 text-cyan-400" />
-                            <span>Duplicate</span>
+                            <span>Copy</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpenSessionMenuId(null);
+                              const targets = validSelectedSessions.length > 1 && (isChecked || validSelectedSessions.some((s) => s.id === sess.id)) ? validSelectedSessions : [sess];
+                              setMoveTargetFolder(targets[0]?.folder_id && targets[0].folder_id !== 'General' && targets[0].folder_id !== '~/.ssh/config' ? targets[0].folder_id : '');
+                              setMoveNewFolder('');
+                              setMovingSessions(targets);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800"
+                          >
+                            <Folder className="h-3.5 w-3.5 text-emerald-400" />
+                            <span>Move to Folder...</span>
                           </button>
                           {sess.source !== 'ssh_config' && (
                             <>
@@ -4099,7 +4163,7 @@ export default function App() {
 
                             {isFolderMenuOpen && (
                               <div
-                                className={`absolute right-0 z-50 w-48 rounded-lg border border-slate-700/90 bg-slate-900/98 p-1 text-xs shadow-xl shadow-black/80 backdrop-blur-md ${
+                                className={`absolute right-0 z-50 ${folder === '~/.ssh/config' ? 'w-72 p-2' : 'w-48 p-1'} rounded-lg border border-slate-700/90 bg-slate-900/98 text-xs shadow-xl shadow-black/80 backdrop-blur-md ${
                                   folderMenuUpward ? 'bottom-7' : 'top-7'
                                 }`}
                               >
@@ -4120,37 +4184,42 @@ export default function App() {
 
                                 {folder === '~/.ssh/config' && (
                                   <>
-                                    <div className="my-1 border-t border-slate-800" />
-                                    <div className="px-2.5 py-1.5 space-y-1">
+                                    <div className="my-1.5 border-t border-slate-800" />
+                                    <div className="px-2 py-1.5 space-y-1.5">
                                       <label className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                                         Default Vault (Key / Pass)
                                       </label>
-                                      <select
+                                      <SearchableSelect
+                                        size="sm"
                                         value={sshConfigSettings.credential_id || ''}
-                                        onChange={async (e) => {
-                                          const nextCred = e.target.value;
+                                        onChange={async (nextCred) => {
                                           setOpenFolderMenu(null);
                                           const nextCfg = { ...sshConfigSettings, credential_id: nextCred };
                                           setSshConfigSettings(nextCfg);
                                           await api.saveSSHConfigSettings(nextCfg);
                                           await refreshAll();
-                                          notify(
-                                            nextCred
-                                              ? 'Updated Vault credential for ~/.ssh/config'
-                                              : 'Using local ~/.ssh key for ~/.ssh/config'
-                                          );
+                                          notify(nextCred ? 'Updated Vault credential for ~/.ssh/config' : 'Using local ~/.ssh key for ~/.ssh/config');
                                         }}
-                                        className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white focus:border-indigo-500 focus:outline-none"
-                                      >
-                                        <option value="">Auto (~/.ssh key)</option>
-                                        {credentials.map((c) => (
-                                          <option key={c.id} value={c.id}>
-                                            {c.name} ({c.type === 'key' ? 'Pub Key' : 'Password'})
-                                          </option>
-                                        ))}
-                                      </select>
+                                        options={[
+                                          { value: '', label: 'Auto (~/.ssh key)', sublabel: 'Use IdentityFile from ~/.ssh/config' },
+                                          ...credentials.map((c) => ({ value: c.id, label: c.name, sublabel: c.type === 'key' ? 'SSH Key' : 'Password' })),
+                                        ]}
+                                        placeholder="Auto (~/.ssh key)"
+                                        searchPlaceholder="Search Vault keys & passwords..."
+                                      />
                                     </div>
-                                    <div className="my-1 border-t border-slate-800" />
+                                    <div className="my-1.5 border-t border-slate-800" />
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenFolderMenu(null);
+                                        openHostTerminal(false, 'sudo vim ~/.ssh/config', '~/.ssh/config (vim)');
+                                      }}
+                                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-emerald-300 hover:bg-emerald-500/15 font-medium"
+                                    >
+                                      <Terminal className="h-3.5 w-3.5 shrink-0" />
+                                      <span>Edit ~/.ssh/config (sudo vim)</span>
+                                    </button>
                                     <button
                                       type="button"
                                       onClick={async () => {
@@ -4161,9 +4230,9 @@ export default function App() {
                                         await refreshAll();
                                         notify('Hidden ~/.ssh/config from sessions list');
                                       }}
-                                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-amber-300 hover:bg-amber-500/15"
+                                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-amber-300 hover:bg-amber-500/15"
                                     >
-                                      <EyeOff className="h-3.5 w-3.5" />
+                                      <EyeOff className="h-3.5 w-3.5 shrink-0" />
                                       <span>Hide ~/.ssh/config</span>
                                     </button>
                                   </>
@@ -5984,6 +6053,8 @@ export default function App() {
                       }}
                       onOpenVaultModal={() => setShowVaultModal(true)}
                       telemetryEnabled={telemetryEnabled}
+                      onNotify={notify}
+                      initialCommand={t.initialCommand}
                       broadcastMode={broadcastMode}
                       broadcastMuted={mutedBroadcastTabIds.includes(t.tabId)}
                       onToggleBroadcastMute={() => toggleTabBroadcastMute(t.tabId)}
@@ -6124,10 +6195,59 @@ export default function App() {
         />
       )}
 
+      {movingSessions && movingSessions.length > 0 && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4" data-modal-backdrop="true" onMouseDown={() => setMovingSessions(null)}>
+          <div className="w-full max-w-md rounded-xl border border-slate-800 bg-slate-900 p-5 shadow-2xl space-y-4" onMouseDown={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Folder className="h-4 w-4 text-emerald-400" />
+                <h3 className="text-sm font-semibold text-white">
+                  Move {movingSessions.length > 1 ? `${movingSessions.length} Servers` : `"${movingSessions[0].name}"`} to Folder
+                </h3>
+              </div>
+              <button type="button" onClick={() => setMovingSessions(null)} className="text-slate-400 hover:text-white"><X className="h-4 w-4" /></button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">Select Existing Folder</label>
+                <SearchableSelect
+                  value={moveTargetFolder}
+                  onChange={(val) => { setMoveTargetFolder(val); setMoveNewFolder(''); }}
+                  options={[
+                    { value: '', label: 'No Folder (Root)', sublabel: 'Top-level session list' },
+                    ...Array.from(new Set(sessions.map((s) => (s.folder_id || '').trim()).filter((f) => f && f !== 'General' && f !== '~/.ssh/config'))).sort((a, b) => a.localeCompare(b)).map((f) => ({ value: f, label: f })),
+                  ]}
+                  placeholder="No Folder (Root)"
+                  searchPlaceholder="Search folders..."
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">Or Create New Folder Name</label>
+                <input
+                  type="text"
+                  placeholder="e.g. Production / Europe"
+                  value={moveNewFolder}
+                  onChange={(e) => setMoveNewFolder(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void handleConfirmMoveToFolder(); } }}
+                  className="h-10 w-full rounded-lg border border-slate-700/90 bg-slate-950 px-3 text-sm text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 border-t border-slate-800 pt-3">
+              <button type="button" onClick={() => setMovingSessions(null)} className="h-9 rounded-lg px-4 text-xs text-slate-400 hover:text-white">Cancel</button>
+              <button type="button" disabled={moveBusy} onClick={() => void handleConfirmMoveToFolder()} className="h-9 rounded-lg bg-emerald-600 px-4 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50">
+                {moveBusy ? 'Moving...' : 'Move Here'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {replayModal !== null && (
         <SessionReplayModal
           initialCastData={replayModal.castData}
           initialTitle={replayModal.title}
+          onNotify={notify}
           onClose={() => setReplayModal(null)}
         />
       )}
@@ -6301,19 +6421,15 @@ export default function App() {
                               Hold modifier to peek tab numbers; press 1–8 for tab or 9 for last tab
                             </p>
                           </div>
-                          <select
+                          <SearchableSelect
+                            size="sm"
                             value={tabJumpMod}
-                            onChange={(e) => {
-                              const next = e.target.value as TabJumpModifier;
-                              setTabJumpMod(next);
-                              saveTabJumpModifier(next);
-                            }}
-                            className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 font-mono text-[11px] text-slate-200 focus:border-indigo-500 focus:outline-none"
-                          >
-                            <option value="alt">Alt + 1..9</option>
-                            <option value="ctrl+alt">Ctrl + Alt + 1..9</option>
-                            <option value="off">Disabled</option>
-                          </select>
+                            onChange={(val) => { const next = val as TabJumpModifier; setTabJumpMod(next); saveTabJumpModifier(next); }}
+                            options={[{ value: 'alt', label: 'Alt + 1..9' }, { value: 'ctrl+alt', label: 'Ctrl + Alt + 1..9' }, { value: 'off', label: 'Disabled' }]}
+                            placeholder="Alt + 1..9"
+                            searchPlaceholder="Filter shortcut mode..."
+                            className="w-44"
+                          />
                         </div>
                       )}
                     </div>
@@ -6337,7 +6453,7 @@ export default function App() {
 
       {showAboutModal && (
         <AboutModal
-          version="0.8.8"
+          version="0.8.9"
           onUpdateBadgeChange={(hasUpd) => setUpdateBadgeCount(hasUpd ? 1 : 0)}
           onClose={() => setShowAboutModal(false)}
         />

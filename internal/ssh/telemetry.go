@@ -23,6 +23,8 @@ type HostTelemetry struct {
 	MemUsedBytes     uint64    `json:"mem_used_bytes"`
 	MemTotalBytes    uint64    `json:"mem_total_bytes"`
 	MemPercent       float64   `json:"mem_percent"`
+	DiskMount        string    `json:"disk_mount"`
+	DiskMounts       []string  `json:"disk_mounts,omitempty"`
 	DiskUsedBytes    uint64    `json:"disk_used_bytes"`
 	DiskTotalBytes   uint64    `json:"disk_total_bytes"`
 	DiskPercent      float64   `json:"disk_percent"`
@@ -42,6 +44,7 @@ type pooledTelemetryClient struct {
 	cleanup    func()
 	lastUsed   time.Time
 	lastSample *HostTelemetry
+	lastMount  string
 	sampledAt  time.Time
 	prevNetRx  uint64
 	prevNetTx  uint64
@@ -53,6 +56,7 @@ type TelemetryManager struct {
 	conns           map[string]*pooledTelemetryClient
 	hostKeyCallback gossh.HostKeyCallback
 	localSample     *HostTelemetry
+	localMount      string
 	localSampledAt  time.Time
 	localPrevNetRx  uint64
 	localPrevNetTx  uint64
@@ -91,7 +95,36 @@ func (m *TelemetryManager) CloseAll() {
 	}
 }
 
-const telemetryProbeCmd = `LC_ALL=C sh -c '
+func sanitizeDiskMount(m string) string {
+	m = strings.TrimSpace(m)
+	if m == "" {
+		return "/"
+	}
+	for _, r := range m {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '/' || r == '-' || r == '_' || r == '.') {
+			return "/"
+		}
+	}
+	if !strings.HasPrefix(m, "/") {
+		m = "/" + m
+	}
+	return m
+}
+
+func buildTelemetryProbeCmd(diskMount string) string {
+	mount := sanitizeDiskMount(diskMount)
+	return fmt.Sprintf(`LC_ALL=C sh -c '
+DISK_TARGET=%q
+echo "===CPUSTAT1==="
+if [ -r /proc/stat ]; then
+  head -n 1 /proc/stat 2>/dev/null || true
+  sleep 0.25
+  echo "===CPUSTAT2==="
+  head -n 1 /proc/stat 2>/dev/null || true
+elif command -v top >/dev/null 2>&1; then
+  echo "===MACTOP==="
+  top -l 2 -n 0 -s 0 2>/dev/null | awk "/CPU usage:/ {line=\$0} END {print line}" || true
+fi
 echo "===LOAD==="
 if [ -r /proc/loadavg ]; then
   cat /proc/loadavg 2>/dev/null || true
@@ -116,30 +149,30 @@ if [ -r /proc/uptime ]; then
   cat /proc/uptime 2>/dev/null || true
 elif command -v sysctl >/dev/null 2>&1; then
   boot=$(sysctl -n kern.boottime 2>/dev/null | awk -F"sec = |," "{print \$2}")
-  now=$(date +%s)
+  now=$(date +%%s)
   [ -n "$boot" ] && echo $((now - boot))
 fi
 echo "===DISK==="
-df -Pk / 2>/dev/null | tail -n 1 || true
+df -Pk "$DISK_TARGET" 2>/dev/null | tail -n 1 || df -Pk / 2>/dev/null | tail -n 1 || true
+echo "===MOUNTS==="
+df -Pk 2>/dev/null | awk "NR>1 && \$6 ~ /^\\// && \$1 !~ /^(tmpfs|devtmpfs|overlay|shm|udev|efivarfs|cgroup)/ {print \$6}" | sort -u || true
 echo "===NET==="
 if [ -r /proc/net/dev ]; then
-  awk "NR>2 {gsub(/^[ \t]+/, \"\"); sub(/:/, \" \"); if (\$1 != \"\" && \$1 != \"lo\") {rx+=\$2; tx+=\$10; found=1}} END {if (found) printf \"%.0f %.0f\\n\", rx, tx}" /proc/net/dev 2>/dev/null || true
+  awk "NR>2 {gsub(/^[ \t]+/, \"\"); sub(/:/, \" \"); if (\$1 != \"\" && \$1 != \"lo\") {rx+=\$2; tx+=\$10; found=1}} END {if (found) printf \"%%.0f %%.0f\\n\", rx, tx}" /proc/net/dev 2>/dev/null || true
 elif command -v netstat >/dev/null 2>&1; then
-  netstat -ibn 2>/dev/null | awk "NR>1 && \$1 !~ /^lo/ && \$7 ~ /^[0-9]+$/ && \$10 ~ /^[0-9]+$/ {rx+=\$7; tx+=\$10; found=1} END {if (found) printf \"%.0f %.0f\\n\", rx, tx}" || true
+  netstat -ibn 2>/dev/null | awk "NR>1 && \$1 !~ /^lo/ && \$7 ~ /^[0-9]+$/ && \$10 ~ /^[0-9]+$/ {rx+=\$7; tx+=\$10; found=1} END {if (found) printf \"%%.0f %%.0f\\n\", rx, tx}" || true
 fi
-'`
+'`, mount)
+}
 
-
-
-// CollectHostWithFallback collects telemetry from the real macOS/Windows host via SSH when running inside
-// a Docker Desktop / OrbStack / WSL2 VM, falling back to host-mount disk stats if SSH is not configured yet.
-func (m *TelemetryManager) CollectHostWithFallback(candidateHops []Hop) HostTelemetry {
+func (m *TelemetryManager) CollectHostWithFallback(candidateHops []Hop, diskMount string) HostTelemetry {
+	mount := sanitizeDiskMount(diskMount)
 	if !IsContainerVMHost() {
-		return m.CollectLocal()
+		return m.CollectLocal(mount)
 	}
 
 	m.mu.Lock()
-	if m.localSample != nil && time.Since(m.localSampledAt) < 3*time.Second {
+	if m.localSample != nil && m.localMount == mount && time.Since(m.localSampledAt) < 3*time.Second {
 		cached := *m.localSample
 		m.mu.Unlock()
 		return cached
@@ -147,18 +180,18 @@ func (m *TelemetryManager) CollectHostWithFallback(candidateHops []Hop) HostTele
 	m.mu.Unlock()
 
 	for _, hop := range candidateHops {
-		sample := m.Collect("__host_vm_bridge__", []Hop{hop})
+		sample := m.Collect("__host_vm_bridge__", []Hop{hop}, mount)
 		if sample.Supported {
 			m.mu.Lock()
 			m.localSample = &sample
+			m.localMount = mount
 			m.localSampledAt = time.Now()
 			m.mu.Unlock()
 			return sample
 		}
 	}
 
-	// Fallback: inspect host-mounted disk (/host_mnt/Users or /host_mnt/c) instead of the tiny Linux VM tmpfs /
-	base := m.CollectLocal()
+	base := m.CollectLocal(mount)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	diskProbe := "df -Pk /proc/1/root/host_mnt/Users /proc/1/root/host_mnt/c /proc/1/root/Users /host_mnt/Users /host_mnt/c 2>/dev/null | awk 'NR>1 {print $0; exit}'"
@@ -177,53 +210,59 @@ func (m *TelemetryManager) CollectHostWithFallback(candidateHops []Hop) HostTele
 
 	m.mu.Lock()
 	m.localSample = &base
+	m.localMount = mount
 	m.localSampledAt = time.Now()
 	m.mu.Unlock()
 	return base
 }
 
-func (m *TelemetryManager) CollectLocal() HostTelemetry {
+func (m *TelemetryManager) CollectLocal(diskMount string) HostTelemetry {
+	mount := sanitizeDiskMount(diskMount)
 	m.mu.Lock()
-	if m.localSample != nil && time.Since(m.localSampledAt) < 3*time.Second {
+	if m.localSample != nil && m.localMount == mount && time.Since(m.localSampledAt) < 3*time.Second {
 		cached := *m.localSample
 		m.mu.Unlock()
 		return cached
 	}
 	m.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
+	probeCmd := buildTelemetryProbeCmd(mount)
 	var cmd *exec.Cmd
 	if canEnterHostNamespace() {
-		cmd = exec.CommandContext(ctx, "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "/bin/sh", "-c", telemetryProbeCmd)
+		cmd = exec.CommandContext(ctx, "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "/bin/sh", "-c", probeCmd)
 	} else {
-		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", telemetryProbeCmd)
+		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", probeCmd)
 	}
 
 	out, err := cmd.Output()
 	if err != nil {
 		return HostTelemetry{
 			Supported:   false,
+			DiskMount:   mount,
 			CollectedAt: time.Now().UTC(),
 			Error:       err.Error(),
 		}
 	}
 
-	sample := parseTelemetryOutput(string(out))
+	sample := parseTelemetryOutput(string(out), mount)
 	m.mu.Lock()
 	m.localPrevNetRx, m.localPrevNetTx, m.localPrevNetAt = applyNetDelta(&sample, m.localPrevNetRx, m.localPrevNetTx, m.localPrevNetAt)
 	m.localSample = &sample
+	m.localMount = mount
 	m.localSampledAt = time.Now()
 	m.mu.Unlock()
 
 	return sample
 }
 
-func (m *TelemetryManager) Collect(sessionID string, hops []Hop) HostTelemetry {
+func (m *TelemetryManager) Collect(sessionID string, hops []Hop, diskMount string) HostTelemetry {
+	mount := sanitizeDiskMount(diskMount)
 	m.mu.Lock()
 	p, ok := m.conns[sessionID]
-	if ok && p.lastSample != nil && time.Since(p.sampledAt) < 3*time.Second {
+	if ok && p.lastSample != nil && p.lastMount == mount && time.Since(p.sampledAt) < 3*time.Second {
 		cached := *p.lastSample
 		m.mu.Unlock()
 		return cached
@@ -234,40 +273,44 @@ func (m *TelemetryManager) Collect(sessionID string, hops []Hop) HostTelemetry {
 	if err != nil {
 		return HostTelemetry{
 			Supported:   false,
+			DiskMount:   mount,
 			CollectedAt: time.Now().UTC(),
 			Error:       err.Error(),
 		}
 	}
 
-	raw, err := runCommandWithTimeout(client, telemetryProbeCmd, 4*time.Second)
+	probeCmd := buildTelemetryProbeCmd(mount)
+	raw, err := runCommandWithTimeout(client, probeCmd, 5*time.Second)
 	if err != nil {
-		// Drop stale pooled client and retry once on a fresh connection
 		m.drop(sessionID)
 		client, entry, err = m.getOrDial(sessionID, hops)
 		if err != nil {
 			return HostTelemetry{
 				Supported:   false,
+				DiskMount:   mount,
 				CollectedAt: time.Now().UTC(),
 				Error:       err.Error(),
 			}
 		}
-		raw, err = runCommandWithTimeout(client, telemetryProbeCmd, 4*time.Second)
+		raw, err = runCommandWithTimeout(client, probeCmd, 5*time.Second)
 		if err != nil {
 			m.drop(sessionID)
 			return HostTelemetry{
 				Supported:   false,
+				DiskMount:   mount,
 				CollectedAt: time.Now().UTC(),
 				Error:       err.Error(),
 			}
 		}
 	}
 
-	sample := parseTelemetryOutput(raw)
+	sample := parseTelemetryOutput(raw, mount)
 	m.mu.Lock()
 	if cur, exists := m.conns[sessionID]; exists && cur == entry {
 		cur.prevNetRx, cur.prevNetTx, cur.prevNetAt = applyNetDelta(&sample, cur.prevNetRx, cur.prevNetTx, cur.prevNetAt)
 		cur.lastUsed = time.Now()
 		cur.lastSample = &sample
+		cur.lastMount = mount
 		cur.sampledAt = time.Now()
 	}
 	m.mu.Unlock()
@@ -347,9 +390,32 @@ func runCommandWithTimeout(client *gossh.Client, cmd string, timeout time.Durati
 	}
 }
 
-func parseTelemetryOutput(raw string) HostTelemetry {
+func parseProcStatCPU(line string) (total uint64, idle uint64, ok bool) {
+	fields := strings.Fields(strings.TrimSpace(line))
+	if len(fields) < 5 || fields[0] != "cpu" {
+		return 0, 0, false
+	}
+	var vals []uint64
+	for _, f := range fields[1:] {
+		v, err := strconv.ParseUint(f, 10, 64)
+		if err != nil {
+			return 0, 0, false
+		}
+		vals = append(vals, v)
+		total += v
+	}
+	// vals[3] = idle, vals[4] = iowait
+	idle = vals[3]
+	if len(vals) > 4 {
+		idle += vals[4]
+	}
+	return total, idle, true
+}
+
+func parseTelemetryOutput(raw string, requestedMount string) HostTelemetry {
 	out := HostTelemetry{
 		CPUCores:    1,
+		DiskMount:   sanitizeDiskMount(requestedMount),
 		CollectedAt: time.Now().UTC(),
 	}
 
@@ -401,6 +467,45 @@ func parseTelemetryOutput(raw string) HostTelemetry {
 		}
 	}
 
+	// 2b. Exact /proc/stat two-sample CPU % (matches top / htop)
+	if t1, idle1, ok1 := parseProcStatCPU(sections["CPUSTAT1"]); ok1 {
+		if t2, idle2, ok2 := parseProcStatCPU(sections["CPUSTAT2"]); ok2 && t2 > t1 {
+			dTotal := float64(t2 - t1)
+			dIdle := float64(0)
+			if idle2 >= idle1 {
+				dIdle = float64(idle2 - idle1)
+			}
+			pct := ((dTotal - dIdle) / dTotal) * 100
+			if pct < 0 {
+				pct = 0
+			}
+			if pct > 100 {
+				pct = 100
+			}
+			out.CPUPercent = pct
+			out.Supported = true
+		}
+	} else if macTop := strings.TrimSpace(sections["MACTOP"]); macTop != "" {
+		// e.g. "CPU usage: 12.34% user, 5.67% sys, 81.99% idle"
+		if idx := strings.Index(macTop, "% idle"); idx > 0 {
+			sub := strings.TrimSpace(macTop[:idx])
+			if sp := strings.LastIndexAny(sub, " ,:"); sp >= 0 {
+				sub = sub[sp+1:]
+			}
+			if idlePct, err := strconv.ParseFloat(sub, 64); err == nil {
+				pct := 100.0 - idlePct
+				if pct < 0 {
+					pct = 0
+				}
+				if pct > 100 {
+					pct = 100
+				}
+				out.CPUPercent = pct
+				out.Supported = true
+			}
+		}
+	}
+
 	// 3. Memory (/proc/meminfo)
 	if memRaw := sections["MEM"]; memRaw != "" {
 		memKV := make(map[string]uint64)
@@ -409,14 +514,14 @@ func parseTelemetryOutput(raw string) HostTelemetry {
 			if len(parts) >= 2 {
 				key := strings.TrimSuffix(parts[0], ":")
 				if val, err := strconv.ParseUint(parts[1], 10, 64); err == nil {
-					memKV[key] = val * 1024 // /proc/meminfo values are in KiB
+					memKV[key] = val * 1024
 				}
 			}
 		}
 		if total, ok := memKV["MemTotal"]; ok && total > 0 {
 			avail, hasAvail := memKV["MemAvailable"]
 			if !hasAvail {
-				avail = memKV["MemFree"] + memKV["Buffers"] + memKV["Cached"]
+				avail = memKV["MemFree"] + memKV["Buffers"] + memKV["Cached"] + memKV["SReclaimable"]
 			}
 			if avail > total {
 				avail = total
@@ -436,7 +541,7 @@ func parseTelemetryOutput(raw string) HostTelemetry {
 		}
 	}
 
-	// 5. Root Disk (df -Pk /)
+	// 5. Disk (df -Pk <mount>)
 	if diskFields := strings.Fields(sections["DISK"]); len(diskFields) >= 5 {
 		totalKB, errT := strconv.ParseUint(diskFields[1], 10, 64)
 		usedKB, errU := strconv.ParseUint(diskFields[2], 10, 64)
@@ -444,7 +549,20 @@ func parseTelemetryOutput(raw string) HostTelemetry {
 			out.DiskTotalBytes = totalKB * 1024
 			out.DiskUsedBytes = usedKB * 1024
 			out.DiskPercent = (float64(usedKB) / float64(totalKB)) * 100
+			if len(diskFields) >= 6 && strings.HasPrefix(diskFields[5], "/") {
+				out.DiskMount = diskFields[5]
+			}
 			out.Supported = true
+		}
+	}
+
+	// 5b. Available mount points
+	if mountsRaw := strings.TrimSpace(sections["MOUNTS"]); mountsRaw != "" {
+		for _, mLine := range strings.Split(mountsRaw, "\n") {
+			mTrim := strings.TrimSpace(mLine)
+			if strings.HasPrefix(mTrim, "/") {
+				out.DiskMounts = append(out.DiskMounts, mTrim)
+			}
 		}
 	}
 
