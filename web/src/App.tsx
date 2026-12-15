@@ -2341,7 +2341,7 @@ export default function App() {
       .filter((s): s is Session => Boolean(s));
   }, [recentSessionIds, sessions]);
 
-  const recentFolderEntries = useMemo(() => {
+  const rawRecentFolderEntries = useMemo(() => {
     const allEntries = Object.entries(groupedSessions);
     const byName = new Map(allEntries);
     const picked: Array<[string, Session[]]> = [];
@@ -2364,6 +2364,16 @@ export default function App() {
     }
     return picked;
   }, [groupedSessions, recentFolderNames]);
+
+  const recentFolderEntries = useMemo(() => {
+    const idx = rawRecentFolderEntries.findIndex(
+      ([name]) => name.trim().toLowerCase() === '~/.ssh/config'
+    );
+    if (idx <= 0) return rawRecentFolderEntries;
+    const copy = [...rawRecentFolderEntries];
+    const [sshCfg] = copy.splice(idx, 1);
+    return [sshCfg, ...copy];
+  }, [rawRecentFolderEntries]);
 
   const topTunnels = useMemo(() => {
     const rankMap = new Map(recentTunnelIds.map((id, idx) => [id, idx]));
@@ -6327,7 +6337,7 @@ export default function App() {
 
       {showAboutModal && (
         <AboutModal
-          version="0.8.6"
+          version="0.8.7"
           onUpdateBadgeChange={(hasUpd) => setUpdateBadgeCount(hasUpd ? 1 : 0)}
           onClose={() => setShowAboutModal(false)}
         />

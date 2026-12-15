@@ -91,6 +91,8 @@ interface CommanderPaneProps {
   draggedItem: DragPayload | null;
   onStartDrag: (payload: DragPayload) => void;
   onEndDrag: () => void;
+  isPointerTarget: boolean;
+  onBeginPointerDrag: (payload: DragPayload & { startX: number; startY: number }) => void;
   onTransferSuccess: (targetSide: 'local' | 'remote') => void;
   onOpenEditor: (targetSessId: string, entry: RemoteEntry) => void;
   refreshSignal: number;
@@ -108,11 +110,14 @@ function CommanderPane({
   draggedItem,
   onStartDrag,
   onEndDrag,
+  isPointerTarget,
+  onBeginPointerDrag,
   onTransferSuccess,
   onOpenEditor,
   refreshSignal,
 }: CommanderPaneProps) {
   const [pathInput, setPathInput] = useState('.');
+  void onStartDrag;
   const [entries, setEntries] = useState<RemoteEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyMsg, setBusyMsg] = useState('');
@@ -398,24 +403,10 @@ function CommanderPane({
       return;
     }
     setError('');
-    setBusyMsg(`Downloading "${selectedEntry.name}"...`);
+    setBusyMsg(`Downloading "${selectedEntry.name}" to ~/Downloads...`);
     try {
-      const url = api.sftpFileDownloadUrl(targetSessionId, selectedEntry.path);
-      const res = await fetch(url);
-      if (!res.ok) {
-        const txt = await res.text();
-        throw new Error(txt || `Download failed (HTTP ${res.status})`);
-      }
-      const blob = await res.blob();
-      const objUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = objUrl;
-      a.download = selectedEntry.name;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
-      flashStatus(`Downloaded "${selectedEntry.name}"`);
+      const res = await api.sftpSaveToDownloads(targetSessionId, selectedEntry.path);
+      flashStatus(`Saved to ${res.saved_path}`);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -493,6 +484,11 @@ function CommanderPane({
 
   return (
     <div
+      data-sftp-pane={side}
+      onDragEnter={(e) => {
+        e.preventDefault();
+        if (!dropHighlight) setDropHighlight(true);
+      }}
       onDragOver={(e) => {
         e.preventDefault();
         if (!dropHighlight) setDropHighlight(true);
@@ -504,12 +500,12 @@ function CommanderPane({
       }}
       onDrop={(e) => void handlePaneDrop(e)}
       className={`relative flex min-w-0 flex-1 flex-col rounded-xl border transition-colors overflow-hidden ${
-        dropHighlight
+        dropHighlight || isPointerTarget
           ? 'border-cyan-400 bg-slate-900 ring-1 ring-cyan-400/50'
           : 'border-slate-800 bg-slate-900/90'
       }`}
     >
-      {dropHighlight && (
+      {(dropHighlight || isPointerTarget) && (
         <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center bg-slate-950/85 backdrop-blur-[1px]">
           <UploadCloud className="h-9 w-9 text-cyan-400 mb-1.5 animate-bounce" />
           <p className="text-xs font-semibold text-white">
@@ -745,9 +741,10 @@ function CommanderPane({
             return (
               <div
                 key={entry.path}
-                draggable
-                onDragStart={() => onStartDrag({ side, entry })}
-                onDragEnd={onEndDrag}
+                onMouseDown={(e) => {
+                  if (e.button !== 0) return;
+                  onBeginPointerDrag({ side, entry, startX: e.clientX, startY: e.clientY });
+                }}
                 onClick={() => handleSelectRow(entry)}
                 onDoubleClick={() => {
                   if (entry.is_dir) {
@@ -963,6 +960,17 @@ export function SftpCommanderModal({
   onClose,
 }: SftpCommanderModalProps) {
   const [draggedItem, setDraggedItem] = useState<DragPayload | null>(null);
+  const [pointerDrag, setPointerDrag] = useState<{
+    side: 'local' | 'remote';
+    entry: RemoteEntry;
+    startX: number;
+    startY: number;
+    x: number;
+    y: number;
+    active: boolean;
+  } | null>(null);
+  const [pointerHoverSide, setPointerHoverSide] = useState<'local' | 'remote' | null>(null);
+  const [transferBanner, setTransferBanner] = useState('');
   const [localCwd, setLocalCwd] = useState('.');
   const [remoteCwd, setRemoteCwd] = useState('.');
   const [localRefreshTick, setLocalRefreshTick] = useState(0);
@@ -983,7 +991,74 @@ export function SftpCommanderModal({
   );
 
 
-  const handleOpenEditor = async (targetSessId: string, entry: RemoteEntry) => {
+  const pointerContextRef = useRef({
+    leftSessionId,
+    rightSessionId,
+    localCwd,
+    remoteCwd,
+  });
+  pointerContextRef.current = {
+    leftSessionId,
+    rightSessionId,
+    localCwd,
+    remoteCwd,
+  };
+
+  useEffect(() => {
+    if (!pointerDrag) return;
+    const onMove = (e: MouseEvent) => {
+      setPointerDrag((prev) => {
+        if (!prev) return null;
+        const moved = Math.hypot(e.clientX - prev.startX, e.clientY - prev.startY) >= 6;
+        const active = prev.active || moved;
+        if (!active) return prev;
+        const paneEl = document
+          .elementFromPoint(e.clientX, e.clientY)
+          ?.closest('[data-sftp-pane]');
+        const hover = paneEl?.getAttribute('data-sftp-pane') as 'local' | 'remote' | null;
+        setPointerHoverSide(hover && hover !== prev.side ? hover : null);
+        return { ...prev, active: true, x: e.clientX, y: e.clientY };
+      });
+    };
+    const onUp = (e: MouseEvent) => {
+      const current = pointerDrag;
+      setPointerDrag(null);
+      setPointerHoverSide(null);
+      if (!current.active) return;
+      const paneEl = document
+        .elementFromPoint(e.clientX, e.clientY)
+        ?.closest('[data-sftp-pane]');
+      const targetSide = paneEl?.getAttribute('data-sftp-pane') as 'local' | 'remote' | null;
+      if (!targetSide || targetSide === current.side) return;
+
+      const ctx = pointerContextRef.current;
+      const srcSess = current.side === 'local' ? ctx.leftSessionId : ctx.rightSessionId;
+      const dstSess = targetSide === 'local' ? ctx.leftSessionId : ctx.rightSessionId;
+      const dstDir = targetSide === 'local' ? ctx.localCwd : ctx.remoteCwd;
+
+      setTransferBanner(`Transferring "${current.entry.name}" → ${dstDir}...`);
+      void (async () => {
+        try {
+          await api.sftpTransfer(srcSess, current.entry.path, dstSess, dstDir);
+          if (targetSide === 'local') setLocalRefreshTick((t) => t + 1);
+          else setRemoteRefreshTick((t) => t + 1);
+          setTransferBanner(`Transferred "${current.entry.name}" → ${dstDir}`);
+          window.setTimeout(() => setTransferBanner(''), 3000);
+        } catch (err) {
+          setTransferBanner(`Transfer failed: ${(err as Error).message}`);
+          window.setTimeout(() => setTransferBanner(''), 4500);
+        }
+      })();
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [pointerDrag]);
+
+    const handleOpenEditor = async (targetSessId: string, entry: RemoteEntry) => {
     try {
       const res = await api.sftpRead(targetSessId, entry.path);
       setEditorTarget({
@@ -1054,6 +1129,23 @@ export function SftpCommanderModal({
         </div>
       </div>
 
+      {transferBanner && (
+        <div className="border-b border-cyan-500/30 bg-cyan-500/15 px-4 py-1.5 text-xs font-medium text-cyan-200">
+          {transferBanner}
+        </div>
+      )}
+
+      {pointerDrag?.active && (
+        <div
+          style={{ left: pointerDrag.x + 14, top: pointerDrag.y + 14 }}
+          className="pointer-events-none fixed z-[60] flex items-center gap-2 rounded-lg border border-cyan-400/70 bg-slate-900/95 px-3 py-1.5 text-xs font-semibold text-cyan-200 shadow-2xl"
+        >
+          <UploadCloud className="h-3.5 w-3.5 text-cyan-400" />
+          <span className="max-w-[240px] truncate">{pointerDrag.entry.name}</span>
+          <span className="text-[10px] text-slate-400">→ Drop on target pane</span>
+        </div>
+      )}
+
       {/* Dual-Pane Workspace: Left Endpoint <-> Right Endpoint */}
       <div className="flex-1 grid grid-cols-1 lg:grid-cols-2 gap-3 p-3 min-h-0 overflow-hidden bg-slate-950">
         <CommanderPane
@@ -1068,6 +1160,15 @@ export function SftpCommanderModal({
           draggedItem={draggedItem}
           onStartDrag={setDraggedItem}
           onEndDrag={() => setDraggedItem(null)}
+          isPointerTarget={pointerHoverSide === 'local'}
+          onBeginPointerDrag={(payload) =>
+            setPointerDrag({
+              ...payload,
+              x: payload.startX,
+              y: payload.startY,
+              active: false,
+            })
+          }
           onTransferSuccess={(targetSide) => {
             if (targetSide === 'remote') setRemoteRefreshTick((t) => t + 1);
             else setLocalRefreshTick((t) => t + 1);
@@ -1088,6 +1189,15 @@ export function SftpCommanderModal({
           draggedItem={draggedItem}
           onStartDrag={setDraggedItem}
           onEndDrag={() => setDraggedItem(null)}
+          isPointerTarget={pointerHoverSide === 'remote'}
+          onBeginPointerDrag={(payload) =>
+            setPointerDrag({
+              ...payload,
+              x: payload.startX,
+              y: payload.startY,
+              active: false,
+            })
+          }
           onTransferSuccess={(targetSide) => {
             if (targetSide === 'local') setLocalRefreshTick((t) => t + 1);
             else setRemoteRefreshTick((t) => t + 1);

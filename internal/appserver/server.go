@@ -1432,6 +1432,41 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 		writeJSON(w, http.StatusOK, map[string]string{"path": req.Path, "mode": fmt.Sprintf("%04o", parsedMode)})
 	})
 
+
+	mux.HandleFunc("POST /api/sftp/{id}/save-local", func(w http.ResponseWriter, r *http.Request) {
+		sessionID := r.PathValue("id")
+		var req struct {
+			Path string `json:"path"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if strings.TrimSpace(req.Path) == "" {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("path is required"))
+			return
+		}
+		hops, err := resolveSFTPHops(sessionID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		homeDir, err := os.UserHomeDir()
+		if err != nil || strings.TrimSpace(homeDir) == "" {
+			homeDir = os.TempDir()
+		}
+		downloadsDir := filepath.Join(homeDir, "Downloads")
+		_ = os.MkdirAll(downloadsDir, 0755)
+
+		dstPath, err := sftpMgr.TransferEntry(sessionID, hops, req.Path, "__host__", nil, downloadsDir)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		auditLog.Record("sftp", "file.download_local", req.Path+" -> "+dstPath, "session="+sessionID, "ok")
+		writeJSON(w, http.StatusOK, map[string]string{"saved_path": dstPath})
+	})
+
 	mux.HandleFunc("DELETE /api/sftp/{id}/entry", func(w http.ResponseWriter, r *http.Request) {
 		sessionID := r.PathValue("id")
 		remotePath := r.URL.Query().Get("path")
@@ -1454,7 +1489,7 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 
 	// --- Activity & Connection Audit Log ---
 
-	const currentAppVersion = "0.8.6"
+	const currentAppVersion = "0.8.7"
 	const releaseRepo = "arashforoughi/NedShell"
 
 	type ghReleaseAsset struct {
@@ -1547,7 +1582,13 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 					defer dlResp.Body.Close()
 					if dlResp.StatusCode == http.StatusOK {
 						safeName := filepath.Base(chosenAsset.Name)
-						tmpFile := filepath.Join(os.TempDir(), "nedshell-update-"+safeName)
+						homeDir, hErr := os.UserHomeDir()
+						dlDir := os.TempDir()
+						if hErr == nil && strings.TrimSpace(homeDir) != "" {
+							dlDir = filepath.Join(homeDir, "Downloads")
+							_ = os.MkdirAll(dlDir, 0755)
+						}
+						tmpFile := filepath.Join(dlDir, safeName)
 						if f, createErr := os.Create(tmpFile); createErr == nil {
 							_, _ = io.Copy(f, dlResp.Body)
 							_ = f.Close()

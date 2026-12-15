@@ -275,6 +275,16 @@ export const api = {
   sftpDownloadUrl: (sessionId: string, remotePath: string) =>
     `/api/sftp/${encodeURIComponent(sessionId)}/download?path=${encodeURIComponent(remotePath)}`,
 
+  sftpSaveToDownloads: (sessionId: string, remotePath: string) =>
+    request<{ saved_path: string }>(
+      `/api/sftp/${encodeURIComponent(sessionId)}/save-local`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: remotePath }),
+      }
+    ),
+
   sftpUpload: async (sessionId: string, targetDir: string, file: File) => {
     const form = new FormData();
     form.append('file', file);
