@@ -52,11 +52,18 @@ export const api = {
 
   getStatus: () => request<VaultStatus>('/api/status'),
 
-  unlockVault: (masterPassword: string) =>
+  unlockVault: (master_password: string, pin?: string) =>
     request<{ unlocked: boolean }>('/api/vault/unlock', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ master_password: masterPassword }),
+      body: JSON.stringify(pin ? { master_password, pin } : { master_password }),
+    }),
+
+  changeMasterPassword: (current_password: string, new_password: string, pin?: string) =>
+    request<{ ok: boolean; pin_enabled: boolean }>('/api/vault/password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ current_password, new_password, pin: pin || '' }),
     }),
 
   unlockVaultWithPin: (pin: string) =>

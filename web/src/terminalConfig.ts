@@ -158,6 +158,35 @@ export const TELEMETRY_THEMES: Record<TelemetryThemeId, TelemetryThemePreset> = 
   },
 };
 
+export interface TerminalThemePreset {
+  id: TerminalThemeId;
+  name: string;
+  swatches: [string, string, string];
+  theme: ITheme;
+}
+
+export interface AppThemePreset {
+  id: AppThemeId;
+  name: string;
+  description: string;
+  swatches: [string, string, string];
+  pairedTerminalTheme: TerminalThemeId;
+  isLight?: boolean;
+}
+
+export interface TerminalSettings {
+  appTheme: AppThemeId;
+  syncTerminalWithAppTheme: boolean;
+  theme: TerminalThemeId;
+  telemetryTheme: TelemetryThemeId;
+  telemetryHeight: number;
+  fontFamily: string;
+  fontSize: number;
+  appZoom: number;
+  cursorStyle: CursorStyleOption;
+  cursorBlink: boolean;
+}
+
 export const APP_THEMES: Record<AppThemeId, AppThemePreset> = {
   'midnight-slate': {
     id: 'midnight-slate',
