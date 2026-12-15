@@ -867,6 +867,7 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 	// --- OpenSSH ~/.ssh/config Importer ---
 	mux.HandleFunc("POST /api/import/ssh-config/preview", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
+			Format              string `json:"format"`
 			ConfigText          string `json:"config_text"`
 			DefaultFolder       string `json:"default_folder"`
 			DefaultUser         string `json:"default_user"`
@@ -877,10 +878,10 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 			return
 		}
 		if strings.TrimSpace(req.ConfigText) == "" {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("SSH config content is empty"))
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("configuration content is empty"))
 			return
 		}
-		preview := ssh.ParseSSHConfig(req.ConfigText, req.DefaultFolder, req.DefaultUser, req.DefaultCredentialID)
+		preview := ssh.ParseImportConfig(req.Format, req.ConfigText, req.DefaultFolder, req.DefaultUser, req.DefaultCredentialID)
 		writeJSON(w, http.StatusOK, preview)
 	})
 
@@ -1500,7 +1501,7 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 
 	// --- Activity & Connection Audit Log ---
 
-	const currentAppVersion = "0.8.9"
+	const currentAppVersion = "0.8.10"
 	initPreferenceRoutes(mux, prefsStore)
 	initRecordingRoutes(mux, recStore, prefsStore)
 	initUpdateRoutes(mux, currentAppVersion)

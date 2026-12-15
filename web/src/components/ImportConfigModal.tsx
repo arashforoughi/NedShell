@@ -1,6 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { useEscapeKey } from '../hooks/usePanelDismiss';
-import { Check, FileUp, KeyRound, Lock, Plus, Upload, X } from 'lucide-react';
+import {
+  Check,
+  FileCode2,
+  FileUp,
+  KeyRound,
+  Lock,
+  Monitor,
+  Plus,
+  Terminal,
+  Upload,
+  X,
+} from 'lucide-react';
 import { api } from '../api';
 import { SearchableSelect } from './SearchableSelect';
 import type {
@@ -16,6 +27,8 @@ interface ImportConfigModalProps {
   onClose: () => void;
 }
 
+type ImportFormat = 'ssh_config' | 'tabby' | 'mobaxterm';
+
 interface KeyMapping {
   mode: 'existing' | 'new';
   existingId: string;
@@ -24,12 +37,53 @@ interface KeyMapping {
   passphrase: string;
 }
 
+const FORMAT_META: Record<
+  ImportFormat,
+  {
+    label: string;
+    shortLabel: string;
+    fileHint: string;
+    accept: string;
+    description: string;
+    placeholder: string;
+  }
+> = {
+  ssh_config: {
+    label: 'OpenSSH Config (~/.ssh/config)',
+    shortLabel: 'OpenSSH Config',
+    fileHint: '~/.ssh/config',
+    accept: '.config,.ssh,.txt,*/*',
+    description:
+      'Paste or upload an OpenSSH config file to extract hosts, IdentityFile keys, and ProxyJump chains.',
+    placeholder: `Host bastion\n  HostName 203.0.113.10\n  User ubuntu\n  IdentityFile ~/.ssh/id_ed25519\n\nHost prod-app-01\n  HostName 10.0.1.50\n  User deploy\n  ProxyJump bastion`,
+  },
+  tabby: {
+    label: 'Tabby Config (config.yaml)',
+    shortLabel: 'Tabby (YAML)',
+    fileHint: 'config.yaml',
+    accept: '.yaml,.yml,.txt,application/x-yaml,text/yaml',
+    description:
+      'Paste or upload Tabby terminal config.yaml to import SSH profiles, folder groups, jump hosts, and private keys.',
+    placeholder: `groups:\n  - id: grp-prod\n    name: Production / K8s\nprofiles:\n  - type: ssh\n    name: k8s-master-01\n    group: grp-prod\n    options:\n      host: 10.24.0.15\n      port: 22\n      user: root\n      privateKeys:\n        - file:///Users/arash/.ssh/id_ed25519`,
+  },
+  mobaxterm: {
+    label: 'MobaXterm Sessions (.mxtsessions)',
+    shortLabel: 'MobaXterm',
+    fileHint: '.mxtsessions / MobaXterm.ini',
+    accept: '.mxtsessions,.ini,.txt,*/*',
+    description:
+      'Paste or upload a MobaXterm .mxtsessions export to import SSH, RDP, and VNC sessions, SubRep folders, gateways, and keys.',
+    placeholder: `[Bookmarks]\nSubRep=Production\\K8s\nImgNum=41\nk8s-master-01= #109#0%10.24.0.15%22%root%%-1%-1%%%22%%0%0%0%C:\\Users\\arash\\.ssh\\id_ed25519%%-1%0%0%0%%1080%%0%0%1#MobaFont#10#0#0#-1#15#236,236,236#30,30,30#180,180,192#0#-1#0##xterm#-1#0#_Std_Colors_0_#80#24#0#1#-1#<none>##0#0#-1#0#0# #-1`,
+  },
+};
+
 export function ImportConfigModal({
   credentials,
   onImported,
   onClose,
 }: ImportConfigModalProps) {
   useEscapeKey(onClose);
+  const [format, setFormat] = useState<ImportFormat>('ssh_config');
   const [step, setStep] = useState<'input' | 'preview'>('input');
   const [configText, setConfigText] = useState('');
   const [defaultFolder, setDefaultFolder] = useState('Imported');
@@ -67,9 +121,17 @@ export function ImportConfigModal({
   const vaultKeyFileRef = useRef<HTMLInputElement | null>(null);
   const mappingKeyFileRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
+  const activeFormat = FORMAT_META[format];
+
   const handleFileLoad = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const lower = file.name.toLowerCase();
+    if (lower.endsWith('.yaml') || lower.endsWith('.yml')) {
+      setFormat('tabby');
+    } else if (lower.endsWith('.mxtsessions') || lower.endsWith('.ini')) {
+      setFormat('mobaxterm');
+    }
     const text = await file.text();
     setConfigText(text);
     if (fileInputRef.current) fileInputRef.current.value = '';
@@ -147,6 +209,7 @@ export function ImportConfigModal({
     setSubmitting(true);
     try {
       const res = await api.previewSSHConfig({
+        format,
         config_text: configText,
         default_folder: defaultFolder.trim() || 'Imported',
         default_user: '',
@@ -154,7 +217,7 @@ export function ImportConfigModal({
       });
 
       if (!res.sessions || res.sessions.length === 0) {
-        setError('No concrete Host entries found in the provided SSH config.');
+        setError(`No valid host entries found in the provided ${activeFormat.shortLabel} file.`);
         return;
       }
 
@@ -165,7 +228,7 @@ export function ImportConfigModal({
 
       const initialMappings: Record<string, KeyMapping> = {};
       for (const path of res.identity_files || []) {
-        const baseName = path.split('/').pop() || path;
+        const baseName = path.split(/[/\\]/).pop() || path;
         initialMappings[path] = {
           mode: 'existing',
           existingId: defaultCredId,
@@ -213,7 +276,9 @@ export function ImportConfigModal({
           resolvedCredByPath[path] = map.existingId || defaultCredId;
         } else {
           if (!map.privateKey.trim()) {
-            setError(`Paste or load the private key contents for ${path}, or map it to an existing Vault credential.`);
+            setError(
+              `Paste or load the private key contents for ${path}, or map it to an existing Vault credential.`
+            );
             setSubmitting(false);
             return;
           }
@@ -277,13 +342,21 @@ export function ImportConfigModal({
       >
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
           <div className="flex items-center gap-2.5">
-            <FileUp className="h-5 w-5 text-indigo-400" />
+            <FileUp
+              className={`h-5 w-5 ${
+                format === 'tabby'
+                  ? 'text-purple-400'
+                  : format === 'mobaxterm'
+                  ? 'text-emerald-400'
+                  : 'text-sky-400'
+              }`}
+            />
             <div>
-              <h2 className="font-semibold text-white">Import OpenSSH Config (~/.ssh/config)</h2>
+              <h2 className="font-semibold text-white">Import {activeFormat.label}</h2>
               <p className="text-xs text-slate-400">
                 {step === 'input'
-                  ? 'Paste or upload an OpenSSH config file to extract hosts, keys, and ProxyJump chains.'
-                  : `Review ${drafts.length} parsed hosts and map IdentityFile keys to your Vault.`}
+                  ? activeFormat.description
+                  : `Review ${drafts.length} parsed sessions and map referenced private keys to your Vault.`}
               </p>
             </div>
           </div>
@@ -294,10 +367,66 @@ export function ImportConfigModal({
 
         {step === 'input' ? (
           <form onSubmit={handleParse} className="p-5 space-y-4 overflow-y-auto">
+            {/* Import Source Format Tabs */}
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Import Source Format
+              </label>
+              <div className="grid grid-cols-3 gap-2 rounded-xl border border-slate-800 bg-slate-950 p-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFormat('ssh_config');
+                    setError('');
+                  }}
+                  className={`flex items-center justify-center gap-1.5 rounded-lg py-2 px-3 text-xs font-semibold transition-colors ${
+                    format === 'ssh_config'
+                      ? 'bg-sky-600 text-white shadow-sm'
+                      : 'text-slate-400 hover:bg-slate-900 hover:text-white'
+                  }`}
+                >
+                  <Terminal className="h-3.5 w-3.5" />
+                  <span>OpenSSH Config</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFormat('tabby');
+                    setError('');
+                  }}
+                  className={`flex items-center justify-center gap-1.5 rounded-lg py-2 px-3 text-xs font-semibold transition-colors ${
+                    format === 'tabby'
+                      ? 'bg-purple-600 text-white shadow-sm'
+                      : 'text-slate-400 hover:bg-slate-900 hover:text-white'
+                  }`}
+                >
+                  <FileCode2 className="h-3.5 w-3.5" />
+                  <span>Tabby (config.yaml)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFormat('mobaxterm');
+                    setError('');
+                  }}
+                  className={`flex items-center justify-center gap-1.5 rounded-lg py-2 px-3 text-xs font-semibold transition-colors ${
+                    format === 'mobaxterm'
+                      ? 'bg-emerald-600 text-white shadow-sm'
+                      : 'text-slate-400 hover:bg-slate-900 hover:text-white'
+                  }`}
+                >
+                  <Monitor className="h-3.5 w-3.5" />
+                  <span>MobaXterm (.mxtsessions)</span>
+                </button>
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Target Folder
+                  Default / Fallback Folder
                 </label>
                 <input
                   value={defaultFolder}
@@ -324,7 +453,14 @@ export function ImportConfigModal({
                 <SearchableSelect
                   value={defaultCredId}
                   onChange={setDefaultCredId}
-                  options={[{ value: '', label: 'None (assign later)' }, ...localCreds.map((c) => ({ value: c.id, label: c.name, sublabel: c.type === 'key' ? 'SSH Key' : 'Password' }))]}
+                  options={[
+                    { value: '', label: 'None (assign later)' },
+                    ...localCreds.map((c) => ({
+                      value: c.id,
+                      label: c.name,
+                      sublabel: c.type === 'key' ? 'SSH Key' : 'Password',
+                    })),
+                  ]}
                   placeholder="None (assign later)"
                   searchPlaceholder="Search Vault credentials..."
                 />
@@ -437,7 +573,9 @@ export function ImportConfigModal({
 
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <label className="text-xs font-medium text-slate-300">OpenSSH Config Content</label>
+                <label className="text-xs font-medium text-slate-300">
+                  {activeFormat.shortLabel} Content ({activeFormat.fileHint})
+                </label>
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
@@ -448,14 +586,15 @@ export function ImportConfigModal({
                 <input
                   ref={fileInputRef}
                   type="file"
+                  accept={activeFormat.accept}
                   className="hidden"
                   onChange={handleFileLoad}
                 />
               </div>
               <textarea
                 required
-                rows={10}
-                placeholder={`Host bastion\n  HostName 203.0.113.10\n  User ubuntu\n  IdentityFile ~/.ssh/id_ed25519\n\nHost prod-app-01\n  HostName 10.0.1.50\n  User deploy\n  ProxyJump bastion`}
+                rows={9}
+                placeholder={activeFormat.placeholder}
                 value={configText}
                 onChange={(e) => setConfigText(e.target.value)}
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 p-3 font-mono text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
@@ -493,7 +632,7 @@ export function ImportConfigModal({
               <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3.5 space-y-3">
                 <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
                   <KeyRound className="h-3.5 w-3.5 text-indigo-400" />
-                  <span>Map Referenced IdentityFiles ({identityFiles.length})</span>
+                  <span>Map Referenced Private Keys ({identityFiles.length})</span>
                 </div>
                 {identityFiles.map((path) => {
                   const m = keyMappings[path];
@@ -551,7 +690,14 @@ export function ImportConfigModal({
                           size="sm"
                           value={m.existingId}
                           onChange={(val) => updateMapping(path, { existingId: val })}
-                          options={[{ value: '', label: 'Use default credential' }, ...localCreds.map((c) => ({ value: c.id, label: c.name, sublabel: c.type === 'key' ? 'SSH Key' : 'Password' }))]}
+                          options={[
+                            { value: '', label: 'Use default credential' },
+                            ...localCreds.map((c) => ({
+                              value: c.id,
+                              label: c.name,
+                              sublabel: c.type === 'key' ? 'SSH Key' : 'Password',
+                            })),
+                          ]}
                           placeholder="Use default credential"
                           searchPlaceholder="Search Vault credentials..."
                         />
@@ -590,7 +736,8 @@ export function ImportConfigModal({
                 <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
                   <tr>
                     <th className="p-2.5 w-8"></th>
-                    <th className="p-2.5">Alias</th>
+                    <th className="p-2.5">Name</th>
+                    <th className="p-2.5">Folder</th>
                     <th className="p-2.5">Target</th>
                     <th className="p-2.5">Jump Chain</th>
                     <th className="p-2.5">Key File</th>
@@ -601,6 +748,7 @@ export function ImportConfigModal({
                     const jumpNames = (d.jump_host_ids || []).map(
                       (jid) => drafts.find((x) => x.id === jid)?.name || jid
                     );
+                    const proto = (d.protocol || 'ssh').toUpperCase();
                     return (
                       <tr key={d.id} className="hover:bg-slate-800/40">
                         <td className="p-2.5">
@@ -610,14 +758,31 @@ export function ImportConfigModal({
                             onChange={() => toggleSelect(d.id)}
                           />
                         </td>
-                        <td className="p-2.5 font-medium text-white">{d.name}</td>
+                        <td className="p-2.5 font-medium text-white">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                                proto === 'RDP'
+                                  ? 'bg-sky-500/20 text-sky-300'
+                                  : proto === 'VNC'
+                                  ? 'bg-cyan-500/20 text-cyan-300'
+                                  : 'bg-indigo-500/20 text-indigo-300'
+                              }`}
+                            >
+                              {proto}
+                            </span>
+                            <span>{d.name}</span>
+                          </div>
+                        </td>
+                        <td className="p-2.5 text-slate-300">{d.folder_id || defaultFolder}</td>
                         <td className="p-2.5 font-mono text-slate-300">
-                          {d.username}@{d.host}:{d.port}
+                          {d.username ? `${d.username}@` : ''}
+                          {d.host}:{d.port}
                         </td>
                         <td className="p-2.5 text-indigo-300">
                           {jumpNames.length > 0 ? jumpNames.join(' → ') : 'Direct'}
                         </td>
-                        <td className="p-2.5 font-mono text-slate-400 truncate max-w-[160px]">
+                        <td className="p-2.5 font-mono text-slate-400 truncate max-w-[140px]">
                           {d.identity_file || 'Default'}
                         </td>
                       </tr>

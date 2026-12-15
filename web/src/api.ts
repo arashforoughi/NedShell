@@ -122,6 +122,7 @@ export const api = {
   logout: () => request<{ authenticated: boolean }>('/api/auth/logout', { method: 'POST' }),
 
   previewSSHConfig: (payload: {
+    format?: 'ssh_config' | 'tabby' | 'mobaxterm';
     config_text: string;
     default_folder: string;
     default_user: string;
