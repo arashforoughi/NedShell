@@ -78,7 +78,7 @@ import { api } from './api';
 import { AlertSettingsModal } from './components/AlertSettingsModal';
 import { AuditLogDrawer } from './components/AuditLogDrawer';
 import { BrandLogo } from './components/BrandLogo';
-import { AboutModal } from './components/AboutModal';
+import { AboutModal, loadCheckUpdateOnLogin } from './components/AboutModal';
 import { CommandPaletteModal, type PaletteAction } from './components/CommandPaletteModal';
 import { ExportSessionsModal } from './components/ExportSessionsModal';
 import { ImportConfigModal } from './components/ImportConfigModal';
@@ -348,6 +348,26 @@ function getSlotStyle(
       right: 0,
       top: `calc(${slotIndex * hPct}% + ${topPad}px)`,
       height: `calc(${hPct}% - ${topPad + bottomPad}px)`,
+    };
+  }
+
+  if (totalVisible === 3) {
+    if (slotIndex === 2) {
+      return {
+        position: 'absolute',
+        bottom: 0,
+        left: 0,
+        right: 0,
+        height: `calc(${100 - rowSplitPct}% - 3px)`,
+      };
+    }
+    const isLeft = slotIndex === 0;
+    return {
+      position: 'absolute',
+      top: 0,
+      ...(isLeft ? { left: 0 } : { right: 0 }),
+      width: `calc(${isLeft ? colSplitPct : 100 - colSplitPct}% - 3px)`,
+      height: `calc(${rowSplitPct}% - 3px)`,
     };
   }
 
@@ -811,6 +831,7 @@ export default function App() {
   const [showVaultModal, setShowVaultModal] = useState(false);
   const [vaultModalTab, setVaultModalTab] = useState<'credentials' | 'security'>('credentials');
   const [showAboutModal, setShowAboutModal] = useState(false);
+  const [updateBadgeCount, setUpdateBadgeCount] = useState<number>(0);
   const [showKnownHosts, setShowKnownHosts] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
@@ -822,13 +843,13 @@ export default function App() {
   const [draggedSessionId, setDraggedSessionId] = useState<string | null>(null);
   const draggedSessionIdRef = useRef<string | null>(null);
   const [workspaceDropSide, setWorkspaceDropSide] = useState<
-    'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'center' | null
+    'top-left' | 'top-right' | 'bottom' | 'bottom-left' | 'bottom-right' | 'center' | null
   >(null);
   const workspaceDropSideRef = useRef<
-    'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'center' | null
+    'top-left' | 'top-right' | 'bottom' | 'bottom-left' | 'bottom-right' | 'center' | null
   >(null);
   const updateWorkspaceDropSide = useCallback(
-    (next: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'center' | null) => {
+    (next: 'top-left' | 'top-right' | 'bottom' | 'bottom-left' | 'bottom-right' | 'center' | null) => {
       if (workspaceDropSideRef.current !== next) {
         workspaceDropSideRef.current = next;
         setWorkspaceDropSide(next);
@@ -1386,6 +1407,24 @@ export default function App() {
   useEffect(() => {
     refreshAll();
   }, [refreshAll]);
+  useEffect(() => {
+    if (!status.authenticated || !loadCheckUpdateOnLogin()) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await api.checkForUpdate();
+        if (!cancelled) {
+          setUpdateBadgeCount(res.update_available ? 1 : 0);
+        }
+      } catch {
+        // Ignore transient network errors during login check
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [status.authenticated]);
+
 
   // Live ~/.ssh/config auto-sync on focus and every 3 seconds
   useEffect(() => {
@@ -1591,7 +1630,7 @@ export default function App() {
 
   const openSessionInSplit = (
     session: Session,
-    zone: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right'
+    zone: 'top-left' | 'top-right' | 'bottom' | 'bottom-left' | 'bottom-right'
   ) => {
     if (tabs.length === 0) {
       openSessionTab(session);
@@ -1624,19 +1663,19 @@ export default function App() {
       }
 
       if (base.length === 1) {
-        if (zone === 'top-left') {
-          setLayoutMode('cols');
-          return [newTabId, base[0]];
-        }
-        if (zone === 'top-right') {
-          setLayoutMode('cols');
-          return [base[0], newTabId];
-        }
-        setLayoutMode('rows');
-        return [base[0], newTabId];
+        setLayoutMode('cols');
+        return zone === 'top-left' ? [newTabId, base[0]] : [base[0], newTabId];
       }
 
-      // 2+ panes -> 2x2 grid (slots: 0=Left Up, 1=Right Up, 2=Left Down, 3=Right Down)
+      // 2 panes -> 3-pane split (slot 0: Top Left, slot 1: Top Right, slot 2: Bottom full-width)
+      if (base.length === 2) {
+        setLayoutMode('grid');
+        if (zone === 'top-left') return [newTabId, base[0], base[1]];
+        if (zone === 'top-right') return [base[0], newTabId, base[1]];
+        return [base[0], base[1], newTabId];
+      }
+
+      // 3+ panes -> 4+ grid
       setLayoutMode('grid');
       if (zone === 'top-left') return [newTabId, ...base];
       if (zone === 'top-right') return [base[0], newTabId, ...base.slice(1)];
@@ -1648,8 +1687,9 @@ export default function App() {
       updateSidebarOpen(false);
     }
     const labelMap: Record<typeof zone, string> = {
-      'top-left': 'Left Up',
-      'top-right': 'Right Up',
+      'top-left': 'Top Left',
+      'top-right': 'Top Right',
+      bottom: 'Bottom',
       'bottom-left': 'Left Down',
       'bottom-right': 'Right Down',
     };
@@ -2227,6 +2267,7 @@ export default function App() {
       (s) =>
         s.name.toLowerCase().includes(q) ||
         s.host.toLowerCase().includes(q) ||
+        (s.username || '').toLowerCase().includes(q) ||
         (s.folder_id || '').toLowerCase().includes(q)
     );
     const explicitFolders = new Set(
@@ -2259,6 +2300,7 @@ export default function App() {
         !!s.favorite &&
         (s.name.toLowerCase().includes(q) ||
           s.host.toLowerCase().includes(q) ||
+          (s.username || '').toLowerCase().includes(q) ||
           (s.folder_id || '').toLowerCase().includes(q))
     );
   }, [sessions, search]);
@@ -3215,7 +3257,17 @@ export default function App() {
                 title="About NedShell"
                 aria-label="About NedShell"
               >
-                <BrandLogo size={42} animated />
+                <div className="relative shrink-0">
+                  <BrandLogo size={42} animated />
+                  {updateBadgeCount > 0 && (
+                    <span
+                      title="Update available — click to open About & update"
+                      className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 font-mono text-[10px] font-bold text-white shadow-lg ring-2 ring-slate-900"
+                    >
+                      1
+                    </span>
+                  )}
+                </div>
                 <div className="min-w-0">
                   <div className="flex items-baseline gap-0.5 leading-none">
                     <span className="text-2xl font-extrabold tracking-tight text-white">Ned</span>
@@ -3614,8 +3666,8 @@ export default function App() {
                           ) : null}
                           {sess.username ? `${sess.username}@${sess.host}` : sess.host}
                           {showFolderHint && sess.folder_id ? ` • ${sess.folder_id}` : ''}
-                          {sess.jump_host_ids?.length
-                            ? ` (${sess.jump_host_ids.length} ${sess.jump_host_ids.length === 1 ? 'hop' : 'hops'})`
+                          {sess.jump_host_ids && sess.jump_host_ids.length > 1
+                            ? ` (${sess.jump_host_ids.length} hops)`
                             : ''}{sess.agent_forward ? ' • -A' : ''}
                         </div>
                       </div>
@@ -4253,6 +4305,26 @@ export default function App() {
               {toast}
             </div>
           )}
+
+          <div className="shrink-0 border-t border-slate-800/80 bg-slate-950/55 px-3 py-2 text-center text-[11px] text-slate-500">
+            By{' '}
+            <a
+              href="https://www.linkedin.com/in/arashforoughi/"
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => {
+                const rt = (window as unknown as { runtime?: { BrowserOpenURL?: (u: string) => void } }).runtime;
+                if (rt?.BrowserOpenURL) {
+                  e.preventDefault();
+                  rt.BrowserOpenURL('https://www.linkedin.com/in/arashforoughi/');
+                }
+              }}
+              className="font-medium text-slate-400 underline-offset-2 transition-colors hover:text-cyan-300 hover:underline cursor-pointer"
+              title="Visit Arash Foroughi on LinkedIn"
+            >
+              Arash Foroughi
+            </a>
+          </div>
 
           <div
             role="separator"
@@ -5180,7 +5252,15 @@ export default function App() {
               }
               const rect = e.currentTarget.getBoundingClientRect();
               const isLeft = e.clientX < rect.left + rect.width / 2;
+              if (visiblePaneIds.length <= 1) {
+                updateWorkspaceDropSide(isLeft ? 'top-left' : 'top-right');
+                return;
+              }
               const isTop = e.clientY < rect.top + rect.height / 2;
+              if (visiblePaneIds.length === 2) {
+                updateWorkspaceDropSide(isTop ? (isLeft ? 'top-left' : 'top-right') : 'bottom');
+                return;
+              }
               const nextZone: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' =
                 isTop
                   ? isLeft
@@ -5254,6 +5334,57 @@ export default function App() {
                     <div className="rounded-xl border border-indigo-400/50 bg-slate-950/90 px-4 py-2.5 text-xs font-semibold text-indigo-200 shadow-2xl">
                       Drop to Open Terminal
                     </div>
+                  </div>
+                ) : visiblePaneIds.length <= 1 ? (
+                  <div className="grid h-full w-full grid-cols-2 gap-3">
+                    {(
+                      [
+                        { id: 'top-left', label: '← Attach Left', activeCls: 'border-indigo-400 bg-indigo-500/20 text-indigo-200' },
+                        { id: 'top-right', label: 'Attach Right →', activeCls: 'border-cyan-400 bg-cyan-500/20 text-cyan-200' },
+                      ] as const
+                    ).map((d) => {
+                      const active = workspaceDropSide === d.id;
+                      return (
+                        <div
+                          key={d.id}
+                          className={`flex items-center justify-center rounded-2xl border-2 transition-all ${
+                            active
+                              ? `${d.activeCls} shadow-inner`
+                              : 'border-dashed border-slate-700/60 bg-slate-950/25 opacity-45'
+                          }`}
+                        >
+                          <div className="rounded-xl border border-slate-600/60 bg-slate-950/90 px-3.5 py-2 text-xs font-semibold shadow-xl">
+                            {d.label}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : visiblePaneIds.length === 2 ? (
+                  <div className="grid h-full w-full grid-cols-2 grid-rows-2 gap-3">
+                    {(
+                      [
+                        { id: 'top-left', label: '↖ Top Left', span: '', activeCls: 'border-indigo-400 bg-indigo-500/20 text-indigo-200' },
+                        { id: 'top-right', label: '↗ Top Right', span: '', activeCls: 'border-cyan-400 bg-cyan-500/20 text-cyan-200' },
+                        { id: 'bottom', label: '↓ Bottom (Full Width)', span: 'col-span-2', activeCls: 'border-emerald-400 bg-emerald-500/20 text-emerald-200' },
+                      ] as const
+                    ).map((q) => {
+                      const active = workspaceDropSide === q.id;
+                      return (
+                        <div
+                          key={q.id}
+                          className={`${q.span} flex items-center justify-center rounded-2xl border-2 transition-all ${
+                            active
+                              ? `${q.activeCls} shadow-inner`
+                              : 'border-dashed border-slate-700/60 bg-slate-950/25 opacity-45'
+                          }`}
+                        >
+                          <div className="rounded-xl border border-slate-600/60 bg-slate-950/90 px-3.5 py-2 text-xs font-semibold shadow-xl">
+                            {q.label}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 ) : (
                   <div className="grid h-full w-full grid-cols-2 grid-rows-2 gap-3">
@@ -5584,17 +5715,35 @@ export default function App() {
                                 <p className="text-[11px] text-slate-500">Empty folder</p>
                               )}
 
-                              <button
-                                type="button"
-                                disabled={items.length === 0}
-                                onClick={() => openClusterSessions(items, true)}
-                                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-700/90 bg-slate-950/80 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 transition-colors hover:border-indigo-500/60 hover:bg-indigo-600/20 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
-                              >
-                                <Layers className="h-3.5 w-3.5 text-cyan-400" />
-                                <span>
-                                  Connect All{items.length > 0 ? ` (${items.length})` : ''}
-                                </span>
-                              </button>
+                              {folderName.toUpperCase() === '~/.SSH/CONFIG' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const hostSession: Session = {
+                                      id: '__local__',
+                                      type: 'local',
+                                      name: 'Localhost (~/.ssh/config)',
+                                      host: 'localhost',
+                                      port: 0,
+                                      username: 'local',
+                                      credential_id: '',
+                                    };
+                                    const createdTabId = `__local___${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+                                    setTabs((prev) => [...prev, { tabId: createdTabId, session: hostSession }]);
+                                    setActiveTabId(createdTabId);
+                                    if (layoutMode === 'single') {
+                                      setPaneTabIds([createdTabId]);
+                                    }
+                                    window.setTimeout(() => {
+                                      tabRefs.current[createdTabId]?.sendRaw('sudo vim ~/.ssh/config\r');
+                                      tabRefs.current[createdTabId]?.focus();
+                                    }, 350);
+                                  }}
+                                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/12 px-2.5 py-1.5 font-mono text-[11px] font-semibold text-amber-200 transition-colors hover:border-amber-400/60 hover:bg-amber-500/20 hover:text-white"
+                                >
+                                  <span>sudo vim ~/.ssh/config</span>
+                                </button>
+                              )}
                             </div>
                           );
                         })}
@@ -5712,8 +5861,12 @@ export default function App() {
                     onMouseDown={(e) => startResizeDrag('col', e)}
                     onDoubleClick={() => setColSplitPct(50)}
                     title="Drag to resize columns (double-click to reset)"
-                    style={{ left: `calc(${colSplitPct}% - 3px)` }}
-                    className="absolute top-0 bottom-0 z-20 w-1.5 cursor-col-resize bg-slate-800/90 hover:bg-indigo-500 transition-colors"
+                    style={
+                      layoutMode === 'grid' && visiblePaneIds.length + emptySlots.length === 3
+                        ? { left: `calc(${colSplitPct}% - 3px)`, top: 0, height: `calc(${rowSplitPct}% - 3px)` }
+                        : { left: `calc(${colSplitPct}% - 3px)`, top: 0, bottom: 0 }
+                    }
+                    className="absolute z-20 w-1.5 cursor-col-resize bg-slate-800/90 hover:bg-indigo-500 transition-colors"
                   />
                 )}
 
@@ -6173,7 +6326,11 @@ export default function App() {
       {status.auth_enabled && !status.authenticated && <LoginModal onLoggedIn={refreshAll} />}
 
       {showAboutModal && (
-        <AboutModal version="0.8.6" onClose={() => setShowAboutModal(false)} />
+        <AboutModal
+          version="0.8.6"
+          onUpdateBadgeChange={(hasUpd) => setUpdateBadgeCount(hasUpd ? 1 : 0)}
+          onClose={() => setShowAboutModal(false)}
+        />
       )}
 
       {status.authenticated && (!status.unlocked || showVaultModal) && (

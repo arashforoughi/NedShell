@@ -1,20 +1,136 @@
-import { Check, Copy, KeyRound, Lock, Shield, Sparkles, X } from 'lucide-react';
-import { useState } from 'react';
+import { ArrowDownToLine, BellRing, Check, Copy, KeyRound, Lock, RefreshCw, Shield, Sparkles, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { api } from '../api';
 import { useEscapeKey } from '../hooks/usePanelDismiss';
 import { BrandLogo } from './BrandLogo';
 
+export const AUTO_UPDATE_ON_LOGIN_KEY = 'nedshell_check_update_on_login';
+
+export function loadCheckUpdateOnLogin(): boolean {
+  try {
+    const raw = localStorage.getItem(AUTO_UPDATE_ON_LOGIN_KEY);
+    return raw === null ? true : raw === 'true';
+  } catch {
+    return true;
+  }
+}
+
+export function saveCheckUpdateOnLogin(enabled: boolean): void {
+  try {
+    localStorage.setItem(AUTO_UPDATE_ON_LOGIN_KEY, String(enabled));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+interface UpdateCheckState {
+  checking: boolean;
+  installing: boolean;
+  latestVersion: string | null;
+  tagName: string | null;
+  htmlUrl: string | null;
+  updateAvailable: boolean;
+  statusMessage: string;
+  errorMessage: string;
+}
+
 interface AboutModalProps {
   version?: string;
+  onUpdateBadgeChange?: (hasUpdate: boolean) => void;
   onClose: () => void;
 }
 
-export function AboutModal({ version = '0.8.6', onClose }: AboutModalProps) {
+export function AboutModal({
+  version = '0.8.6',
+  onUpdateBadgeChange,
+  onClose,
+}: AboutModalProps) {
   useEscapeKey(onClose, true);
   const [copiedRepo, setCopiedRepo] = useState(false);
+  const [checkOnLogin, setCheckOnLogin] = useState<boolean>(() => loadCheckUpdateOnLogin());
+  const [upd, setUpd] = useState<UpdateCheckState>({
+    checking: false,
+    installing: false,
+    latestVersion: null,
+    tagName: null,
+    htmlUrl: null,
+    updateAvailable: false,
+    statusMessage: '',
+    errorMessage: '',
+  });
 
   const repoUrl = 'https://github.com/arashforoughi/NedShell';
   const githubProfileUrl = 'https://github.com/arashforoughi';
   const linkedinProfileUrl = 'https://www.linkedin.com/in/arashforoughi/';
+
+  const runCheckForUpdate = async () => {
+    setUpd((prev) => ({
+      ...prev,
+      checking: true,
+      errorMessage: '',
+      statusMessage: 'Checking GitHub releases...',
+    }));
+    try {
+      const res = await api.checkForUpdate();
+      setUpd((prev) => ({
+        ...prev,
+        checking: false,
+        latestVersion: res.latest_version || null,
+        tagName: res.tag_name || null,
+        htmlUrl: res.html_url || `${repoUrl}/releases`,
+        updateAvailable: Boolean(res.update_available),
+        statusMessage: res.update_available
+          ? `Update available: ${res.tag_name || `v${res.latest_version}`}`
+          : `You are on the latest version (v${res.current_version || version})`,
+        errorMessage: '',
+      }));
+      onUpdateBadgeChange?.(Boolean(res.update_available));
+    } catch (err) {
+      setUpd((prev) => ({
+        ...prev,
+        checking: false,
+        statusMessage: '',
+        errorMessage: (err as Error).message || 'Could not reach GitHub releases',
+      }));
+    }
+  };
+
+  useEffect(() => {
+    void runCheckForUpdate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleInstallUpdate = async () => {
+    setUpd((prev) => ({
+      ...prev,
+      installing: true,
+      errorMessage: '',
+      statusMessage: 'Fetching latest release...',
+    }));
+    try {
+      const res = await api.applyUpdate();
+      setUpd((prev) => ({
+        ...prev,
+        installing: false,
+        updateAvailable: false,
+        statusMessage: res.download_path
+          ? `Downloaded ${res.asset_name || 'update'} to ${res.download_path} and opened release page.`
+          : `Opened release ${res.tag_name || ''} in browser.`,
+      }));
+      onUpdateBadgeChange?.(false);
+    } catch (err) {
+      setUpd((prev) => ({
+        ...prev,
+        installing: false,
+        errorMessage: (err as Error).message || 'Update download failed',
+      }));
+    }
+  };
+
+  const toggleCheckOnLogin = (next: boolean) => {
+    setCheckOnLogin(next);
+    saveCheckUpdateOnLogin(next);
+  };
 
   const copyRepoUrl = async () => {
     try {
@@ -36,13 +152,11 @@ export function AboutModal({ version = '0.8.6', onClose }: AboutModalProps) {
         className="relative w-full max-w-xl overflow-hidden rounded-2xl border border-slate-800/90 bg-slate-900 shadow-[0_24px_70px_rgba(0,0,0,0.85)]"
         onMouseDown={(e) => e.stopPropagation()}
       >
-        {/* Top ambient cyan/indigo glow */}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute -top-24 left-1/2 h-48 w-96 -translate-x-1/2 rounded-full bg-gradient-to-r from-cyan-500/20 via-sky-500/15 to-indigo-500/20 blur-3xl"
         />
 
-        {/* Close button */}
         <button
           type="button"
           onClick={onClose}
@@ -71,15 +185,60 @@ export function AboutModal({ version = '0.8.6', onClose }: AboutModalProps) {
                 <span className="rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-cyan-300">
                   v{version}
                 </span>
-                <span className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-indigo-300">
-                  Go + React
-                </span>
+
+                <button
+                  type="button"
+                  disabled={upd.checking}
+                  onClick={() => void runCheckForUpdate()}
+                  className="inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-800/90 px-2.5 py-0.5 text-[11px] font-semibold text-slate-200 hover:border-cyan-500/50 hover:text-cyan-200 transition-colors disabled:opacity-50"
+                  title="Check GitHub for the latest release"
+                >
+                  <RefreshCw className={`h-3 w-3 ${upd.checking ? 'animate-spin text-cyan-400' : 'text-cyan-400'}`} />
+                  <span>{upd.checking ? 'Checking...' : 'Check for Updates'}</span>
+                </button>
+
+                {upd.updateAvailable && (
+                  <button
+                    type="button"
+                    disabled={upd.installing}
+                    onClick={() => void handleInstallUpdate()}
+                    className="inline-flex items-center gap-1 rounded-full border border-emerald-500/50 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/30 transition-colors disabled:opacity-50"
+                  >
+                    <ArrowDownToLine className="h-3 w-3 text-emerald-300" />
+                    <span>{upd.installing ? 'Updating...' : `Update to ${upd.tagName || `v${upd.latestVersion}`}`}</span>
+                  </button>
+                )}
               </div>
 
               <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
                 Self-hosted Web SSH, VNC/RDP, SFTP, and Port-Forwarding Workspace backed by a
                 zero-knowledge encrypted credential vault.
               </p>
+
+              {(upd.statusMessage || upd.errorMessage) && (
+                <p
+                  className={`mt-1.5 text-[11px] font-medium ${
+                    upd.errorMessage
+                      ? 'text-rose-400'
+                      : upd.updateAvailable
+                      ? 'text-emerald-300'
+                      : 'text-cyan-300/90'
+                  }`}
+                >
+                  {upd.errorMessage || upd.statusMessage}
+                </p>
+              )}
+
+              <label className="mt-2.5 inline-flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={checkOnLogin}
+                  onChange={(e) => toggleCheckOnLogin(e.target.checked)}
+                  className="rounded border-slate-700 bg-slate-950 text-indigo-500"
+                />
+                <BellRing className="h-3.5 w-3.5 text-amber-400" />
+                <span>Always check for latest version on login &amp; show &ldquo;1&rdquo; badge on logo</span>
+              </label>
             </div>
           </div>
         </div>
@@ -136,32 +295,40 @@ export function AboutModal({ version = '0.8.6', onClose }: AboutModalProps) {
         </div>
 
         {/* Creator / Powered By Section */}
-        <div className="px-6 py-5 space-y-3.5">
-          <div className="rounded-xl border border-indigo-500/25 bg-gradient-to-br from-slate-950/90 via-slate-900/90 to-indigo-950/30 p-4">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-              <div>
-                <div className="text-[10px] font-semibold uppercase tracking-[0.16em] text-cyan-400">
+        <div className="px-6 py-5 space-y-4">
+          <div className="rounded-xl border border-indigo-500/25 bg-gradient-to-br from-slate-950/95 via-slate-900/95 to-indigo-950/35 p-4 shadow-inner">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+              <div className="min-w-0">
+                <div className="text-[10px] font-bold uppercase tracking-[0.18em] text-cyan-400">
                   Powered by
                 </div>
-                <div className="mt-0.5 text-base font-bold text-white">Arash Foroughi</div>
-                <div className="text-xs text-slate-400">
-                  Cloud &amp; DevOps Solutions Architect
+                <div className="mt-1 text-lg font-extrabold tracking-tight text-white">
+                  Arash Foroughi
+                </div>
+                <div className="mt-0.5 text-xs text-slate-300">
+                  Cloud DevOps &amp; Infrastructure Engineer
+                </div>
+                <div className="text-[11px] font-medium text-indigo-300/90">
+                  Creator of NedShell
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex shrink-0 items-center gap-2 sm:self-center">
                 <a
                   href={githubProfileUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 rounded-lg border border-slate-700/90 bg-slate-950/90 px-3 py-2 text-xs font-medium text-slate-200 transition-all hover:border-cyan-400/50 hover:bg-slate-800 hover:text-white"
+                  onClick={(e) => {
+                    const rt = (window as unknown as { runtime?: { BrowserOpenURL?: (u: string) => void } }).runtime;
+                    if (rt?.BrowserOpenURL) {
+                      e.preventDefault();
+                      rt.BrowserOpenURL(githubProfileUrl);
+                    }
+                  }}
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-700/90 bg-slate-950/90 px-3.5 py-2 text-xs font-semibold text-slate-100 shadow-sm transition-all hover:border-cyan-400/60 hover:bg-slate-800 hover:text-white"
                   title="Arash Foroughi on GitHub"
                 >
-                  <svg
-                    viewBox="0 0 24 24"
-                    aria-hidden="true"
-                    className="h-4 w-4 fill-current text-slate-200"
-                  >
+                  <svg viewBox="0 0 24 24" className="h-4 w-4 fill-current text-slate-200" aria-hidden="true">
                     <path
                       fillRule="evenodd"
                       clipRule="evenodd"
@@ -175,14 +342,17 @@ export function AboutModal({ version = '0.8.6', onClose }: AboutModalProps) {
                   href={linkedinProfileUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 rounded-lg border border-sky-500/35 bg-sky-500/10 px-3 py-2 text-xs font-medium text-sky-200 transition-all hover:border-sky-400/70 hover:bg-sky-500/20 hover:text-white"
+                  onClick={(e) => {
+                    const rt = (window as unknown as { runtime?: { BrowserOpenURL?: (u: string) => void } }).runtime;
+                    if (rt?.BrowserOpenURL) {
+                      e.preventDefault();
+                      rt.BrowserOpenURL(linkedinProfileUrl);
+                    }
+                  }}
+                  className="inline-flex items-center gap-2 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3.5 py-2 text-xs font-semibold text-sky-200 shadow-sm transition-all hover:border-sky-400/70 hover:bg-sky-500/25 hover:text-white"
                   title="Arash Foroughi on LinkedIn"
                 >
-                  <svg
-                    viewBox="0 0 24 24"
-                    aria-hidden="true"
-                    className="h-4 w-4 fill-current text-sky-400"
-                  >
+                  <svg viewBox="0 0 24 24" className="h-4 w-4 fill-current text-sky-400" aria-hidden="true">
                     <path d="M19 3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14m-.5 15.5v-5.3a3.26 3.26 0 0 0-3.26-3.26c-.85 0-1.84.52-2.28 1.3v-1.11h-2.79v8.37h2.79v-4.93c0-.77.62-1.4 1.39-1.4a1.4 1.4 0 0 1 1.4 1.4v4.93h2.75M6.88 8.56a1.68 1.68 0 0 0 1.68-1.68c0-.93-.75-1.69-1.68-1.69a1.69 1.69 0 0 0-1.69 1.69c0 .93.76 1.68 1.69 1.68m1.39 9.94v-8.37H5.5v8.37h2.77z" />
                   </svg>
                   <span>LinkedIn</span>
@@ -196,7 +366,14 @@ export function AboutModal({ version = '0.8.6', onClose }: AboutModalProps) {
                 href={repoUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="truncate font-mono text-[11px] text-slate-300 hover:text-cyan-300 transition-colors"
+                onClick={(e) => {
+                  const rt = (window as unknown as { runtime?: { BrowserOpenURL?: (u: string) => void } }).runtime;
+                  if (rt?.BrowserOpenURL) {
+                    e.preventDefault();
+                    rt.BrowserOpenURL(repoUrl);
+                  }
+                }}
+                className="truncate font-mono text-[11px] text-cyan-300/90 hover:text-cyan-200 hover:underline transition-colors"
               >
                 github.com/arashforoughi/NedShell
               </a>

@@ -8,7 +8,7 @@ import {
   Folder,
   HardDrive,
   Minimize2,
-  Star,
+  Search,
   UploadCloud,
   X,
 } from 'lucide-react';
@@ -36,27 +36,6 @@ interface RemoteEntry {
 interface DragPayload {
   side: 'local' | 'remote';
   entry: RemoteEntry;
-}
-
-const LOCAL_FAV_KEY = 'nedshell_sftp_favs_local_v1';
-const REMOTE_FAV_KEY = 'nedshell_sftp_favs_remote_v1';
-
-function loadFavorites(key: string): string[] {
-  try {
-    const raw = localStorage.getItem(key);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveFavorites(key: string, items: string[]) {
-  try {
-    localStorage.setItem(key, JSON.stringify(items));
-  } catch {
-    // ignore storage errors
-  }
 }
 
 function joinRemotePath(base: string, child: string): string {
@@ -105,8 +84,6 @@ interface CommanderPaneProps {
   sessions: Session[];
   targetSessionId: string;
   onSelectSessionId: (nextId: string) => void;
-  quickJumpPaths: Array<{ label: string; path: string }>;
-  favoritesStorageKey: string;
   cwd: string;
   onCwdChange: (nextCwd: string) => void;
   otherPaneCwd: string;
@@ -124,8 +101,6 @@ function CommanderPane({
   sessions,
   targetSessionId,
   onSelectSessionId,
-  quickJumpPaths,
-  favoritesStorageKey,
   cwd,
   onCwdChange,
   otherPaneCwd,
@@ -141,6 +116,18 @@ function CommanderPane({
   const [entries, setEntries] = useState<RemoteEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyMsg, setBusyMsg] = useState('');
+  const [statusMsg, setStatusMsg] = useState('');
+  const [confirmDeleteEntry, setConfirmDeleteEntry] = useState<RemoteEntry | null>(null);
+  const [mkdirPromptOpen, setMkdirPromptOpen] = useState(false);
+  const [mkdirPromptName, setMkdirPromptName] = useState('');
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
+
+  const flashStatus = useCallback((msg: string) => {
+    setStatusMsg(msg);
+    window.setTimeout(() => {
+      setStatusMsg((curr) => (curr === msg ? '' : curr));
+    }, 3200);
+  }, []);
   const [error, setError] = useState('');
 
   const [filter, setFilter] = useState('');
@@ -151,10 +138,31 @@ function CommanderPane({
   const [nameInput, setNameInput] = useState('');
   const [permsInput, setPermsInput] = useState('');
 
-  const [favorites, setFavorites] = useState<string[]>(() => loadFavorites(favoritesStorageKey));
-  useEffect(() => {
-    setFavorites(loadFavorites(favoritesStorageKey));
-  }, [favoritesStorageKey]);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [serverQuery, setServerQuery] = useState('');
+
+  const selectedSession = useMemo(
+    () => sessions.find((s) => s.id === targetSessionId),
+    [sessions, targetSessionId]
+  );
+  const isLocalHost = targetSessionId === '__host__' || targetSessionId === '__local__';
+  const currentHostLabel = isLocalHost
+    ? 'Localhost (This Machine)'
+    : selectedSession
+    ? `${selectedSession.name} (${selectedSession.username}@${selectedSession.host})`
+    : targetSessionId;
+
+  const filteredSessions = useMemo(() => {
+    const q = serverQuery.trim().toLowerCase();
+    if (!q) return sessions;
+    return sessions.filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        s.host.toLowerCase().includes(q) ||
+        (s.username || '').toLowerCase().includes(q) ||
+        (s.folder_id || '').toLowerCase().includes(q)
+    );
+  }, [sessions, serverQuery]);
   const [dropHighlight, setDropHighlight] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -225,64 +233,98 @@ function CommanderPane({
     });
   }, [entries, filter, showHidden]);
 
-  const isFavorite = favorites.includes(cwd);
-  const toggleFavorite = () => {
-    const next = isFavorite ? favorites.filter((p) => p !== cwd) : [...favorites, cwd];
-    setFavorites(next);
-    saveFavorites(favoritesStorageKey, next);
-  };
-
   const handleRename = async () => {
     if (!selectedEntry) {
       setError('Select a file or folder first to rename');
       return;
     }
     const clean = nameInput.trim();
-    if (!clean || clean === selectedEntry.name) return;
+    if (!clean || clean === selectedEntry.name) {
+      setError('Type a new name in the input box, then click Rename or press Enter');
+      nameInputRef.current?.focus();
+      nameInputRef.current?.select();
+      return;
+    }
     const nextPath = clean.startsWith('/')
       ? clean
       : joinRemotePath(parentRemotePath(selectedEntry.path), clean);
     setError('');
+    setBusyMsg(`Renaming "${selectedEntry.name}"...`);
     try {
       await api.sftpRename(targetSessionId, selectedEntry.path, nextPath);
+      setSelectedPath(nextPath);
       await loadDir(cwd);
+      flashStatus(`Renamed to "${clean}"`);
     } catch (err) {
       setError((err as Error).message);
+    } finally {
+      setBusyMsg('');
     }
   };
 
-  const handleDelete = async () => {
+  const handleDelete = () => {
     if (!selectedEntry) {
       setError('Select a file or folder first to delete');
       return;
     }
-    if (!window.confirm(`Delete "${selectedEntry.name}"?`)) return;
     setError('');
+    setMkdirPromptOpen(false);
+    setConfirmDeleteEntry(selectedEntry);
+  };
+
+  const executeConfirmedDelete = async () => {
+    const target = confirmDeleteEntry;
+    if (!target) return;
+    setConfirmDeleteEntry(null);
+    setError('');
+    setBusyMsg(`Deleting "${target.name}"...`);
     try {
-      await api.sftpDelete(targetSessionId, selectedEntry.path);
+      await api.sftpDelete(targetSessionId, target.path);
       setSelectedPath(null);
       setNameInput('');
+      setPermsInput('');
       await loadDir(cwd);
+      flashStatus(`Deleted "${target.name}"`);
     } catch (err) {
       setError((err as Error).message);
+    } finally {
+      setBusyMsg('');
     }
   };
 
-  const handleNewFolder = async () => {
-    const clean = nameInput.trim();
+  const createFolderByName = async (rawName: string) => {
+    const clean = rawName.trim();
     if (!clean) {
-      setError('Enter a folder name in "Name / new name" first');
+      setError('Enter a folder name');
       return;
     }
     const fullPath = joinRemotePath(cwd, clean);
     setError('');
+    setBusyMsg(`Creating folder "${clean}"...`);
     try {
       await api.sftpMkdir(targetSessionId, fullPath);
-      setNameInput('');
+      setMkdirPromptOpen(false);
+      setMkdirPromptName('');
+      if (nameInput.trim() === clean) setNameInput('');
       await loadDir(cwd);
+      flashStatus(`Created folder "${clean}"`);
     } catch (err) {
       setError((err as Error).message);
+    } finally {
+      setBusyMsg('');
     }
+  };
+
+  const handleNewFolder = async () => {
+    setError('');
+    setConfirmDeleteEntry(null);
+    const clean = nameInput.trim();
+    if (clean && (!selectedEntry || clean !== selectedEntry.name)) {
+      await createFolderByName(clean);
+      return;
+    }
+    setMkdirPromptName('');
+    setMkdirPromptOpen(true);
   };
 
   const handleEditPermissions = async () => {
@@ -291,34 +333,89 @@ function CommanderPane({
       return;
     }
     const mode = permsInput.trim();
-    if (!mode) {
-      setError('Enter an octal permission (e.g. 755 or 644) in Perms');
+    if (!mode || !/^[0-7]{3,4}$/.test(mode)) {
+      setError('Enter a valid octal mode (e.g. 600, 644, or 755)');
       return;
     }
     setError('');
+    setBusyMsg(`Updating permissions on "${selectedEntry.name}"...`);
     try {
       await api.sftpChmod(targetSessionId, selectedEntry.path, mode);
       await loadDir(cwd);
+      flashStatus(`Permissions on "${selectedEntry.name}" set to ${mode}`);
     } catch (err) {
       setError((err as Error).message);
+    } finally {
+      setBusyMsg('');
     }
   };
 
   const handleShowSize = async () => {
     setError('');
-    const targets = selectedEntry
-      ? [selectedEntry]
-      : visibleEntries.filter((e) => e.is_dir).slice(0, 15);
-    if (targets.length === 0) return;
+    const dirTargets =
+      selectedEntry && selectedEntry.is_dir
+        ? [selectedEntry]
+        : visibleEntries.filter((e) => e.is_dir).slice(0, 15);
+
+    if (selectedEntry && !selectedEntry.is_dir && dirTargets.length === 0) {
+      flashStatus(`${selectedEntry.name}: ${formatBytes(selectedEntry.size)} (${selectedEntry.size.toLocaleString()} B)`);
+      return;
+    }
+    if (dirTargets.length === 0) {
+      flashStatus('No folders to calculate in this directory');
+      return;
+    }
 
     setBusyMsg('Calculating sizes...');
     try {
       const next: Record<string, number> = { ...calculatedSizes };
-      for (const item of targets) {
+      let total = 0;
+      for (const item of dirTargets) {
         const res = await api.sftpCalcDirSize(targetSessionId, item.path);
         next[item.path] = res.size;
+        total += res.size;
       }
       setCalculatedSizes(next);
+      if (selectedEntry && selectedEntry.is_dir) {
+        flashStatus(`${selectedEntry.name}: ${formatBytes(next[selectedEntry.path] ?? 0)}`);
+      } else if (selectedEntry && !selectedEntry.is_dir) {
+        flashStatus(
+          `${selectedEntry.name}: ${formatBytes(selectedEntry.size)} · ${dirTargets.length} folder(s) sized`
+        );
+      } else {
+        flashStatus(`Calculated ${dirTargets.length} folder(s) (total ${formatBytes(total)})`);
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusyMsg('');
+    }
+  };
+
+  const handleDownloadSelected = async () => {
+    if (!selectedEntry || selectedEntry.is_dir) {
+      setError('Select a file first to download');
+      return;
+    }
+    setError('');
+    setBusyMsg(`Downloading "${selectedEntry.name}"...`);
+    try {
+      const url = api.sftpFileDownloadUrl(targetSessionId, selectedEntry.path);
+      const res = await fetch(url);
+      if (!res.ok) {
+        const txt = await res.text();
+        throw new Error(txt || `Download failed (HTTP ${res.status})`);
+      }
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objUrl;
+      a.download = selectedEntry.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
+      flashStatus(`Downloaded "${selectedEntry.name}"`);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -332,7 +429,7 @@ function CommanderPane({
       return;
     }
     setError('');
-    setBusyMsg(`Transferring ${selectedEntry.name}...`);
+    setBusyMsg(`Transferring "${selectedEntry.name}"...`);
     try {
       await api.sftpTransfer(
         targetSessionId,
@@ -341,6 +438,7 @@ function CommanderPane({
         otherPaneCwd
       );
       onTransferSuccess(side === 'local' ? 'remote' : 'local');
+      flashStatus(`Sent "${selectedEntry.name}" → ${otherPaneCwd}`);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -420,23 +518,106 @@ function CommanderPane({
         </div>
       )}
 
-      {/* Pane Header Bar (Server Selector directly at top of pane) */}
+      {/* Pane Header Bar with Searchable Endpoint Selector */}
       <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800 bg-slate-900 px-3 py-2">
-        <select
-          value={targetSessionId}
-          onChange={(e) => onSelectSessionId(e.target.value)}
-          title={side === 'local' ? 'Select Left Endpoint' : 'Select Right Endpoint'}
-          className={`max-w-[220px] shrink-0 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-semibold focus:border-indigo-500 focus:outline-none ${
+        <button
+          type="button"
+          onClick={() => {
+            setPickerOpen(true);
+            setServerQuery('');
+          }}
+          className={`flex max-w-[245px] shrink-0 items-center justify-between gap-2 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs font-semibold hover:border-indigo-500/70 transition-colors ${
             side === 'local' ? 'text-cyan-300' : 'text-sky-300'
           }`}
+          title="Search and select server or Localhost"
         >
-          <option value="__host__">Localhost (This Machine)</option>
-          {sessions.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name} ({s.username}@{s.host})
-            </option>
-          ))}
-        </select>
+          <span className="truncate">{currentHostLabel}</span>
+          <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+        </button>
+
+        {pickerOpen && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-[2px] p-4"
+            onMouseDown={() => setPickerOpen(false)}
+          >
+            <div
+              className="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 shadow-2xl overflow-hidden"
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center gap-2 border-b border-slate-800 px-3.5 py-2.5">
+                <Search className="h-4 w-4 text-cyan-400 shrink-0" />
+                <input
+                  type="text"
+                  autoFocus
+                  value={serverQuery}
+                  onChange={(e) => setServerQuery(e.target.value)}
+                  placeholder="Search server by name, IP, user, or folder..."
+                  className="w-full bg-transparent text-xs text-white placeholder-slate-500 focus:outline-none"
+                />
+                {serverQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setServerQuery('')}
+                    className="text-slate-400 hover:text-white"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="max-h-72 overflow-y-auto divide-y divide-slate-800/60">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectSessionId('__host__');
+                    setPickerOpen(false);
+                  }}
+                  className={`flex w-full items-center justify-between px-3.5 py-2 text-left text-xs hover:bg-slate-800/80 ${
+                    isLocalHost ? 'bg-indigo-500/15 text-cyan-300 font-semibold' : 'text-slate-200'
+                  }`}
+                >
+                  <span>Localhost (This Machine)</span>
+                  <span className="font-mono text-[10px] text-slate-400">local</span>
+                </button>
+
+                {filteredSessions.map((s) => {
+                  const active = targetSessionId === s.id;
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectSessionId(s.id);
+                        setPickerOpen(false);
+                      }}
+                      className={`flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-xs hover:bg-slate-800/80 ${
+                        active ? 'bg-indigo-500/15 text-sky-300 font-semibold' : 'text-slate-200'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-medium">{s.name}</div>
+                        <div className="truncate font-mono text-[10px] text-slate-400">
+                          {s.username}@{s.host}
+                        </div>
+                      </div>
+                      {s.folder_id && (
+                        <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                          {s.folder_id}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+
+                {filteredSessions.length === 0 && (
+                  <div className="py-6 text-center text-xs text-slate-500">
+                    No matching servers for &ldquo;{serverQuery}&rdquo;
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
         <input
           value={pathInput}
@@ -446,51 +627,6 @@ function CommanderPane({
           }}
           className="min-w-[130px] flex-1 rounded-md border border-slate-700/80 bg-slate-950 px-2.5 py-1 font-mono text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
         />
-
-        <select
-          value=""
-          onChange={(e) => {
-            if (e.target.value) void loadDir(e.target.value);
-          }}
-          className="rounded-md border border-slate-700/80 bg-slate-800 px-2 py-1 text-[11px] text-slate-200 focus:border-indigo-500 focus:outline-none"
-          title="Quick jump directory"
-        >
-          <option value="">Go to...</option>
-          {quickJumpPaths.map((q) => (
-            <option key={q.path} value={q.path}>
-              {q.label}
-            </option>
-          ))}
-        </select>
-
-        <button
-          type="button"
-          onClick={toggleFavorite}
-          title={isFavorite ? 'Remove from Favorites' : 'Save path to Favorites'}
-          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border transition-colors ${
-            isFavorite
-              ? 'border-amber-500/50 bg-amber-500/20 text-amber-300'
-              : 'border-slate-700 bg-slate-800 text-slate-400 hover:text-white'
-          }`}
-        >
-          <Star className={`h-3 w-3 ${isFavorite ? 'fill-amber-400' : ''}`} />
-        </button>
-
-        <select
-          value=""
-          onChange={(e) => {
-            if (e.target.value) void loadDir(e.target.value);
-          }}
-          className="rounded-md border border-slate-700/80 bg-slate-800 px-2 py-1 text-[11px] text-slate-200 focus:border-indigo-500 focus:outline-none"
-          title="Bookmarked directories"
-        >
-          <option value="">Favorites...</option>
-          {favorites.map((fav) => (
-            <option key={fav} value={fav}>
-              {fav}
-            </option>
-          ))}
-        </select>
 
         <button
           type="button"
@@ -550,15 +686,17 @@ function CommanderPane({
         </label>
       </div>
 
-      {(error || busyMsg) && (
+      {(error || busyMsg || statusMsg) && (
         <div
           className={`flex items-center justify-between px-3 py-1.5 text-[11px] border-b ${
             error
               ? 'border-rose-500/30 bg-rose-500/10 text-rose-300'
-              : 'border-cyan-500/30 bg-cyan-500/10 text-cyan-200'
+              : busyMsg
+              ? 'border-cyan-500/30 bg-cyan-500/10 text-cyan-200'
+              : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
           }`}
         >
-          <span className="truncate">{error || busyMsg}</span>
+          <span className="truncate">{error || busyMsg || statusMsg}</span>
           {error && (
             <button
               type="button"
@@ -646,16 +784,87 @@ function CommanderPane({
 
       {/* Bottom Action Controls */}
       <div className="border-t border-slate-800 bg-slate-900 p-2.5 space-y-2">
+        {confirmDeleteEntry && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1.5 text-xs">
+            <span className="text-rose-200 truncate">
+              Delete <span className="font-mono font-semibold text-white">{confirmDeleteEntry.name}</span>?
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => void executeConfirmedDelete()}
+                className="rounded-md bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-500"
+              >
+                Confirm Delete
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteEntry(null)}
+                className="rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-300 hover:text-white"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
+        {mkdirPromptOpen && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void createFolderByName(mkdirPromptName);
+            }}
+            className="flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1.5"
+          >
+            <input
+              autoFocus
+              value={mkdirPromptName}
+              onChange={(e) => setMkdirPromptName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setMkdirPromptOpen(false);
+              }}
+              placeholder="New folder name..."
+              className="min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
+            />
+            <button
+              type="submit"
+              className="rounded-md bg-cyan-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-cyan-500"
+            >
+              Create
+            </button>
+            <button
+              type="button"
+              onClick={() => setMkdirPromptOpen(false)}
+              className="rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-300 hover:text-white"
+            >
+              Cancel
+            </button>
+          </form>
+        )}
+
         <div className="grid grid-cols-2 gap-2">
           <input
+            ref={nameInputRef}
             value={nameInput}
             onChange={(e) => setNameInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void handleRename();
+              }
+            }}
             placeholder="Name / new name"
             className="rounded-md border border-slate-700/80 bg-slate-950 px-2.5 py-1 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
           />
           <input
             value={permsInput}
             onChange={(e) => setPermsInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void handleEditPermissions();
+              }
+            }}
             placeholder="Perms (e.g. 755)"
             className="rounded-md border border-slate-700/80 bg-slate-950 px-2.5 py-1 font-mono text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
           />
@@ -671,14 +880,16 @@ function CommanderPane({
           </button>
           <button
             type="button"
-            onClick={() => void loadDir(cwd)}
+            onClick={() => {
+              void loadDir(cwd).then(() => flashStatus('Refreshed'));
+            }}
             className="rounded-md border border-slate-700/80 bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
           >
             Refresh
           </button>
           <button
             type="button"
-            onClick={() => void handleDelete()}
+            onClick={() => handleDelete()}
             className="rounded-md border border-slate-700/80 bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:border-rose-500/50 hover:text-rose-300"
           >
             Delete
@@ -705,13 +916,14 @@ function CommanderPane({
             Show Size
           </button>
 
-          {side === 'remote' && selectedEntry && !selectedEntry.is_dir && (
-            <a
-              href={api.sftpFileDownloadUrl(targetSessionId, selectedEntry.path)}
+          {selectedEntry && !selectedEntry.is_dir && (
+            <button
+              type="button"
+              onClick={() => void handleDownloadSelected()}
               className="rounded-md border border-slate-700/80 bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
             >
               Download
-            </a>
+            </button>
           )}
 
           <button
@@ -769,8 +981,6 @@ export function SftpCommanderModal({
   const [rightSessionId, setRightSessionId] = useState<string>(() =>
     isLocalOrigin ? (sessions[0]?.id || '__host__') : sessionId
   );
-  const isLeftLocal = leftSessionId === '__host__' || leftSessionId === '__local__';
-  const isRightLocal = rightSessionId === '__host__' || rightSessionId === '__local__';
 
 
   const handleOpenEditor = async (targetSessId: string, entry: RemoteEntry) => {
@@ -851,26 +1061,6 @@ export function SftpCommanderModal({
           sessions={sessions}
           targetSessionId={leftSessionId}
           onSelectSessionId={setLeftSessionId}
-          quickJumpPaths={
-            isLeftLocal
-              ? [
-                  { label: 'Home (~)', path: '.' },
-                  { label: 'Desktop', path: 'Desktop' },
-                  { label: 'Documents', path: 'Documents' },
-                  { label: 'Downloads', path: 'Downloads' },
-                  { label: '/tmp', path: '/tmp' },
-                  { label: '/', path: '/' },
-                ]
-              : [
-                  { label: 'Home (~)', path: '.' },
-                  { label: '/etc', path: '/etc' },
-                  { label: '/var/log', path: '/var/log' },
-                  { label: '/opt', path: '/opt' },
-                  { label: '/tmp', path: '/tmp' },
-                  { label: '/', path: '/' },
-                ]
-          }
-          favoritesStorageKey={isLeftLocal ? LOCAL_FAV_KEY : `nedshell_sftp_favs_${leftSessionId}`}
           cwd={localCwd}
           onCwdChange={setLocalCwd}
           otherPaneCwd={remoteCwd}
@@ -891,26 +1081,6 @@ export function SftpCommanderModal({
           sessions={sessions}
           targetSessionId={rightSessionId}
           onSelectSessionId={setRightSessionId}
-          quickJumpPaths={
-            isRightLocal
-              ? [
-                  { label: 'Home (~)', path: '.' },
-                  { label: 'Desktop', path: 'Desktop' },
-                  { label: 'Documents', path: 'Documents' },
-                  { label: 'Downloads', path: 'Downloads' },
-                  { label: '/tmp', path: '/tmp' },
-                  { label: '/', path: '/' },
-                ]
-              : [
-                  { label: 'Home (~)', path: '.' },
-                  { label: '/etc', path: '/etc' },
-                  { label: '/var/log', path: '/var/log' },
-                  { label: '/opt', path: '/opt' },
-                  { label: '/tmp', path: '/tmp' },
-                  { label: '/', path: '/' },
-                ]
-          }
-          favoritesStorageKey={isRightLocal ? LOCAL_FAV_KEY : REMOTE_FAV_KEY}
           cwd={remoteCwd}
           onCwdChange={setRemoteCwd}
           otherPaneCwd={localCwd}

@@ -269,49 +269,49 @@ export const api = {
 
   sftpList: (sessionId: string, dir = '') =>
     request<{ cwd: string; entries: FileEntry[] }>(
-      `/api/sftp/${sessionId}/list?path=${encodeURIComponent(dir)}`
+      `/api/sftp/${encodeURIComponent(sessionId)}/list?path=${encodeURIComponent(dir)}`
     ),
 
   sftpDownloadUrl: (sessionId: string, remotePath: string) =>
-    `/api/sftp/${sessionId}/download?path=${encodeURIComponent(remotePath)}`,
+    `/api/sftp/${encodeURIComponent(sessionId)}/download?path=${encodeURIComponent(remotePath)}`,
 
   sftpUpload: async (sessionId: string, targetDir: string, file: File) => {
     const form = new FormData();
     form.append('file', file);
     return request<{ uploaded: string }>(
-      `/api/sftp/${sessionId}/upload?path=${encodeURIComponent(targetDir)}`,
+      `/api/sftp/${encodeURIComponent(sessionId)}/upload?path=${encodeURIComponent(targetDir)}`,
       { method: 'POST', body: form }
     );
   },
 
   sftpRead: (sessionId: string, remotePath: string) =>
     request<{ path: string; content: string; mode: string }>(
-      `/api/sftp/${sessionId}/read?path=${encodeURIComponent(remotePath)}`
+      `/api/sftp/${encodeURIComponent(sessionId)}/read?path=${encodeURIComponent(remotePath)}`
     ),
 
   sftpWrite: (sessionId: string, remotePath: string, content: string) =>
-    request<{ saved: string }>(`/api/sftp/${sessionId}/write`, {
+    request<{ saved: string }>(`/api/sftp/${encodeURIComponent(sessionId)}/write`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: remotePath, content }),
     }),
 
   sftpMkdir: (sessionId: string, remotePath: string) =>
-    request<{ created: string }>(`/api/sftp/${sessionId}/mkdir`, {
+    request<{ created: string }>(`/api/sftp/${encodeURIComponent(sessionId)}/mkdir`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: remotePath }),
     }),
 
   sftpRename: (sessionId: string, oldPath: string, newPath: string) =>
-    request<{ renamed: string }>(`/api/sftp/${sessionId}/rename`, {
+    request<{ renamed: string }>(`/api/sftp/${encodeURIComponent(sessionId)}/rename`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ old_path: oldPath, new_path: newPath }),
     }),
 
   sftpChmod: (sessionId: string, remotePath: string, mode: string) =>
-    request<{ path: string; mode: string }>(`/api/sftp/${sessionId}/chmod`, {
+    request<{ path: string; mode: string }>(`/api/sftp/${encodeURIComponent(sessionId)}/chmod`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: remotePath, mode }),
@@ -319,7 +319,7 @@ export const api = {
 
   sftpDelete: (sessionId: string, remotePath: string) =>
     request<{ deleted: string }>(
-      `/api/sftp/${sessionId}/entry?path=${encodeURIComponent(remotePath)}`,
+      `/api/sftp/${encodeURIComponent(sessionId)}/entry?path=${encodeURIComponent(remotePath)}`,
       { method: 'DELETE' }
     ),
   getTelemetry: (sessionId: string) =>
@@ -471,4 +471,22 @@ export const api = {
     });
     if (!res.ok) throw new Error(await res.text());
   },
+
+  checkForUpdate: () =>
+    request<{
+      current_version: string;
+      latest_version: string;
+      tag_name: string;
+      html_url: string;
+      update_available: boolean;
+    }>('/api/update/check'),
+
+  applyUpdate: () =>
+    request<{
+      ok: boolean;
+      tag_name: string;
+      html_url: string;
+      asset_name?: string;
+      download_path?: string;
+    }>('/api/update/apply', { method: 'POST' }),
 };

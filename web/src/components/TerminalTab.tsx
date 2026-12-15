@@ -1187,7 +1187,7 @@ return () => window.removeEventListener("keydown", onKey);
           </div>
         )}
 
-        <div ref={containerRef} className="flex-1 min-h-0 min-w-0 p-2" />
+        <div ref={containerRef} className="flex-1 min-h-0 min-w-0 px-2.5 pt-2 pb-3 box-border" />
 
         {/* Live Host Health Footer Bar (Themed & Resizable) */}
         {telemetryEnabled && (() => {

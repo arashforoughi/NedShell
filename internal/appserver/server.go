@@ -1453,6 +1453,130 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 	})
 
 	// --- Activity & Connection Audit Log ---
+
+	const currentAppVersion = "0.8.6"
+	const releaseRepo = "arashforoughi/NedShell"
+
+	type ghReleaseAsset struct {
+		Name               string `json:"name"`
+		BrowserDownloadURL string `json:"browser_download_url"`
+	}
+	type ghReleaseInfo struct {
+		TagName string           `json:"tag_name"`
+		Name    string           `json:"name"`
+		HTMLURL string           `json:"html_url"`
+		Assets  []ghReleaseAsset `json:"assets"`
+	}
+
+	fetchLatestRelease := func(ctx context.Context) (*ghReleaseInfo, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/"+releaseRepo+"/releases/latest", nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("User-Agent", "NedShell/"+currentAppVersion)
+		client := &http.Client{Timeout: 12 * time.Second}
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("GitHub release check returned HTTP %d", resp.StatusCode)
+		}
+		var rel ghReleaseInfo
+		if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+			return nil, err
+		}
+		return &rel, nil
+	}
+
+	normVer := func(v string) string {
+		return strings.TrimPrefix(strings.TrimSpace(v), "v")
+	}
+
+	mux.HandleFunc("GET /api/update/check", func(w http.ResponseWriter, r *http.Request) {
+		rel, err := fetchLatestRelease(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		latestVer := normVer(rel.TagName)
+		if latestVer == "" {
+			latestVer = normVer(rel.Name)
+		}
+		updateAvail := latestVer != "" && latestVer != normVer(currentAppVersion)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"current_version":  normVer(currentAppVersion),
+			"latest_version":   latestVer,
+			"tag_name":         rel.TagName,
+			"html_url":         rel.HTMLURL,
+			"update_available": updateAvail,
+		})
+	})
+
+	mux.HandleFunc("POST /api/update/apply", func(w http.ResponseWriter, r *http.Request) {
+		rel, err := fetchLatestRelease(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		var chosenAsset *ghReleaseAsset
+		for i := range rel.Assets {
+			nameLower := strings.ToLower(rel.Assets[i].Name)
+			if runtime.GOOS == "darwin" && (strings.Contains(nameLower, "darwin") || strings.Contains(nameLower, "mac") || strings.HasSuffix(nameLower, ".zip") || strings.HasSuffix(nameLower, ".dmg")) {
+				chosenAsset = &rel.Assets[i]
+				break
+			}
+			if runtime.GOOS == "linux" && (strings.Contains(nameLower, "linux") || strings.HasSuffix(nameLower, ".tar.gz") || strings.HasSuffix(nameLower, ".rpm") || strings.HasSuffix(nameLower, ".deb")) {
+				chosenAsset = &rel.Assets[i]
+				break
+			}
+		}
+		if chosenAsset == nil && len(rel.Assets) > 0 {
+			chosenAsset = &rel.Assets[0]
+		}
+
+		var downloadPath string
+		if chosenAsset != nil && chosenAsset.BrowserDownloadURL != "" {
+			dlReq, dlErr := http.NewRequestWithContext(r.Context(), http.MethodGet, chosenAsset.BrowserDownloadURL, nil)
+			if dlErr == nil {
+				dlReq.Header.Set("User-Agent", "NedShell/"+currentAppVersion)
+				dlClient := &http.Client{Timeout: 60 * time.Second}
+				if dlResp, respErr := dlClient.Do(dlReq); respErr == nil {
+					defer dlResp.Body.Close()
+					if dlResp.StatusCode == http.StatusOK {
+						safeName := filepath.Base(chosenAsset.Name)
+						tmpFile := filepath.Join(os.TempDir(), "nedshell-update-"+safeName)
+						if f, createErr := os.Create(tmpFile); createErr == nil {
+							_, _ = io.Copy(f, dlResp.Body)
+							_ = f.Close()
+							downloadPath = tmpFile
+						}
+					}
+				}
+			}
+		}
+
+		if runtime.GOOS == "darwin" {
+			_ = exec.Command("open", rel.HTMLURL).Start()
+		} else if runtime.GOOS == "linux" {
+			_ = exec.Command("xdg-open", rel.HTMLURL).Start()
+		}
+
+		assetName := ""
+		if chosenAsset != nil {
+			assetName = chosenAsset.Name
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":            true,
+			"tag_name":      rel.TagName,
+			"html_url":      rel.HTMLURL,
+			"asset_name":    assetName,
+			"download_path": downloadPath,
+		})
+	})
+
 	mux.HandleFunc("GET /api/audit", func(w http.ResponseWriter, r *http.Request) {
 		category := r.URL.Query().Get("category")
 		q := r.URL.Query().Get("q")
