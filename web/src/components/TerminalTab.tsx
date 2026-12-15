@@ -283,6 +283,13 @@ return () => window.removeEventListener("keydown", onKey);
       }
     }, [settings.telemetryHeight]);
 
+    useEffect(() => {
+      const id = window.setTimeout(() => {
+        window.dispatchEvent(new Event('resize'));
+      }, 20);
+      return () => window.clearTimeout(id);
+    }, [telemetryBarHeight, telemetryEnabled]);
+
     const startTelemetryResize = (e: React.MouseEvent) => {
       e.preventDefault();
       e.stopPropagation();
