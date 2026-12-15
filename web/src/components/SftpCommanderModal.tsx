@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } fro
 import { useEscapeKey } from '../hooks/usePanelDismiss';
 import {
   ArrowLeftRight,
+  ArrowRightLeft,
   ArrowUp,
   FileText,
   Folder,
@@ -101,9 +102,9 @@ function splitBreadcrumbs(cwd: string): Array<{ label: string; path: string }> {
 
 interface CommanderPaneProps {
   side: 'local' | 'remote';
-  titleLabel: string;
-  subtitleLabel?: string;
+  sessions: Session[];
   targetSessionId: string;
+  onSelectSessionId: (nextId: string) => void;
   quickJumpPaths: Array<{ label: string; path: string }>;
   favoritesStorageKey: string;
   cwd: string;
@@ -120,9 +121,9 @@ interface CommanderPaneProps {
 
 function CommanderPane({
   side,
-  titleLabel,
-  subtitleLabel,
+  sessions,
   targetSessionId,
+  onSelectSessionId,
   quickJumpPaths,
   favoritesStorageKey,
   cwd,
@@ -151,6 +152,9 @@ function CommanderPane({
   const [permsInput, setPermsInput] = useState('');
 
   const [favorites, setFavorites] = useState<string[]>(() => loadFavorites(favoritesStorageKey));
+  useEffect(() => {
+    setFavorites(loadFavorites(favoritesStorageKey));
+  }, [favoritesStorageKey]);
   const [dropHighlight, setDropHighlight] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -367,7 +371,7 @@ function CommanderPane({
     setDropHighlight(false);
 
     if (draggedItem && draggedItem.side !== side) {
-      const srcSess = draggedItem.side === 'local' ? '__host__' : otherSessionId;
+      const srcSess = otherSessionId;
       setError('');
       setBusyMsg(`Transferring ${draggedItem.entry.name}...`);
       try {
@@ -411,25 +415,28 @@ function CommanderPane({
         <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center bg-slate-950/85 backdrop-blur-[1px]">
           <UploadCloud className="h-9 w-9 text-cyan-400 mb-1.5 animate-bounce" />
           <p className="text-xs font-semibold text-white">
-            Drop to copy into {titleLabel} ({cwd})
+            Drop to transfer into {side === 'local' ? 'Left Pane' : 'Right Pane'} ({cwd})
           </p>
         </div>
       )}
 
-      {/* Pane Header Bar */}
+      {/* Pane Header Bar (Server Selector directly at top of pane) */}
       <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800 bg-slate-900 px-3 py-2">
-        <div className="flex items-center gap-1.5 shrink-0 mr-1">
-          <span
-            className={`text-xs font-semibold ${
-              side === 'local' ? 'text-cyan-300' : 'text-sky-300'
-            }`}
-          >
-            {titleLabel}
-          </span>
-          {subtitleLabel && (
-            <span className="font-mono text-[11px] text-slate-400">— {subtitleLabel}</span>
-          )}
-        </div>
+        <select
+          value={targetSessionId}
+          onChange={(e) => onSelectSessionId(e.target.value)}
+          title={side === 'local' ? 'Select Left Endpoint' : 'Select Right Endpoint'}
+          className={`max-w-[220px] shrink-0 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-semibold focus:border-indigo-500 focus:outline-none ${
+            side === 'local' ? 'text-cyan-300' : 'text-sky-300'
+          }`}
+        >
+          <option value="__host__">Localhost (This Machine)</option>
+          {sessions.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name} ({s.username}@{s.host})
+            </option>
+          ))}
+        </select>
 
         <input
           value={pathInput}
@@ -437,7 +444,7 @@ function CommanderPane({
           onKeyDown={(e) => {
             if (e.key === 'Enter') void loadDir(pathInput);
           }}
-          className="min-w-[140px] flex-1 rounded-md border border-slate-700/80 bg-slate-950 px-2.5 py-1 font-mono text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
+          className="min-w-[130px] flex-1 rounded-md border border-slate-700/80 bg-slate-950 px-2.5 py-1 font-mono text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
         />
 
         <select
@@ -712,13 +719,13 @@ function CommanderPane({
             onClick={() => void handleTransferToOtherPane()}
             title={
               side === 'local'
-                ? 'Copy selected Local item to Remote pane'
-                : 'Copy selected Remote item to Local pane'
+                ? 'Transfer selected item to Right pane'
+                : 'Transfer selected item to Left pane'
             }
             className="ml-auto inline-flex items-center gap-1 rounded-md border border-indigo-500/40 bg-indigo-500/20 px-2.5 py-1 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/30"
           >
             <ArrowLeftRight className="h-3 w-3" />
-            <span>{side === 'local' ? 'Send →' : '← Pull'}</span>
+            <span>{side === 'local' ? 'Send →' : '← Send'}</span>
           </button>
 
           <input
@@ -758,13 +765,12 @@ export function SftpCommanderModal({
   useEscapeKey(onClose, !editorTarget);
 
   const isLocalOrigin = sessionId === '__local__' || sessionId === '__host__';
+  const [leftSessionId, setLeftSessionId] = useState<string>('__host__');
   const [rightSessionId, setRightSessionId] = useState<string>(() =>
-    isLocalOrigin ? (sessions[0]?.id || '__local__') : sessionId
+    isLocalOrigin ? (sessions[0]?.id || '__host__') : sessionId
   );
-  const activeRemoteSession = useMemo(
-    () => sessions.find((s) => s.id === rightSessionId),
-    [sessions, rightSessionId]
-  );
+  const isLeftLocal = leftSessionId === '__host__' || leftSessionId === '__local__';
+  const isRightLocal = rightSessionId === '__host__' || rightSessionId === '__local__';
 
 
   const handleOpenEditor = async (targetSessId: string, entry: RemoteEntry) => {
@@ -791,31 +797,33 @@ export function SftpCommanderModal({
         onMouseDown={(e) => e.stopPropagation()}
         className="flex h-full w-full flex-col rounded-2xl border border-slate-700/90 bg-slate-950 text-slate-100 shadow-2xl overflow-hidden"
       >
-      {/* Top Commander Header: DEVICE + RECENT pills + Side Panel + Close */}
+      {/* Top Commander Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900 px-4 py-2.5">
         <div className="flex items-center gap-2">
-          <HardDrive className="h-4 w-4 text-sky-400" />
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            DEVICE:
+          <HardDrive className="h-4 w-4 text-sky-400 shrink-0" />
+          <span className="text-xs font-semibold uppercase tracking-wider text-slate-200">
+            Dual-Pane SFTP Commander
           </span>
-          <select
-            value={rightSessionId}
-            onChange={(e) => setRightSessionId(e.target.value)}
-            className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-semibold text-white focus:border-indigo-500 focus:outline-none"
-          >
-            <option value="__local__">Localhost</option>
-            {sessions.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name} ({s.username}@{s.host})
-              </option>
-            ))}
-          </select>
-          <span className="hidden xl:inline text-[11px] text-slate-400 ml-2">
-            (Drag &amp; drop between Local and Remote panes, or double-click files to edit)
+          <span className="hidden md:inline text-[11px] text-slate-400">
+            · Select Localhost or any SSH server at the top of each pane to transfer files
           </span>
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              const prevLeft = leftSessionId;
+              setLeftSessionId(rightSessionId);
+              setRightSessionId(prevLeft);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-indigo-500/60 hover:text-white transition-colors"
+            title="Swap Left and Right servers"
+          >
+            <ArrowRightLeft className="h-3.5 w-3.5 text-cyan-400" />
+            <span>Swap Panes</span>
+          </button>
+
           <button
             type="button"
             onClick={onDockToDrawer}
@@ -836,21 +844,33 @@ export function SftpCommanderModal({
         </div>
       </div>
 
-      {/* Dual-Pane Workspace: Local (Left) <-> Remote (Right) */}
+      {/* Dual-Pane Workspace: Left Endpoint <-> Right Endpoint */}
       <div className="flex-1 grid grid-cols-1 lg:grid-cols-2 gap-3 p-3 min-h-0 overflow-hidden bg-slate-950">
         <CommanderPane
           side="local"
-          titleLabel="Local"
-          targetSessionId="__host__"
-          quickJumpPaths={[
-            { label: 'Home (~)', path: '.' },
-            { label: 'Desktop', path: 'Desktop' },
-            { label: 'Documents', path: 'Documents' },
-            { label: 'Downloads', path: 'Downloads' },
-            { label: '/tmp', path: '/tmp' },
-            { label: '/', path: '/' },
-          ]}
-          favoritesStorageKey={LOCAL_FAV_KEY}
+          sessions={sessions}
+          targetSessionId={leftSessionId}
+          onSelectSessionId={setLeftSessionId}
+          quickJumpPaths={
+            isLeftLocal
+              ? [
+                  { label: 'Home (~)', path: '.' },
+                  { label: 'Desktop', path: 'Desktop' },
+                  { label: 'Documents', path: 'Documents' },
+                  { label: 'Downloads', path: 'Downloads' },
+                  { label: '/tmp', path: '/tmp' },
+                  { label: '/', path: '/' },
+                ]
+              : [
+                  { label: 'Home (~)', path: '.' },
+                  { label: '/etc', path: '/etc' },
+                  { label: '/var/log', path: '/var/log' },
+                  { label: '/opt', path: '/opt' },
+                  { label: '/tmp', path: '/tmp' },
+                  { label: '/', path: '/' },
+                ]
+          }
+          favoritesStorageKey={isLeftLocal ? LOCAL_FAV_KEY : `nedshell_sftp_favs_${leftSessionId}`}
           cwd={localCwd}
           onCwdChange={setLocalCwd}
           otherPaneCwd={remoteCwd}
@@ -868,22 +888,33 @@ export function SftpCommanderModal({
 
         <CommanderPane
           side="remote"
-          titleLabel="Remote"
-          subtitleLabel={activeRemoteSession?.host}
+          sessions={sessions}
           targetSessionId={rightSessionId}
-          quickJumpPaths={[
-            { label: 'Home (~)', path: '.' },
-            { label: '/etc', path: '/etc' },
-            { label: '/var/log', path: '/var/log' },
-            { label: '/opt', path: '/opt' },
-            { label: '/tmp', path: '/tmp' },
-            { label: '/', path: '/' },
-          ]}
-          favoritesStorageKey={REMOTE_FAV_KEY}
+          onSelectSessionId={setRightSessionId}
+          quickJumpPaths={
+            isRightLocal
+              ? [
+                  { label: 'Home (~)', path: '.' },
+                  { label: 'Desktop', path: 'Desktop' },
+                  { label: 'Documents', path: 'Documents' },
+                  { label: 'Downloads', path: 'Downloads' },
+                  { label: '/tmp', path: '/tmp' },
+                  { label: '/', path: '/' },
+                ]
+              : [
+                  { label: 'Home (~)', path: '.' },
+                  { label: '/etc', path: '/etc' },
+                  { label: '/var/log', path: '/var/log' },
+                  { label: '/opt', path: '/opt' },
+                  { label: '/tmp', path: '/tmp' },
+                  { label: '/', path: '/' },
+                ]
+          }
+          favoritesStorageKey={isRightLocal ? LOCAL_FAV_KEY : REMOTE_FAV_KEY}
           cwd={remoteCwd}
           onCwdChange={setRemoteCwd}
           otherPaneCwd={localCwd}
-          otherSessionId="__host__"
+          otherSessionId={leftSessionId}
           draggedItem={draggedItem}
           onStartDrag={setDraggedItem}
           onEndDrag={() => setDraggedItem(null)}

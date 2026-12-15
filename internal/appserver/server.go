@@ -177,6 +177,7 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 			"auth_user":         proxyUser,
 			"proxy_logout_url":  proxyAuth.LogoutURL(),
 			"initialized":       store.IsInitialized(),
+			"pin_enabled":       store.HasPIN(),
 			"unlocked":          unlocked,
 			"sync_enabled":      storageMgr.IsSyncEnabled(),
 			"sync_provider":     storageMgr.GetPublicConfig().Provider,
@@ -263,14 +264,29 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 	mux.HandleFunc("POST /api/vault/unlock", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			MasterPassword string `json:"master_password"`
+			PIN            string `json:"pin"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
 		wasInit := store.IsInitialized()
-		if err := store.Unlock(req.MasterPassword); err != nil {
-			writeErr(w, http.StatusUnauthorized, err)
+		var unlockErr error
+		if !wasInit && strings.TrimSpace(req.MasterPassword) != "" {
+			unlockErr = store.Unlock(req.MasterPassword)
+			if unlockErr == nil && strings.TrimSpace(req.PIN) != "" {
+				if pinErr := store.SetPIN(req.PIN); pinErr != nil {
+					writeErr(w, http.StatusBadRequest, pinErr)
+					return
+				}
+			}
+		} else if strings.TrimSpace(req.PIN) != "" {
+			unlockErr = store.UnlockWithPIN(req.PIN)
+		} else {
+			unlockErr = store.Unlock(req.MasterPassword)
+		}
+		if unlockErr != nil {
+			writeErr(w, http.StatusUnauthorized, unlockErr)
 			return
 		}
 		if !wasInit {
@@ -286,6 +302,50 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 	mux.HandleFunc("POST /api/vault/lock", func(w http.ResponseWriter, r *http.Request) {
 		store.Lock()
 		writeJSON(w, http.StatusOK, map[string]bool{"unlocked": false})
+	})
+
+
+	mux.HandleFunc("POST /api/vault/password", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			CurrentPassword string `json:"current_password"`
+			NewPassword     string `json:"new_password"`
+			PIN             string `json:"pin"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		hadPIN := store.HasPIN()
+		if err := store.ChangeMasterPassword(req.CurrentPassword, req.NewPassword); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if strings.TrimSpace(req.PIN) != "" {
+			if err := store.SetPIN(req.PIN); err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+		} else if hadPIN {
+			// Clear old PIN wrapped with old password unless a new PIN was provided
+			_ = store.SetPIN("")
+		}
+		autoPush("chore(vault): rotate master password")
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "pin_enabled": store.HasPIN()})
+	})
+
+	mux.HandleFunc("POST /api/vault/pin", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			PIN string `json:"pin"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := store.SetPIN(req.PIN); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"pin_enabled": store.HasPIN()})
 	})
 
 	// --- Sessions CRUD ---

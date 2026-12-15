@@ -77,6 +77,7 @@ export interface VaultStatus {
   authenticated: boolean;
   initialized: boolean;
   unlocked: boolean;
+  pin_enabled?: boolean;
   sync_enabled: boolean;
   sync_provider?: 'local' | 'git' | 's3' | 'gdrive';
   auto_lock_minutes: number;

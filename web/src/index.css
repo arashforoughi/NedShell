@@ -145,6 +145,35 @@
   color: #0f172a;
 }
 
+
+/* Linux WebKitGTK native select theme fix */
+:root {
+  color-scheme: dark;
+}
+:root[data-app-theme="daylight-light"] {
+  color-scheme: light;
+}
+select {
+  color-scheme: dark;
+  background-color: var(--color-slate-950);
+  color: var(--color-slate-100);
+}
+select option,
+select optgroup {
+  background-color: #0f172a;
+  color: #f1f5f9;
+}
+:root[data-app-theme="daylight-light"] select {
+  color-scheme: light;
+  background-color: #ffffff;
+  color: #0f172a;
+}
+:root[data-app-theme="daylight-light"] select option,
+:root[data-app-theme="daylight-light"] select optgroup {
+  background-color: #ffffff;
+  color: #0f172a;
+}
+
 html, body, #root {
   height: 100%;
   margin: 0;

@@ -100,6 +100,99 @@ func (s *Store) Touch() {
 
 func (s *Store) sessionsPath() string { return filepath.Join(s.dataDir, "sessions.json") }
 func (s *Store) vaultPath() string    { return filepath.Join(s.dataDir, "vault.enc") }
+func (s *Store) pinPath() string      { return filepath.Join(s.dataDir, "vault.pin") }
+func (s *Store) pinFailsPath() string { return filepath.Join(s.dataDir, "vault.pin.fails") }
+
+func (s *Store) HasPIN() bool {
+	if !s.IsInitialized() {
+		return false
+	}
+	_, err := os.Stat(s.pinPath())
+	return err == nil
+}
+
+
+func (s *Store) ChangeMasterPassword(currentPassword, newPassword string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if !s.unlocked {
+		return ErrVaultLocked
+	}
+	if strings.TrimSpace(newPassword) == "" {
+		return errors.New("new master password cannot be empty")
+	}
+	if len(newPassword) < 4 {
+		return errors.New("new master password must be at least 4 characters")
+	}
+	if currentPassword != s.masterPassword {
+		return errors.New("current master password is incorrect")
+	}
+
+	oldMaster := s.masterPassword
+	s.masterPassword = newPassword
+	if err := s.saveVaultLocked(); err != nil {
+		s.masterPassword = oldMaster
+		return err
+	}
+	s.lastActivity = time.Now()
+	return nil
+}
+
+func (s *Store) SetPIN(pin string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if !s.unlocked || s.masterPassword == "" {
+		return ErrVaultLocked
+	}
+	trimmed := strings.TrimSpace(pin)
+	if trimmed == "" {
+		_ = os.Remove(s.pinPath())
+		_ = os.Remove(s.pinFailsPath())
+		return nil
+	}
+	if len(trimmed) < 4 || len(trimmed) > 12 {
+		return errors.New("PIN must be between 4 and 12 characters")
+	}
+	enc, err := Encrypt([]byte(s.masterPassword), "nedshell-pin-v1:"+trimmed)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(s.pinPath(), enc, 0600); err != nil {
+		return err
+	}
+	_ = os.Remove(s.pinFailsPath())
+	return nil
+}
+
+func (s *Store) UnlockWithPIN(pin string) error {
+	trimmed := strings.TrimSpace(pin)
+	if trimmed == "" {
+		return errors.New("PIN cannot be empty")
+	}
+	blob, err := os.ReadFile(s.pinPath())
+	if err != nil {
+		return errors.New("PIN unlock is not configured; enter Master Password")
+	}
+	masterBytes, err := Decrypt(blob, "nedshell-pin-v1:"+trimmed)
+	if err != nil {
+		fails := 1
+		if raw, rErr := os.ReadFile(s.pinFailsPath()); rErr == nil {
+			_, _ = fmt.Sscanf(strings.TrimSpace(string(raw)), "%d", &fails)
+			fails++
+		}
+		if fails >= 5 {
+			_ = os.Remove(s.pinPath())
+			_ = os.Remove(s.pinFailsPath())
+			return errors.New("too many failed PIN attempts — PIN cleared, please unlock with Master Password")
+		}
+		_ = os.WriteFile(s.pinFailsPath(), []byte(fmt.Sprintf("%d", fails)), 0600)
+		return fmt.Errorf("invalid PIN (%d/5 attempts)", fails)
+	}
+	_ = os.Remove(s.pinFailsPath())
+	return s.Unlock(string(masterBytes))
+}
 
 func (s *Store) IsInitialized() bool {
 	_, err := os.Stat(s.vaultPath())

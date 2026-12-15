@@ -12,6 +12,7 @@ export type ShortcutActionId =
   | 'terminalCopy'
   | 'terminalPaste'
   | 'clipboardHistory'
+  | 'deleteWordBackward'
   | 'fontZoomIn'
   | 'fontZoomOut'
   | 'fontZoomReset'
@@ -147,6 +148,14 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
     meta: false,
     code: 'KeyV',
     label: 'Alt + V',
+  },
+  deleteWordBackward: {
+    ctrl: false,
+    shift: false,
+    alt: true,
+    meta: false,
+    code: 'KeyW',
+    label: 'Alt + W',
   },
   fontZoomIn: {
     ctrl: true,
@@ -294,6 +303,12 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     category: 'Terminal',
     title: 'Clipboard History',
     description: 'Open recent clipboard entries and paste any previous item',
+  },
+  {
+    id: 'deleteWordBackward',
+    category: 'Terminal',
+    title: 'Delete Word Backward',
+    description: 'Delete the word before the cursor in the active terminal',
   },
   {
     id: 'fontZoomIn',
@@ -464,6 +479,18 @@ export function loadShortcuts(): ShortcutMap {
         merged.closeTab = { ...DEFAULT_SHORTCUTS.closeTab };
         migrated = true;
       }
+    }
+
+    // Prevent bare letter/digit fullscreen bindings (e.g. KeyF) from exiting fullscreen while typing
+    const fsBind = merged.toggleFullscreen;
+    if (
+      !fsBind.ctrl &&
+      !fsBind.alt &&
+      !fsBind.meta &&
+      (/^Key[A-Z]$/.test(fsBind.code) || /^Digit[0-9]$/.test(fsBind.code))
+    ) {
+      merged.toggleFullscreen = { ...DEFAULT_SHORTCUTS.toggleFullscreen };
+      migrated = true;
     }
 
     if (migrated) {

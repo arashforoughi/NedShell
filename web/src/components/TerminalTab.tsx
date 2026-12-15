@@ -33,7 +33,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import { api } from '../api';
 import { recordLocalClipboardHistory } from './ClipboardHistoryModal';
-import { TERMINAL_THEMES,
+import { TELEMETRY_THEMES, TERMINAL_THEMES,
   resolveTerminalFontFamily, type TerminalSettings } from '../terminalConfig';
 import { loadShortcuts, loadTabJumpModifier, matchesShortcut, SHORTCUT_EVENT, type ShortcutMap, type TabJumpModifier } from '../shortcutConfig';
 import type { CredentialMeta, HostTelemetry } from '../types';
@@ -102,6 +102,51 @@ function formatUptime(secs: number): string {
   if (days > 0) return `${days}d ${hours}h`;
   if (hours > 0) return `${hours}h ${mins}m`;
   return `${mins}m`;
+}
+
+function gaugeFillColor(pct: number, kind: 'cpu' | 'ram' | 'disk'): string {
+  if (pct >= 90) return 'bg-rose-500';
+  if (pct >= 75) return kind === 'disk' ? 'bg-sky-400' : 'bg-amber-400';
+  if (kind === 'disk' && pct >= 55) return 'bg-sky-400';
+  return 'bg-emerald-400';
+}
+
+function renderTelemetryGauge(
+  pct: number,
+  kind: 'cpu' | 'ram' | 'disk',
+  style: 'bar' | 'segmented' | 'none',
+  trackClass: string,
+  heightPx: number
+) {
+  if (style === 'none') return null;
+  const clamped = Math.max(0, Math.min(100, Number.isFinite(pct) ? pct : 0));
+  const fillClass = gaugeFillColor(clamped, kind);
+  const barH = Math.max(6, Math.min(11, Math.round(heightPx * 0.28)));
+  if (style === 'segmented') {
+    const activeBlocks = Math.round(clamped / 10);
+    return (
+      <span className="inline-flex items-center gap-0.5 shrink-0">
+        {Array.from({ length: 10 }).map((_, idx) => (
+          <span
+            key={idx}
+            style={{ height: `${barH}px` }}
+            className={`w-1 rounded-[1px] ${idx < activeBlocks ? fillClass : 'bg-slate-800'}`}
+          />
+        ))}
+      </span>
+    );
+  }
+  return (
+    <span
+      style={{ height: `${barH}px` }}
+      className={`inline-flex w-14 sm:w-16 shrink-0 overflow-hidden rounded-full ${trackClass}`}
+    >
+      <span
+        style={{ width: `${clamped}%` }}
+        className={`h-full rounded-full transition-all duration-300 ${fillClass}`}
+      />
+    </span>
+  );
 }
 
 function metricColor(pct: number): string {
@@ -221,6 +266,53 @@ return () => window.removeEventListener("keydown", onKey);
     const [disconnected, setDisconnected] = useState(false);
     const [attempt] = useState(0);
     const [telemetry, setTelemetry] = useState<HostTelemetry | null>(null);
+    const [telemetryBarHeight, setTelemetryBarHeight] = useState<number>(() => {
+      try {
+        const saved = localStorage.getItem('nedshell_telemetry_bar_height');
+        const parsed = saved ? Number(saved) : NaN;
+        if (Number.isFinite(parsed) && parsed >= 22 && parsed <= 52) return Math.round(parsed);
+      } catch {
+        // ignore storage errors
+      }
+      return settings.telemetryHeight || 26;
+    });
+
+    useEffect(() => {
+      if (settings.telemetryHeight && settings.telemetryHeight >= 22 && settings.telemetryHeight <= 52) {
+        setTelemetryBarHeight(settings.telemetryHeight);
+      }
+    }, [settings.telemetryHeight]);
+
+    const startTelemetryResize = (e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const startY = e.clientY;
+      const startH = telemetryBarHeight;
+      let latestH = startH;
+      const onMove = (ev: MouseEvent) => {
+        const delta = startY - ev.clientY;
+        latestH = Math.max(22, Math.min(52, Math.round(startH + delta)));
+        setTelemetryBarHeight(latestH);
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        try {
+          localStorage.setItem('nedshell_telemetry_bar_height', String(latestH));
+          const raw = localStorage.getItem('nedshell_terminal_settings');
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            parsed.telemetryHeight = latestH;
+            localStorage.setItem('nedshell_terminal_settings', JSON.stringify(parsed));
+          }
+        } catch {
+          // ignore storage errors
+        }
+        window.dispatchEvent(new Event('resize'));
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    };
 
     const [searchOpen, setSearchOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
@@ -557,8 +649,9 @@ return () => window.removeEventListener("keydown", onKey);
             ev.key === '=' ||
             ev.key === '-' ||
             ev.key === '_' ||
-            (ev.code === 'Digit0' && !ev.shiftKey) ||
-            (ev.code === 'Numpad0' && !ev.shiftKey)
+            ev.key === ')' ||
+            ev.code === 'Digit0' ||
+            ev.code === 'Numpad0'
           ) {
             return false;
           }
@@ -595,6 +688,18 @@ return () => window.removeEventListener("keydown", onKey);
         if (ev.type === 'keydown' && matchesShortcut(ev, sc.terminalPaste)) {
           ev.preventDefault();
           void pasteFromClipboard();
+          return false;
+        }
+        if (matchesShortcut(ev, sc.deleteWordBackward)) {
+          if (ev.type === 'keydown') {
+            ev.preventDefault();
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(encoderRef.current.encode('\x17'));
+            }
+            if (broadcastRef.current && !broadcastMutedRef.current && onBroadcastRef.current) {
+              onBroadcastRef.current('\x17');
+            }
+          }
           return false;
         }
         return true;
@@ -1077,88 +1182,104 @@ return () => window.removeEventListener("keydown", onKey);
 
         <div ref={containerRef} className="flex-1 min-h-0 min-w-0 p-2" />
 
-        {/* Live Host Health Footer Bar */}
-        {telemetryEnabled && (
-          <div
-            onClick={(e) => {
-              e.stopPropagation();
-              if (connected && !disconnected) fetchTelemetry();
-            }}
-            title="Live host telemetry (5s interval · click to refresh)"
-            className="flex h-6 shrink-0 items-center justify-between border-t border-slate-800/90 bg-slate-950/90 px-3 font-mono text-[11px] text-slate-400 select-none cursor-pointer hover:bg-slate-900/95"
-          >
-            {!connected || disconnected ? (
-              <span className="text-slate-500">Telemetry offline</span>
-            ) : !telemetry ? (
-              <span className="flex items-center gap-1.5 text-slate-500">
-                <Activity className="h-3 w-3 animate-pulse text-cyan-400" />
-                Probing host health...
-              </span>
-            ) : !telemetry.supported ? (
-              <span className="truncate text-slate-500">
-                Telemetry unavailable{telemetry.error ? `: ${telemetry.error}` : ''}
-              </span>
-            ) : (
-              <>
-                <div className="flex items-center gap-4 overflow-x-auto">
-                  <span className="flex items-center gap-1.5 shrink-0">
-                    <Cpu className="h-3 w-3 text-cyan-400" />
-                    <span className="text-slate-500">CPU</span>
-                    <span className={metricColor(telemetry.cpu_percent)}>
-                      {telemetry.load_1.toFixed(2)}
-                    </span>
-                    <span className="text-slate-500">
-                      ({Math.round(telemetry.cpu_percent)}% · {telemetry.cpu_cores}c)
-                    </span>
-                  </span>
-
-                  <span className="flex items-center gap-1.5 shrink-0">
-                    <MemoryStick className="h-3 w-3 text-indigo-400" />
-                    <span className="text-slate-500">RAM</span>
-                    <span className={metricColor(telemetry.mem_percent)}>
-                      {Math.round(telemetry.mem_percent)}%
-                    </span>
-                    <span className="text-slate-500">
-                      ({formatGiB(telemetry.mem_used_bytes)}/{formatGiB(telemetry.mem_total_bytes)})
-                    </span>
-                  </span>
-
-                  <span className="flex items-center gap-1.5 shrink-0">
-                    <HardDrive className="h-3 w-3 text-amber-400" />
-                    <span className="text-slate-500">/</span>
-                    <span className={metricColor(telemetry.disk_percent)}>
-                      {Math.round(telemetry.disk_percent)}%
-                    </span>
-                    <span className="text-slate-500">
-                      ({formatGiB(telemetry.disk_used_bytes)}/{formatGiB(telemetry.disk_total_bytes)})
-                    </span>
-                  </span>
-
-                  {telemetry.net_supported && (
-                    <span
-                      className="flex items-center gap-2 shrink-0"
-                      title="Server Network Download (RX) / Upload (TX)"
-                    >
-                      <span className="flex items-center gap-0.5 text-emerald-400">
-                        <ArrowDown className="h-3 w-3" />
-                        <span>{formatNetRate(telemetry.net_rx_bytes_per_sec)}</span>
+        {/* Live Host Health Footer Bar (Themed & Resizable) */}
+        {telemetryEnabled && (() => {
+          const barPreset = TELEMETRY_THEMES[settings.telemetryTheme] ?? TELEMETRY_THEMES.gauges;
+          const barFontPx = Math.max(10, Math.min(16, Math.round(telemetryBarHeight * 0.42)));
+          const barIconPx = Math.max(12, Math.min(19, Math.round(telemetryBarHeight * 0.5)));
+          return (
+            <div
+              onClick={(e) => {
+                e.stopPropagation();
+                if (connected && !disconnected) fetchTelemetry();
+              }}
+              style={{ height: `${telemetryBarHeight}px`, fontSize: `${barFontPx}px` }}
+              title="Live host telemetry (5s interval · drag top edge to resize · click to refresh)"
+              className={`relative flex shrink-0 items-center justify-between px-3 font-mono select-none cursor-pointer transition-colors ${barPreset.barClass}`}
+            >
+              {/* Drag-Resize Handle */}
+              <div
+                onMouseDown={startTelemetryResize}
+                onClick={(e) => e.stopPropagation()}
+                title="Drag up or down to resize status bar"
+                className="absolute inset-x-0 -top-1 h-2 cursor-ns-resize hover:bg-indigo-500/35 transition-colors z-10"
+              />
+              {!connected || disconnected ? (
+                <span className={barPreset.labelClass}>Telemetry offline</span>
+              ) : !telemetry ? (
+                <span className={`flex items-center gap-1.5 ${barPreset.labelClass}`}>
+                  <Activity style={{ width: barIconPx, height: barIconPx }} className={`animate-pulse ${barPreset.cpuIconClass}`} />
+                  Probing host health...
+                </span>
+              ) : !telemetry.supported ? (
+                <span className={`truncate ${barPreset.labelClass}`}>
+                  Telemetry unavailable{telemetry.error ? `: ${telemetry.error}` : ''}
+                </span>
+              ) : (
+                <>
+                  <div className="flex items-center gap-3.5 overflow-x-auto">
+                    <span className={`flex items-center gap-2 shrink-0 ${barPreset.dividerClass} ${barPreset.pillClass}`}>
+                      <Cpu style={{ width: barIconPx, height: barIconPx }} className={barPreset.cpuIconClass} />
+                      <span className={barPreset.labelClass}>CPU</span>
+                      {renderTelemetryGauge(telemetry.cpu_percent, 'cpu', barPreset.gaugeStyle, barPreset.trackClass, telemetryBarHeight)}
+                      <span className={barPreset.gaugeStyle === 'none' ? metricColor(telemetry.cpu_percent) : barPreset.valueClass}>
+                        {Math.round(telemetry.cpu_percent)}%
                       </span>
-                      <span className="flex items-center gap-0.5 text-sky-400">
-                        <ArrowUp className="h-3 w-3" />
-                        <span>{formatNetRate(telemetry.net_tx_bytes_per_sec)}</span>
+                      <span className={`hidden xl:inline ${barPreset.labelClass}`}>
+                        ({telemetry.load_1.toFixed(2)} · {telemetry.cpu_cores}c)
                       </span>
                     </span>
-                  )}
-                </div>
 
-                <div className="hidden sm:flex items-center gap-2 shrink-0 text-slate-500">
-                  <span>up {formatUptime(telemetry.uptime_seconds)}</span>
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                </div>
-              </>
-            )}
-          </div>
-        )}
+                    <span className={`flex items-center gap-2 shrink-0 ${barPreset.dividerClass} ${barPreset.pillClass}`}>
+                      <MemoryStick style={{ width: barIconPx, height: barIconPx }} className={barPreset.ramIconClass} />
+                      <span className={barPreset.labelClass}>RAM</span>
+                      {renderTelemetryGauge(telemetry.mem_percent, 'ram', barPreset.gaugeStyle, barPreset.trackClass, telemetryBarHeight)}
+                      <span className={barPreset.gaugeStyle === 'none' ? metricColor(telemetry.mem_percent) : barPreset.valueClass}>
+                        {Math.round(telemetry.mem_percent)}%
+                      </span>
+                      <span className={`hidden lg:inline ${barPreset.labelClass}`}>
+                        ({formatGiB(telemetry.mem_used_bytes)}/{formatGiB(telemetry.mem_total_bytes)})
+                      </span>
+                    </span>
+
+                    <span className={`flex items-center gap-2 shrink-0 ${barPreset.dividerClass} ${barPreset.pillClass}`}>
+                      <HardDrive style={{ width: barIconPx, height: barIconPx }} className={barPreset.diskIconClass} />
+                      <span className={barPreset.labelClass}>DISK</span>
+                      {renderTelemetryGauge(telemetry.disk_percent, 'disk', barPreset.gaugeStyle, barPreset.trackClass, telemetryBarHeight)}
+                      <span className={barPreset.gaugeStyle === 'none' ? metricColor(telemetry.disk_percent) : barPreset.valueClass}>
+                        {Math.round(telemetry.disk_percent)}%
+                      </span>
+                      <span className={`hidden xl:inline ${barPreset.labelClass}`}>
+                        ({formatGiB(telemetry.disk_used_bytes)}/{formatGiB(telemetry.disk_total_bytes)})
+                      </span>
+                    </span>
+
+                    {telemetry.net_supported && (
+                      <span
+                        className={`flex items-center gap-2 shrink-0 ${barPreset.pillClass}`}
+                        title="Server Network Download (RX) / Upload (TX)"
+                      >
+                        <span className={`flex items-center gap-0.5 ${barPreset.rxClass}`}>
+                          <ArrowDown style={{ width: barIconPx, height: barIconPx }} />
+                          <span>{formatNetRate(telemetry.net_rx_bytes_per_sec)}</span>
+                        </span>
+                        <span className={`flex items-center gap-0.5 ${barPreset.txClass}`}>
+                          <ArrowUp style={{ width: barIconPx, height: barIconPx }} />
+                          <span>{formatNetRate(telemetry.net_tx_bytes_per_sec)}</span>
+                        </span>
+                      </span>
+                    )}
+                  </div>
+
+                  <div className={`hidden sm:flex items-center gap-2 shrink-0 ${barPreset.labelClass}`}>
+                    <span>up {formatUptime(telemetry.uptime_seconds)}</span>
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  </div>
+                </>
+              )}
+            </div>
+          );
+        })()}
 
       {disconnectedMsg && (
         <div className="absolute inset-x-0 bottom-10 z-30 flex justify-center px-4 pointer-events-none">

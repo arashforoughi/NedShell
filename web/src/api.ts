@@ -59,6 +59,20 @@ export const api = {
       body: JSON.stringify({ master_password: masterPassword }),
     }),
 
+  unlockVaultWithPin: (pin: string) =>
+    request<{ unlocked: boolean }>('/api/vault/unlock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin }),
+    }),
+
+  setVaultPin: (pin: string) =>
+    request<{ pin_enabled: boolean }>('/api/vault/pin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin }),
+    }),
+
   lockVault: () => request<{ unlocked: boolean }>('/api/vault/lock', { method: 'POST' }),
 
   getTunnels: () => request<TunnelItem[]>('/api/tunnels'),

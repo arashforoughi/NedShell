@@ -279,8 +279,7 @@ function loadPinnedToolbar(): ToolbarItemId[] {
 
 function maxPanesForLayout(mode: LayoutMode): number {
   if (mode === 'single') return 1;
-  if (mode === 'grid') return Number.POSITIVE_INFINITY;
-  return 2;
+  return Number.POSITIVE_INFINITY;
 }
 
 function getSlotStyle(
@@ -294,38 +293,62 @@ function getSlotStyle(
     return { position: 'absolute', inset: 0 };
   }
   if (mode === 'cols' || (mode === 'grid' && totalVisible === 2)) {
-    return slotIndex === 0
-      ? {
-          position: 'absolute',
-          top: 0,
-          bottom: 0,
-          left: 0,
-          width: `calc(${colSplitPct}% - 3px)`,
-        }
-      : {
-          position: 'absolute',
-          top: 0,
-          bottom: 0,
-          right: 0,
-          width: `calc(${100 - colSplitPct}% - 3px)`,
-        };
+    if (totalVisible === 2) {
+      return slotIndex === 0
+        ? {
+            position: 'absolute',
+            top: 0,
+            bottom: 0,
+            left: 0,
+            width: `calc(${colSplitPct}% - 3px)`,
+          }
+        : {
+            position: 'absolute',
+            top: 0,
+            bottom: 0,
+            right: 0,
+            width: `calc(${100 - colSplitPct}% - 3px)`,
+          };
+    }
+    const wPct = 100 / totalVisible;
+    const leftPad = slotIndex > 0 ? 1 : 0;
+    const rightPad = slotIndex < totalVisible - 1 ? 1 : 0;
+    return {
+      position: 'absolute',
+      top: 0,
+      bottom: 0,
+      left: `calc(${slotIndex * wPct}% + ${leftPad}px)`,
+      width: `calc(${wPct}% - ${leftPad + rightPad}px)`,
+    };
   }
   if (mode === 'rows') {
-    return slotIndex === 0
-      ? {
-          position: 'absolute',
-          left: 0,
-          right: 0,
-          top: 0,
-          height: `calc(${rowSplitPct}% - 3px)`,
-        }
-      : {
-          position: 'absolute',
-          left: 0,
-          right: 0,
-          bottom: 0,
-          height: `calc(${100 - rowSplitPct}% - 3px)`,
-        };
+    if (totalVisible === 2) {
+      return slotIndex === 0
+        ? {
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            top: 0,
+            height: `calc(${rowSplitPct}% - 3px)`,
+          }
+        : {
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: `calc(${100 - rowSplitPct}% - 3px)`,
+          };
+    }
+    const hPct = 100 / totalVisible;
+    const topPad = slotIndex > 0 ? 1 : 0;
+    const bottomPad = slotIndex < totalVisible - 1 ? 1 : 0;
+    return {
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      top: `calc(${slotIndex * hPct}% + ${topPad}px)`,
+      height: `calc(${hPct}% - ${topPad + bottomPad}px)`,
+    };
   }
 
   if (totalVisible <= 4) {
@@ -786,6 +809,7 @@ export default function App() {
   const [quickConnectPrefill, setQuickConnectPrefill] = useState<string | null>(null);
   const [showStorageModal, setShowStorageModal] = useState(false);
   const [showVaultModal, setShowVaultModal] = useState(false);
+  const [vaultModalTab, setVaultModalTab] = useState<'credentials' | 'security'>('credentials');
   const [showAboutModal, setShowAboutModal] = useState(false);
   const [showKnownHosts, setShowKnownHosts] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
@@ -796,7 +820,22 @@ export default function App() {
   const [openSessionMenuId, setOpenSessionMenuId] = useState<string | null>(null);
   const [sessionMenuUpward, setSessionMenuUpward] = useState(false);
   const [draggedSessionId, setDraggedSessionId] = useState<string | null>(null);
-  const [workspaceDropSide, setWorkspaceDropSide] = useState<'left' | 'right' | 'center' | null>(null);
+  const draggedSessionIdRef = useRef<string | null>(null);
+  const [workspaceDropSide, setWorkspaceDropSide] = useState<
+    'left' | 'right' | 'bottom' | 'bottom-left' | 'bottom-right' | 'center' | null
+  >(null);
+  const workspaceDropSideRef = useRef<
+    'left' | 'right' | 'bottom' | 'bottom-left' | 'bottom-right' | 'center' | null
+  >(null);
+  const updateWorkspaceDropSide = useCallback(
+    (next: 'left' | 'right' | 'bottom' | 'bottom-left' | 'bottom-right' | 'center' | null) => {
+      if (workspaceDropSideRef.current !== next) {
+        workspaceDropSideRef.current = next;
+        setWorkspaceDropSide(next);
+      }
+    },
+    []
+  );
   const [sessionDropTarget, setSessionDropTarget] = useState<
     | { kind: 'folder'; folder: string }
     | { kind: 'session'; sessionId: string; position: 'before' | 'after' }
@@ -1096,13 +1135,29 @@ export default function App() {
       }
 
       if (matchesShortcut(e, shortcuts.toggleFullscreen)) {
+        const targetEl = e.target as HTMLElement | null;
+        const isTypingTarget = Boolean(
+          targetEl &&
+            (targetEl.tagName === 'INPUT' ||
+              targetEl.tagName === 'TEXTAREA' ||
+              targetEl.tagName === 'SELECT' ||
+              targetEl.isContentEditable)
+        );
+        const isBareLetterOrDigit =
+          !e.ctrlKey &&
+          !e.altKey &&
+          !e.metaKey &&
+          (/^Key[A-Z]$/.test(e.code) || /^Digit[0-9]$/.test(e.code));
+        if (isTypingTarget || isBareLetterOrDigit) {
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         void toggleAppFullscreen();
         return;
       }
 
-      if (matchesShortcut(e, shortcuts.appZoomIn) || ((e.ctrlKey || e.metaKey) && e.altKey && (e.code === 'Equal' || e.code === 'NumpadAdd'))) {
+      if (matchesShortcut(e, shortcuts.appZoomIn) || ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === '+' || e.code === 'NumpadAdd' || (e.shiftKey && e.code === 'Equal')))) {
         e.preventDefault();
         e.stopPropagation();
         setTerminalSettings((prev) => {
@@ -1114,7 +1169,7 @@ export default function App() {
         return;
       }
 
-      if (matchesShortcut(e, shortcuts.appZoomOut) || ((e.ctrlKey || e.metaKey) && e.altKey && (e.code === 'Minus' || e.code === 'NumpadSubtract'))) {
+      if (matchesShortcut(e, shortcuts.appZoomOut) || ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === '_' || e.code === 'NumpadSubtract' || (e.shiftKey && e.code === 'Minus')))) {
         e.preventDefault();
         e.stopPropagation();
         setTerminalSettings((prev) => {
@@ -1126,7 +1181,7 @@ export default function App() {
         return;
       }
 
-      if (matchesShortcut(e, shortcuts.appZoomReset) || ((e.ctrlKey || e.metaKey) && e.altKey && (e.code === 'Digit0' || e.code === 'Numpad0'))) {
+      if (matchesShortcut(e, shortcuts.appZoomReset) || ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && (e.code === 'Digit0' || e.code === 'Numpad0' || e.key === ')'))) {
         e.preventDefault();
         e.stopPropagation();
         setTerminalSettings((prev) => {
@@ -1534,7 +1589,10 @@ export default function App() {
     });
   };
 
-  const openSessionInSplit = (session: Session, side: 'left' | 'right') => {
+  const openSessionInSplit = (
+    session: Session,
+    zone: 'left' | 'right' | 'bottom' | 'bottom-left' | 'bottom-right'
+  ) => {
     if (tabs.length === 0) {
       openSessionTab(session);
       return;
@@ -1548,24 +1606,53 @@ export default function App() {
     const newTabId = `${session.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     setTabs((prev) => [...prev, { tabId: newTabId, session }]);
     setActiveTabId(newTabId);
-    setLayoutMode('cols');
+
     setPaneTabIds((prev) => {
       const valid = prev.filter((id) => tabs.some((t) => t.tabId === id));
-      const anchor =
-        (activeTabId && valid.includes(activeTabId) ? activeTabId : valid[0]) ||
-        tabs[tabs.length - 1]?.tabId;
-      if (!anchor) return [newTabId];
-      if (side === 'left') {
-        const rightPane = valid.length >= 2 && valid[1] !== anchor ? valid[1] : anchor;
-        return [newTabId, rightPane];
+      const base =
+        valid.length > 0
+          ? valid
+          : activeTabId
+          ? [activeTabId]
+          : tabs[tabs.length - 1]?.tabId
+          ? [tabs[tabs.length - 1].tabId]
+          : [];
+
+      if (base.length === 0) {
+        setLayoutMode('single');
+        return [newTabId];
       }
-      const leftPane = valid[0] || anchor;
-      return [leftPane, newTabId];
+
+      if (zone === 'bottom') {
+        setLayoutMode(base.length === 1 ? 'rows' : 'grid');
+        return [...base, newTabId];
+      }
+
+      if (zone === 'bottom-left' || zone === 'bottom-right') {
+        setLayoutMode('grid');
+        if (base.length === 2 && zone === 'bottom-right') {
+          // Place in bottom-left/bottom-right grid order
+          return [base[0], base[1], newTabId];
+        }
+        return [...base, newTabId];
+      }
+
+      // 'left' or 'right'
+      setLayoutMode((prevMode) => (prevMode === 'grid' && base.length >= 3 ? 'grid' : 'cols'));
+      return zone === 'left' ? [newTabId, ...base] : [...base, newTabId];
     });
+
     if (!sidebarPinned) {
       updateSidebarOpen(false);
     }
-    notify(`Attached "${session.name}" on ${side === 'left' ? 'Left' : 'Right'} split pane`);
+    const labelMap: Record<typeof zone, string> = {
+      left: 'Left',
+      right: 'Right',
+      bottom: 'Bottom',
+      'bottom-left': 'Bottom-Left',
+      'bottom-right': 'Bottom-Right',
+    };
+    notify(`Docked "${session.name}" into ${labelMap[zone]} pane`);
   };
 
   const reorderTabs = (sourceTabId: string, targetTabId: string) => {
@@ -3004,7 +3091,7 @@ export default function App() {
             <div className="flex flex-col items-center gap-1 w-full px-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => setShowVaultModal(true)}
+                onClick={() => { setVaultModalTab('credentials'); setShowVaultModal(true); }}
                 className="group/nav relative flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800/80 hover:text-indigo-300 transition-all"
                 title="SSH Keys & Vault"
                 aria-label="SSH Keys & Vault"
@@ -3386,11 +3473,15 @@ export default function App() {
                     draggable
                     onDragStart={(e) => {
                       draggingSessionRef.current = true;
-                      setOpenSessionMenuId(null);
-                      setDraggedSessionId(sess.id);
+                      draggedSessionIdRef.current = sess.id;
                       e.dataTransfer.effectAllowed = 'move';
                       e.dataTransfer.setData('text/plain', sess.id);
                       e.dataTransfer.setData('application/x-nedshell-session', sess.id);
+                      // Defer React state updates until next frame so WebKitGTK/WKWebView never freezes mid-drag
+                      window.requestAnimationFrame(() => {
+                        setOpenSessionMenuId(null);
+                        setDraggedSessionId(sess.id);
+                      });
                     }}
                     onDragOver={(e) => {
                       e.preventDefault();
@@ -3414,6 +3505,7 @@ export default function App() {
                       e.stopPropagation();
                       const srcId = draggedSessionId || e.dataTransfer.getData('text/plain');
                       const snap = sessionDropTarget;
+                      draggedSessionIdRef.current = null;
                       setDraggedSessionId(null);
                       setSessionDropTarget(null);
                       if (srcId && srcId !== sess.id) {
@@ -5073,37 +5165,56 @@ export default function App() {
           <div
             ref={workspaceRef}
             onDragOver={(e) => {
-              const types = Array.from(e.dataTransfer.types || []);
               const hasSessionDrag =
+                Boolean(draggedSessionIdRef.current) ||
                 Boolean(draggedSessionId) ||
-                types.includes('application/x-nedshell-session');
+                Array.from(e.dataTransfer.types || []).includes('application/x-nedshell-session');
               const hasTabDrag = Boolean(draggedTabId);
               if (!hasSessionDrag && !hasTabDrag) return;
               e.preventDefault();
               e.dataTransfer.dropEffect = 'move';
               if (tabs.length === 0) {
-                if (workspaceDropSide !== 'center') setWorkspaceDropSide('center');
+                updateWorkspaceDropSide('center');
                 return;
               }
               const rect = e.currentTarget.getBoundingClientRect();
-              const side: 'left' | 'right' =
-                e.clientX < rect.left + rect.width / 2 ? 'left' : 'right';
-              if (workspaceDropSide !== side) setWorkspaceDropSide(side);
+              const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+              const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
+
+              if (visiblePaneIds.length <= 1) {
+                // 2nd server: Attach Right, Attach Bottom, or Attach Left
+                if (relX < 0.22) {
+                  updateWorkspaceDropSide('left');
+                } else if (relY > 0.55) {
+                  updateWorkspaceDropSide('bottom');
+                } else {
+                  updateWorkspaceDropSide('right');
+                }
+              } else {
+                // 3rd, 4th, Nth server: Attach Right, Bottom-Left, or Bottom-Right
+                if (relY > 0.5) {
+                  updateWorkspaceDropSide(relX < 0.5 ? 'bottom-left' : 'bottom-right');
+                } else {
+                  updateWorkspaceDropSide('right');
+                }
+              }
             }}
             onDragLeave={(e) => {
               const related = e.relatedTarget as Node | null;
               if (!related || !e.currentTarget.contains(related)) {
-                setWorkspaceDropSide(null);
+                updateWorkspaceDropSide(null);
               }
             }}
             onDrop={(e) => {
-              const side = workspaceDropSide;
-              setWorkspaceDropSide(null);
+              const zone = workspaceDropSideRef.current || workspaceDropSide;
+              updateWorkspaceDropSide(null);
               const sessId =
+                draggedSessionIdRef.current ||
                 draggedSessionId ||
                 e.dataTransfer.getData('application/x-nedshell-session') ||
                 e.dataTransfer.getData('text/plain');
               const tabIdDrop = draggedTabId;
+              draggedSessionIdRef.current = null;
               setDraggedSessionId(null);
               setDraggedTabId(null);
 
@@ -5112,64 +5223,122 @@ export default function App() {
                 if (targetSess) {
                   e.preventDefault();
                   e.stopPropagation();
-                  if (tabs.length === 0 || side === 'center' || !side) {
+                  if (tabs.length === 0 || zone === 'center' || !zone) {
                     openSessionTab(targetSess);
                   } else {
-                    openSessionInSplit(targetSess, side);
+                    openSessionInSplit(targetSess, zone);
                   }
                   return;
                 }
               }
 
-              if (tabIdDrop && tabs.length >= 2 && (side === 'left' || side === 'right')) {
+              if (tabIdDrop && tabs.length >= 2 && zone && zone !== 'center') {
                 e.preventDefault();
                 e.stopPropagation();
-                const other =
-                  (activeTabId && activeTabId !== tabIdDrop ? activeTabId : null) ||
-                  tabs.find((t) => t.tabId !== tabIdDrop)?.tabId;
-                setLayoutMode('cols');
-                setPaneTabIds(
-                  other
-                    ? side === 'left'
-                      ? [tabIdDrop, other]
-                      : [other, tabIdDrop]
-                    : [tabIdDrop]
-                );
+                if (zone === 'bottom' || zone === 'bottom-left' || zone === 'bottom-right') {
+                  setLayoutMode('grid');
+                } else {
+                  setLayoutMode((prevMode) => (prevMode === 'grid' ? 'grid' : 'cols'));
+                }
+                setPaneTabIds((prev) => {
+                  const valid = prev.filter((id) => tabs.some((t) => t.tabId === id) && id !== tabIdDrop);
+                  if (valid.length === 0) {
+                    const other =
+                      (activeTabId && activeTabId !== tabIdDrop ? activeTabId : null) ||
+                      tabs.find((t) => t.tabId !== tabIdDrop)?.tabId;
+                    if (!other) return [tabIdDrop];
+                    return zone === 'left' ? [tabIdDrop, other] : [other, tabIdDrop];
+                  }
+                  return zone === 'left' ? [tabIdDrop, ...valid] : [...valid, tabIdDrop];
+                });
                 setActiveTabId(tabIdDrop);
               }
             }}
             className="relative flex-1 min-w-0 min-h-0 bg-[#090d16]"
           >
             {workspaceDropSide && (
-              <div className="pointer-events-none absolute inset-0 z-40 flex">
+              <div className="pointer-events-none absolute inset-0 z-40 flex flex-col p-3 gap-3">
                 {workspaceDropSide === 'center' ? (
-                  <div className="m-4 flex flex-1 items-center justify-center rounded-2xl border-2 border-dashed border-indigo-400 bg-indigo-500/15 backdrop-blur-[1px]">
+                  <div className="flex flex-1 items-center justify-center rounded-2xl border-2 border-dashed border-indigo-400 bg-indigo-500/15 backdrop-blur-[1px]">
                     <div className="rounded-xl border border-indigo-400/50 bg-slate-950/90 px-4 py-2.5 text-xs font-semibold text-indigo-200 shadow-2xl">
                       Drop to Open Terminal
                     </div>
                   </div>
-                ) : (
+                ) : visiblePaneIds.length <= 1 ? (
                   <>
-                    <div
-                      className={`m-3 flex flex-1 items-center justify-center rounded-2xl border-2 transition-all ${
-                        workspaceDropSide === 'left'
-                          ? 'border-indigo-400 bg-indigo-500/20 shadow-inner'
-                          : 'border-dashed border-slate-700/60 bg-slate-950/20 opacity-50'
-                      }`}
-                    >
-                      <div className="rounded-xl border border-indigo-400/50 bg-slate-950/90 px-3.5 py-2 text-xs font-semibold text-indigo-200 shadow-xl">
-                        ← Split Left &amp; Attach
+                    <div className="flex flex-1 gap-3">
+                      <div
+                        className={`flex w-1/4 items-center justify-center rounded-2xl border-2 transition-all ${
+                          workspaceDropSide === 'left'
+                            ? 'border-indigo-400 bg-indigo-500/20 shadow-inner'
+                            : 'border-dashed border-slate-700/60 bg-slate-950/20 opacity-45'
+                        }`}
+                      >
+                        <div className="rounded-xl border border-indigo-400/50 bg-slate-950/90 px-3 py-1.5 text-xs font-semibold text-indigo-200 shadow-xl">
+                          ← Attach Left
+                        </div>
+                      </div>
+                      <div
+                        className={`flex flex-1 items-center justify-center rounded-2xl border-2 transition-all ${
+                          workspaceDropSide === 'right'
+                            ? 'border-cyan-400 bg-cyan-500/20 shadow-inner'
+                            : 'border-dashed border-slate-700/60 bg-slate-950/20 opacity-45'
+                        }`}
+                      >
+                        <div className="rounded-xl border border-cyan-400/50 bg-slate-950/90 px-3.5 py-2 text-xs font-semibold text-cyan-200 shadow-xl">
+                          Attach Right →
+                        </div>
                       </div>
                     </div>
                     <div
-                      className={`m-3 flex flex-1 items-center justify-center rounded-2xl border-2 transition-all ${
-                        workspaceDropSide === 'right'
-                          ? 'border-cyan-400 bg-cyan-500/20 shadow-inner'
-                          : 'border-dashed border-slate-700/60 bg-slate-950/20 opacity-50'
+                      className={`flex h-2/5 items-center justify-center rounded-2xl border-2 transition-all ${
+                        workspaceDropSide === 'bottom'
+                          ? 'border-emerald-400 bg-emerald-500/20 shadow-inner'
+                          : 'border-dashed border-slate-700/60 bg-slate-950/20 opacity-45'
                       }`}
                     >
-                      <div className="rounded-xl border border-cyan-400/50 bg-slate-950/90 px-3.5 py-2 text-xs font-semibold text-cyan-200 shadow-xl">
-                        Split Right &amp; Attach →
+                      <div className="rounded-xl border border-emerald-400/50 bg-slate-950/90 px-3.5 py-2 text-xs font-semibold text-emerald-200 shadow-xl">
+                        ↓ Attach Bottom
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex flex-1 justify-end">
+                      <div
+                        className={`flex w-1/2 items-center justify-center rounded-2xl border-2 transition-all ${
+                          workspaceDropSide === 'right'
+                            ? 'border-cyan-400 bg-cyan-500/20 shadow-inner'
+                            : 'border-dashed border-slate-700/60 bg-slate-950/20 opacity-45'
+                        }`}
+                      >
+                        <div className="rounded-xl border border-cyan-400/50 bg-slate-950/90 px-3.5 py-2 text-xs font-semibold text-cyan-200 shadow-xl">
+                          Attach Right (Column {visiblePaneIds.length + 1}) →
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex flex-1 gap-3">
+                      <div
+                        className={`flex flex-1 items-center justify-center rounded-2xl border-2 transition-all ${
+                          workspaceDropSide === 'bottom-left'
+                            ? 'border-indigo-400 bg-indigo-500/20 shadow-inner'
+                            : 'border-dashed border-slate-700/60 bg-slate-950/20 opacity-45'
+                        }`}
+                      >
+                        <div className="rounded-xl border border-indigo-400/50 bg-slate-950/90 px-3.5 py-2 text-xs font-semibold text-indigo-200 shadow-xl">
+                          ↙ Attach Bottom-Left
+                        </div>
+                      </div>
+                      <div
+                        className={`flex flex-1 items-center justify-center rounded-2xl border-2 transition-all ${
+                          workspaceDropSide === 'bottom-right'
+                            ? 'border-emerald-400 bg-emerald-500/20 shadow-inner'
+                            : 'border-dashed border-slate-700/60 bg-slate-950/20 opacity-45'
+                        }`}
+                      >
+                        <div className="rounded-xl border border-emerald-400/50 bg-slate-950/90 px-3.5 py-2 text-xs font-semibold text-emerald-200 shadow-xl">
+                          ↘ Attach Bottom-Right
+                        </div>
                       </div>
                     </div>
                   </>
@@ -6064,13 +6233,15 @@ export default function App() {
       {status.auth_enabled && !status.authenticated && <LoginModal onLoggedIn={refreshAll} />}
 
       {showAboutModal && (
-        <AboutModal version="0.8.5" onClose={() => setShowAboutModal(false)} />
+        <AboutModal version="0.8.6" onClose={() => setShowAboutModal(false)} />
       )}
 
       {status.authenticated && (!status.unlocked || showVaultModal) && (
         <VaultModal
           initialized={status.initialized}
           unlocked={status.unlocked}
+          pinEnabled={Boolean(status.pin_enabled)}
+          initialTab={vaultModalTab}
           activeSessionCount={tabs.length}
           credentials={credentials}
           onUnlocked={refreshAll}
