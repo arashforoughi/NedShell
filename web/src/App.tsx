@@ -822,13 +822,13 @@ export default function App() {
   const [draggedSessionId, setDraggedSessionId] = useState<string | null>(null);
   const draggedSessionIdRef = useRef<string | null>(null);
   const [workspaceDropSide, setWorkspaceDropSide] = useState<
-    'left' | 'right' | 'bottom' | 'bottom-left' | 'bottom-right' | 'center' | null
+    'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'center' | null
   >(null);
   const workspaceDropSideRef = useRef<
-    'left' | 'right' | 'bottom' | 'bottom-left' | 'bottom-right' | 'center' | null
+    'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'center' | null
   >(null);
   const updateWorkspaceDropSide = useCallback(
-    (next: 'left' | 'right' | 'bottom' | 'bottom-left' | 'bottom-right' | 'center' | null) => {
+    (next: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'center' | null) => {
       if (workspaceDropSideRef.current !== next) {
         workspaceDropSideRef.current = next;
         setWorkspaceDropSide(next);
@@ -1591,7 +1591,7 @@ export default function App() {
 
   const openSessionInSplit = (
     session: Session,
-    zone: 'left' | 'right' | 'bottom' | 'bottom-left' | 'bottom-right'
+    zone: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right'
   ) => {
     if (tabs.length === 0) {
       openSessionTab(session);
@@ -1623,36 +1623,37 @@ export default function App() {
         return [newTabId];
       }
 
-      if (zone === 'bottom') {
-        setLayoutMode(base.length === 1 ? 'rows' : 'grid');
-        return [...base, newTabId];
-      }
-
-      if (zone === 'bottom-left' || zone === 'bottom-right') {
-        setLayoutMode('grid');
-        if (base.length === 2 && zone === 'bottom-right') {
-          // Place in bottom-left/bottom-right grid order
-          return [base[0], base[1], newTabId];
+      if (base.length === 1) {
+        if (zone === 'top-left') {
+          setLayoutMode('cols');
+          return [newTabId, base[0]];
         }
-        return [...base, newTabId];
+        if (zone === 'top-right') {
+          setLayoutMode('cols');
+          return [base[0], newTabId];
+        }
+        setLayoutMode('rows');
+        return [base[0], newTabId];
       }
 
-      // 'left' or 'right'
-      setLayoutMode((prevMode) => (prevMode === 'grid' && base.length >= 3 ? 'grid' : 'cols'));
-      return zone === 'left' ? [newTabId, ...base] : [...base, newTabId];
+      // 2+ panes -> 2x2 grid (slots: 0=Left Up, 1=Right Up, 2=Left Down, 3=Right Down)
+      setLayoutMode('grid');
+      if (zone === 'top-left') return [newTabId, ...base];
+      if (zone === 'top-right') return [base[0], newTabId, ...base.slice(1)];
+      if (zone === 'bottom-left') return [...base.slice(0, 2), newTabId, ...base.slice(2)];
+      return [...base, newTabId];
     });
 
     if (!sidebarPinned) {
       updateSidebarOpen(false);
     }
     const labelMap: Record<typeof zone, string> = {
-      left: 'Left',
-      right: 'Right',
-      bottom: 'Bottom',
-      'bottom-left': 'Bottom-Left',
-      'bottom-right': 'Bottom-Right',
+      'top-left': 'Left Up',
+      'top-right': 'Right Up',
+      'bottom-left': 'Left Down',
+      'bottom-right': 'Right Down',
     };
-    notify(`Docked "${session.name}" into ${labelMap[zone]} pane`);
+    notify(`Attached "${session.name}" to ${labelMap[zone]}`);
   };
 
   const reorderTabs = (sourceTabId: string, targetTabId: string) => {
@@ -2278,7 +2279,7 @@ export default function App() {
 
   const emptySlots = useMemo(() => {
     if (!isSplit) return [];
-    const targetCount = layoutMode === 'grid' ? Math.min(2, totalSlots) : totalSlots;
+    const targetCount = Math.min(2, totalSlots);
     const slots: number[] = [];
     for (let i = visiblePaneIds.length; i < targetCount; i++) {
       slots.push(i);
@@ -5178,26 +5179,17 @@ export default function App() {
                 return;
               }
               const rect = e.currentTarget.getBoundingClientRect();
-              const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
-              const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
-
-              if (visiblePaneIds.length <= 1) {
-                // 2nd server: Attach Right, Attach Bottom, or Attach Left
-                if (relX < 0.22) {
-                  updateWorkspaceDropSide('left');
-                } else if (relY > 0.55) {
-                  updateWorkspaceDropSide('bottom');
-                } else {
-                  updateWorkspaceDropSide('right');
-                }
-              } else {
-                // 3rd, 4th, Nth server: Attach Right, Bottom-Left, or Bottom-Right
-                if (relY > 0.5) {
-                  updateWorkspaceDropSide(relX < 0.5 ? 'bottom-left' : 'bottom-right');
-                } else {
-                  updateWorkspaceDropSide('right');
-                }
-              }
+              const isLeft = e.clientX < rect.left + rect.width / 2;
+              const isTop = e.clientY < rect.top + rect.height / 2;
+              const nextZone: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' =
+                isTop
+                  ? isLeft
+                    ? 'top-left'
+                    : 'top-right'
+                  : isLeft
+                  ? 'bottom-left'
+                  : 'bottom-right';
+              updateWorkspaceDropSide(nextZone);
             }}
             onDragLeave={(e) => {
               const related = e.relatedTarget as Node | null;
@@ -5235,11 +5227,7 @@ export default function App() {
               if (tabIdDrop && tabs.length >= 2 && zone && zone !== 'center') {
                 e.preventDefault();
                 e.stopPropagation();
-                if (zone === 'bottom' || zone === 'bottom-left' || zone === 'bottom-right') {
-                  setLayoutMode('grid');
-                } else {
-                  setLayoutMode((prevMode) => (prevMode === 'grid' ? 'grid' : 'cols'));
-                }
+                setLayoutMode((prevMode) => (prevMode === 'grid' || zone.startsWith('bottom') ? 'grid' : 'cols'));
                 setPaneTabIds((prev) => {
                   const valid = prev.filter((id) => tabs.some((t) => t.tabId === id) && id !== tabIdDrop);
                   if (valid.length === 0) {
@@ -5247,9 +5235,12 @@ export default function App() {
                       (activeTabId && activeTabId !== tabIdDrop ? activeTabId : null) ||
                       tabs.find((t) => t.tabId !== tabIdDrop)?.tabId;
                     if (!other) return [tabIdDrop];
-                    return zone === 'left' ? [tabIdDrop, other] : [other, tabIdDrop];
+                    return zone === 'top-left' ? [tabIdDrop, other] : [other, tabIdDrop];
                   }
-                  return zone === 'left' ? [tabIdDrop, ...valid] : [...valid, tabIdDrop];
+                  if (zone === 'top-left') return [tabIdDrop, ...valid];
+                  if (zone === 'top-right') return [valid[0], tabIdDrop, ...valid.slice(1)];
+                  if (zone === 'bottom-left') return [...valid.slice(0, 2), tabIdDrop, ...valid.slice(2)];
+                  return [...valid, tabIdDrop];
                 });
                 setActiveTabId(tabIdDrop);
               }
@@ -5257,91 +5248,40 @@ export default function App() {
             className="relative flex-1 min-w-0 min-h-0 bg-[#090d16]"
           >
             {workspaceDropSide && (
-              <div className="pointer-events-none absolute inset-0 z-40 flex flex-col p-3 gap-3">
+              <div className="pointer-events-none absolute inset-0 z-40 p-3">
                 {workspaceDropSide === 'center' ? (
-                  <div className="flex flex-1 items-center justify-center rounded-2xl border-2 border-dashed border-indigo-400 bg-indigo-500/15 backdrop-blur-[1px]">
+                  <div className="flex h-full w-full items-center justify-center rounded-2xl border-2 border-dashed border-indigo-400 bg-indigo-500/15 backdrop-blur-[1px]">
                     <div className="rounded-xl border border-indigo-400/50 bg-slate-950/90 px-4 py-2.5 text-xs font-semibold text-indigo-200 shadow-2xl">
                       Drop to Open Terminal
                     </div>
                   </div>
-                ) : visiblePaneIds.length <= 1 ? (
-                  <>
-                    <div className="flex flex-1 gap-3">
-                      <div
-                        className={`flex w-1/4 items-center justify-center rounded-2xl border-2 transition-all ${
-                          workspaceDropSide === 'left'
-                            ? 'border-indigo-400 bg-indigo-500/20 shadow-inner'
-                            : 'border-dashed border-slate-700/60 bg-slate-950/20 opacity-45'
-                        }`}
-                      >
-                        <div className="rounded-xl border border-indigo-400/50 bg-slate-950/90 px-3 py-1.5 text-xs font-semibold text-indigo-200 shadow-xl">
-                          ← Attach Left
-                        </div>
-                      </div>
-                      <div
-                        className={`flex flex-1 items-center justify-center rounded-2xl border-2 transition-all ${
-                          workspaceDropSide === 'right'
-                            ? 'border-cyan-400 bg-cyan-500/20 shadow-inner'
-                            : 'border-dashed border-slate-700/60 bg-slate-950/20 opacity-45'
-                        }`}
-                      >
-                        <div className="rounded-xl border border-cyan-400/50 bg-slate-950/90 px-3.5 py-2 text-xs font-semibold text-cyan-200 shadow-xl">
-                          Attach Right →
-                        </div>
-                      </div>
-                    </div>
-                    <div
-                      className={`flex h-2/5 items-center justify-center rounded-2xl border-2 transition-all ${
-                        workspaceDropSide === 'bottom'
-                          ? 'border-emerald-400 bg-emerald-500/20 shadow-inner'
-                          : 'border-dashed border-slate-700/60 bg-slate-950/20 opacity-45'
-                      }`}
-                    >
-                      <div className="rounded-xl border border-emerald-400/50 bg-slate-950/90 px-3.5 py-2 text-xs font-semibold text-emerald-200 shadow-xl">
-                        ↓ Attach Bottom
-                      </div>
-                    </div>
-                  </>
                 ) : (
-                  <>
-                    <div className="flex flex-1 justify-end">
-                      <div
-                        className={`flex w-1/2 items-center justify-center rounded-2xl border-2 transition-all ${
-                          workspaceDropSide === 'right'
-                            ? 'border-cyan-400 bg-cyan-500/20 shadow-inner'
-                            : 'border-dashed border-slate-700/60 bg-slate-950/20 opacity-45'
-                        }`}
-                      >
-                        <div className="rounded-xl border border-cyan-400/50 bg-slate-950/90 px-3.5 py-2 text-xs font-semibold text-cyan-200 shadow-xl">
-                          Attach Right (Column {visiblePaneIds.length + 1}) →
+                  <div className="grid h-full w-full grid-cols-2 grid-rows-2 gap-3">
+                    {(
+                      [
+                        { id: 'top-left', label: '↖ Left Up', activeCls: 'border-indigo-400 bg-indigo-500/20 text-indigo-200' },
+                        { id: 'top-right', label: '↗ Right Up', activeCls: 'border-cyan-400 bg-cyan-500/20 text-cyan-200' },
+                        { id: 'bottom-left', label: '↙ Left Down', activeCls: 'border-violet-400 bg-violet-500/20 text-violet-200' },
+                        { id: 'bottom-right', label: '↘ Right Down', activeCls: 'border-emerald-400 bg-emerald-500/20 text-emerald-200' },
+                      ] as const
+                    ).map((q) => {
+                      const active = workspaceDropSide === q.id;
+                      return (
+                        <div
+                          key={q.id}
+                          className={`flex items-center justify-center rounded-2xl border-2 transition-all ${
+                            active
+                              ? `${q.activeCls} shadow-inner`
+                              : 'border-dashed border-slate-700/60 bg-slate-950/25 opacity-45'
+                          }`}
+                        >
+                          <div className="rounded-xl border border-slate-600/60 bg-slate-950/90 px-3.5 py-2 text-xs font-semibold shadow-xl">
+                            {q.label}
+                          </div>
                         </div>
-                      </div>
-                    </div>
-                    <div className="flex flex-1 gap-3">
-                      <div
-                        className={`flex flex-1 items-center justify-center rounded-2xl border-2 transition-all ${
-                          workspaceDropSide === 'bottom-left'
-                            ? 'border-indigo-400 bg-indigo-500/20 shadow-inner'
-                            : 'border-dashed border-slate-700/60 bg-slate-950/20 opacity-45'
-                        }`}
-                      >
-                        <div className="rounded-xl border border-indigo-400/50 bg-slate-950/90 px-3.5 py-2 text-xs font-semibold text-indigo-200 shadow-xl">
-                          ↙ Attach Bottom-Left
-                        </div>
-                      </div>
-                      <div
-                        className={`flex flex-1 items-center justify-center rounded-2xl border-2 transition-all ${
-                          workspaceDropSide === 'bottom-right'
-                            ? 'border-emerald-400 bg-emerald-500/20 shadow-inner'
-                            : 'border-dashed border-slate-700/60 bg-slate-950/20 opacity-45'
-                        }`}
-                      >
-                        <div className="rounded-xl border border-emerald-400/50 bg-slate-950/90 px-3.5 py-2 text-xs font-semibold text-emerald-200 shadow-xl">
-                          ↘ Attach Bottom-Right
-                        </div>
-                      </div>
-                    </div>
-                  </>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             )}

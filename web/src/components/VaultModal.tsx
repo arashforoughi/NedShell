@@ -1,9 +1,97 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useEscapeKey } from '../hooks/usePanelDismiss';
 import { Check, Copy, Hash, KeyRound, Lock, Plus, Shield, ShieldCheck, Trash2, X } from 'lucide-react';
 import { api } from '../api';
 import type { CredentialMeta } from '../types';
 import { BrandLogo } from './BrandLogo';
+
+interface PinCodeBoxesProps {
+  value: string;
+  onChange: (next: string) => void;
+  onComplete?: (pin: string) => void;
+  autoFocus?: boolean;
+  disabled?: boolean;
+}
+
+function PinCodeBoxes({ value, onChange, onComplete, autoFocus = false, disabled = false }: PinCodeBoxesProps) {
+  const inputsRef = useRef<Array<HTMLInputElement | null>>([]);
+  const digits = [value[0] || '', value[1] || '', value[2] || '', value[3] || ''];
+
+  useEffect(() => {
+    if (autoFocus && !disabled) {
+      window.setTimeout(() => inputsRef.current[0]?.focus(), 30);
+    }
+  }, [autoFocus, disabled]);
+
+  const setDigitAt = (idx: number, raw: string) => {
+    const clean = raw.replace(/\D/g, '');
+    if (!clean) {
+      const next = digits.map((d, i) => (i === idx ? '' : d)).join('');
+      onChange(next);
+      return;
+    }
+    if (clean.length > 1) {
+      const pasted = clean.slice(0, 4);
+      onChange(pasted);
+      const focusIdx = Math.min(3, pasted.length);
+      inputsRef.current[focusIdx]?.focus();
+      if (pasted.length === 4 && onComplete) {
+        onComplete(pasted);
+      }
+      return;
+    }
+    const nextArr = [...digits];
+    nextArr[idx] = clean;
+    const nextVal = nextArr.join('');
+    onChange(nextVal);
+    if (idx < 3) {
+      inputsRef.current[idx + 1]?.focus();
+    } else if (nextVal.length === 4 && onComplete) {
+      onComplete(nextVal);
+    }
+  };
+
+  const handleKeyDown = (idx: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Backspace' && !digits[idx] && idx > 0) {
+      e.preventDefault();
+      const nextArr = [...digits];
+      nextArr[idx - 1] = '';
+      onChange(nextArr.join(''));
+      inputsRef.current[idx - 1]?.focus();
+    } else if (e.key === 'ArrowLeft' && idx > 0) {
+      inputsRef.current[idx - 1]?.focus();
+    } else if (e.key === 'ArrowRight' && idx < 3) {
+      inputsRef.current[idx + 1]?.focus();
+    }
+  };
+
+  return (
+    <div className="flex items-center justify-center gap-3 py-1">
+      {digits.map((digit, idx) => (
+        <input
+          key={idx}
+          ref={(el) => {
+            inputsRef.current[idx] = el;
+          }}
+          type="password"
+          inputMode="numeric"
+          maxLength={4}
+          disabled={disabled}
+          value={digit}
+          onChange={(e) => setDigitAt(idx, e.target.value)}
+          onKeyDown={(e) => handleKeyDown(idx, e)}
+          onFocus={(e) => e.target.select()}
+          aria-label={`PIN digit ${idx + 1}`}
+          className={`h-14 w-13 rounded-xl border-2 text-center font-mono text-2xl font-bold text-white transition-all focus:outline-none ${
+            digit
+              ? 'border-indigo-500 bg-indigo-500/15 shadow-lg shadow-indigo-950/50'
+              : 'border-slate-700 bg-slate-950 focus:border-cyan-400'
+          } disabled:opacity-50`}
+        />
+      ))}
+    </div>
+  );
+}
 
 interface VaultModalProps {
   initialized: boolean;
@@ -80,6 +168,26 @@ export function VaultModal({
     }
   };
 
+  const submitPinUnlock = async (pinValue: string) => {
+    if (loading || pinValue.length !== 4) return;
+    setError('');
+    setLoading(true);
+    try {
+      await api.unlockVaultWithPin(pinValue);
+      setPinCode('');
+      onUnlocked();
+    } catch (err) {
+      const msg = (err as Error).message;
+      setError(msg);
+      setPinCode('');
+      if (msg.includes('Master Password')) {
+        setUnlockMethod('password');
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -89,10 +197,15 @@ export function VaultModal({
         setError('Master passwords do not match');
         return;
       }
-      if (setupChoice === 'pin_and_password' && pinCode.trim().length < 4) {
-        setError('Please enter a 4–12 digit Quick PIN');
+      if (setupChoice === 'pin_and_password' && pinCode.trim().length !== 4) {
+        setError('Please enter a 4-digit Quick PIN');
         return;
       }
+    }
+
+    if (initialized && pinEnabled && unlockMethod === 'pin') {
+      await submitPinUnlock(pinCode);
+      return;
     }
 
     setLoading(true);
@@ -105,20 +218,13 @@ export function VaultModal({
         setMasterPassword('');
         setConfirmMasterPassword('');
         setPinCode('');
-      } else if (pinEnabled && unlockMethod === 'pin') {
-        await api.unlockVaultWithPin(pinCode);
-        setPinCode('');
       } else {
         await api.unlockVault(masterPassword);
         setMasterPassword('');
       }
       onUnlocked();
     } catch (err) {
-      const msg = (err as Error).message;
-      setError(msg);
-      if (msg.includes('Master Password')) {
-        setUnlockMethod('password');
-      }
+      setError((err as Error).message);
     } finally {
       setLoading(false);
     }
@@ -132,8 +238,8 @@ export function VaultModal({
       setError('New master passwords do not match');
       return;
     }
-    if (pinEnabled && rebindPin.trim().length < 4) {
-      setError('Enter your 4–12 digit PIN below to keep Quick PIN enabled with the new password');
+    if (pinEnabled && rebindPin.trim().length !== 4) {
+      setError('Enter your 4-digit PIN below to keep Quick PIN enabled');
       return;
     }
     setPwSaving(true);
@@ -154,13 +260,17 @@ export function VaultModal({
 
   const handleSavePin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (newPin.length !== 4) {
+      setError('PIN must be exactly 4 digits');
+      return;
+    }
     setError('');
     setSecurityNotice('');
     setPinSaving(true);
     try {
       await api.setVaultPin(newPin.trim());
       setNewPin('');
-      setSecurityNotice('Quick Unlock PIN updated');
+      setSecurityNotice('4-digit Quick Unlock PIN saved');
       onCredentialsChanged();
     } catch (err) {
       setError((err as Error).message);
@@ -175,7 +285,7 @@ export function VaultModal({
     setPinSaving(true);
     try {
       await api.setVaultPin('');
-      setSecurityNotice('Quick Unlock PIN removed (Master Password required on next unlock)');
+      setSecurityNotice('Quick Unlock PIN removed');
       onCredentialsChanged();
     } catch (err) {
       setError((err as Error).message);
@@ -226,7 +336,7 @@ export function VaultModal({
       >
         <form
           onSubmit={handleUnlock}
-          className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl space-y-3.5"
+          className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl space-y-4"
           onMouseDown={(e) => e.stopPropagation()}
         >
           <div className="flex items-center gap-3">
@@ -237,8 +347,10 @@ export function VaultModal({
               </h2>
               <p className="text-xs text-slate-400">
                 {initialized
-                  ? 'Decrypts vault.enc in memory via Argon2id + AES-256-GCM.'
-                  : 'Choose whether to unlock daily with a Quick PIN or Master Password.'}
+                  ? usingPin
+                    ? 'Enter your 4-digit PIN — unlocks automatically.'
+                    : 'Decrypts vault.enc in memory via Argon2id + AES-256-GCM.'
+                  : 'Choose whether to unlock daily with a 4-digit PIN or Master Password.'}
               </p>
             </div>
           </div>
@@ -258,7 +370,7 @@ export function VaultModal({
                 }`}
               >
                 <Hash className="h-3.5 w-3.5" />
-                <span>Quick PIN + Password</span>
+                <span>4-Digit PIN + Password</span>
               </button>
               <button
                 type="button"
@@ -284,6 +396,7 @@ export function VaultModal({
                 type="button"
                 onClick={() => {
                   setUnlockMethod('pin');
+                  setPinCode('');
                   setError('');
                 }}
                 className={`flex items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-medium transition-colors ${
@@ -323,29 +436,23 @@ export function VaultModal({
           )}
 
           {!initialized ? (
-            <div className="space-y-2.5">
+            <div className="space-y-3">
               {setupChoice === 'pin_and_password' && (
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-300 mb-1">
-                    Daily Quick Unlock PIN (4–12 digits)
+                  <label className="block text-center text-[11px] font-medium text-slate-300 mb-1.5">
+                    Daily 4-Digit Quick Unlock PIN
                   </label>
-                  <input
-                    type="password"
-                    inputMode="numeric"
-                    autoFocus
-                    required
-                    minLength={4}
-                    maxLength={12}
-                    placeholder="e.g. 2580"
+                  <PinCodeBoxes
                     value={pinCode}
-                    onChange={(e) => setPinCode(e.target.value.replace(/D/g, ''))}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2 text-center font-mono text-base tracking-[0.35em] text-white focus:border-indigo-500 focus:outline-none"
+                    onChange={setPinCode}
+                    autoFocus
+                    disabled={loading}
                   />
                 </div>
               )}
               <div>
                 <label className="block text-[11px] font-medium text-slate-300 mb-1">
-                  Master Encryption Password {setupChoice === 'pin_and_password' ? '(Recovery & Cloud Sync Key)' : ''}
+                  Master Encryption Password {setupChoice === 'pin_and_password' ? '(Recovery & Sync Key)' : ''}
                 </label>
                 <input
                   type="password"
@@ -371,17 +478,20 @@ export function VaultModal({
               </div>
             </div>
           ) : usingPin ? (
-            <input
-              type="password"
-              inputMode="numeric"
-              autoFocus
-              required
-              maxLength={12}
-              placeholder="Enter PIN Code (4–12 digits)"
-              value={pinCode}
-              onChange={(e) => setPinCode(e.target.value.replace(/D/g, ''))}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-center font-mono text-base tracking-[0.35em] text-white focus:border-indigo-500 focus:outline-none"
-            />
+            <div className="space-y-2">
+              <PinCodeBoxes
+                value={pinCode}
+                onChange={setPinCode}
+                onComplete={(pin) => void submitPinUnlock(pin)}
+                autoFocus
+                disabled={loading}
+              />
+              {loading && (
+                <p className="text-center text-xs text-cyan-300 animate-pulse">
+                  Decrypting Vault...
+                </p>
+              )}
+            </div>
           ) : (
             <input
               type="password"
@@ -394,21 +504,21 @@ export function VaultModal({
             />
           )}
 
-          {error && <p className="text-xs text-rose-400">{error}</p>}
+          {error && <p className="text-center text-xs text-rose-400">{error}</p>}
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full rounded-lg bg-indigo-600 py-2.5 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
-          >
-            {loading
-              ? 'Decrypting Vault...'
-              : initialized
-              ? usingPin
-                ? 'Unlock with PIN'
-                : 'Unlock Vault'
-              : 'Initialize & Unlock'}
-          </button>
+          {!usingPin && (
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full rounded-lg bg-indigo-600 py-2.5 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+            >
+              {loading
+                ? 'Decrypting Vault...'
+                : initialized
+                ? 'Unlock Vault'
+                : 'Initialize & Unlock'}
+            </button>
+          )}
         </form>
       </div>
     );
@@ -482,12 +592,12 @@ export function VaultModal({
 
         {activeTab === 'security' ? (
           <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-800">
-            {/* Left: Quick Unlock PIN Management */}
+            {/* Left: 4-Digit Quick Unlock PIN Management */}
             <form onSubmit={handleSavePin} className="p-5 space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
                   <Hash className="h-3.5 w-3.5 text-cyan-400" />
-                  <span>Quick Unlock PIN</span>
+                  <span>4-Digit Quick Unlock PIN</span>
                 </h3>
                 <span
                   className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
@@ -501,30 +611,20 @@ export function VaultModal({
               </div>
 
               <p className="text-xs text-slate-400">
-                Set or change a 4–12 digit PIN to unlock NedShell faster without typing your full master password.
+                Set or change a 4-digit PIN to unlock NedShell instantly as soon as the 4th digit is entered.
               </p>
 
-              <input
-                type="password"
-                inputMode="numeric"
-                required
-                minLength={4}
-                maxLength={12}
-                placeholder={pinEnabled ? 'Enter New PIN (4–12 digits)' : 'Create PIN (4–12 digits)'}
-                value={newPin}
-                onChange={(e) => setNewPin(e.target.value.replace(/D/g, ''))}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-center font-mono text-sm tracking-[0.3em] text-white focus:border-indigo-500 focus:outline-none"
-              />
+              <PinCodeBoxes value={newPin} onChange={setNewPin} disabled={pinSaving} />
 
               {error && <p className="text-xs text-rose-400">{error}</p>}
 
               <div className="flex items-center gap-2 pt-1">
                 <button
                   type="submit"
-                  disabled={pinSaving || newPin.length < 4}
+                  disabled={pinSaving || newPin.length !== 4}
                   className="flex-1 rounded-lg bg-indigo-600 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-40"
                 >
-                  {pinEnabled ? 'Update PIN' : 'Enable Quick PIN'}
+                  {pinEnabled ? 'Update 4-Digit PIN' : 'Enable 4-Digit PIN'}
                 </button>
                 {pinEnabled && (
                   <button
@@ -578,17 +678,12 @@ export function VaultModal({
               />
 
               {pinEnabled && (
-                <input
-                  type="password"
-                  inputMode="numeric"
-                  required
-                  minLength={4}
-                  maxLength={12}
-                  placeholder="Confirm PIN to keep Quick PIN active"
-                  value={rebindPin}
-                  onChange={(e) => setRebindPin(e.target.value.replace(/D/g, ''))}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white focus:border-indigo-500 focus:outline-none"
-                />
+                <div className="space-y-1">
+                  <label className="block text-[11px] text-slate-400">
+                    Confirm 4-digit PIN to keep Quick PIN active:
+                  </label>
+                  <PinCodeBoxes value={rebindPin} onChange={setRebindPin} disabled={pwSaving} />
+                </div>
               )}
 
               <button

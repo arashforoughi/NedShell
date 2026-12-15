@@ -152,8 +152,8 @@ func (s *Store) SetPIN(pin string) error {
 		_ = os.Remove(s.pinFailsPath())
 		return nil
 	}
-	if len(trimmed) < 4 || len(trimmed) > 12 {
-		return errors.New("PIN must be between 4 and 12 characters")
+	if len(trimmed) != 4 {
+		return errors.New("PIN must be exactly 4 digits")
 	}
 	enc, err := Encrypt([]byte(s.masterPassword), "nedshell-pin-v1:"+trimmed)
 	if err != nil {

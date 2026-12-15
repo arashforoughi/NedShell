@@ -1225,9 +1225,11 @@ return () => window.removeEventListener("keydown", onKey);
                       <span className={barPreset.gaugeStyle === 'none' ? metricColor(telemetry.cpu_percent) : barPreset.valueClass}>
                         {Math.round(telemetry.cpu_percent)}%
                       </span>
-                      <span className={`hidden xl:inline ${barPreset.labelClass}`}>
-                        ({telemetry.load_1.toFixed(2)} · {telemetry.cpu_cores}c)
-                      </span>
+                      {barPreset.gaugeStyle === 'none' && (
+                        <span className={`hidden xl:inline ${barPreset.labelClass}`}>
+                          ({telemetry.load_1.toFixed(2)} · {telemetry.cpu_cores}c)
+                        </span>
+                      )}
                     </span>
 
                     <span className={`flex items-center gap-2 shrink-0 ${barPreset.dividerClass} ${barPreset.pillClass}`}>
@@ -1237,9 +1239,11 @@ return () => window.removeEventListener("keydown", onKey);
                       <span className={barPreset.gaugeStyle === 'none' ? metricColor(telemetry.mem_percent) : barPreset.valueClass}>
                         {Math.round(telemetry.mem_percent)}%
                       </span>
-                      <span className={`hidden lg:inline ${barPreset.labelClass}`}>
-                        ({formatGiB(telemetry.mem_used_bytes)}/{formatGiB(telemetry.mem_total_bytes)})
-                      </span>
+                      {barPreset.gaugeStyle === 'none' && (
+                        <span className={`hidden lg:inline ${barPreset.labelClass}`}>
+                          ({formatGiB(telemetry.mem_used_bytes)}/{formatGiB(telemetry.mem_total_bytes)})
+                        </span>
+                      )}
                     </span>
 
                     <span className={`flex items-center gap-2 shrink-0 ${barPreset.dividerClass} ${barPreset.pillClass}`}>
@@ -1249,9 +1253,11 @@ return () => window.removeEventListener("keydown", onKey);
                       <span className={barPreset.gaugeStyle === 'none' ? metricColor(telemetry.disk_percent) : barPreset.valueClass}>
                         {Math.round(telemetry.disk_percent)}%
                       </span>
-                      <span className={`hidden xl:inline ${barPreset.labelClass}`}>
-                        ({formatGiB(telemetry.disk_used_bytes)}/{formatGiB(telemetry.disk_total_bytes)})
-                      </span>
+                      {barPreset.gaugeStyle === 'none' && (
+                        <span className={`hidden xl:inline ${barPreset.labelClass}`}>
+                          ({formatGiB(telemetry.disk_used_bytes)}/{formatGiB(telemetry.disk_total_bytes)})
+                        </span>
+                      )}
                     </span>
 
                     {telemetry.net_supported && (

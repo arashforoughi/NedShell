@@ -24,8 +24,8 @@ export type TelemetryThemeId =
   | 'gauges'
   | 'segmented'
   | 'cyber'
+  | 'slate'
   | 'glass'
-  | 'amber'
   | 'minimal';
 
 export interface TelemetryThemePreset {
@@ -51,7 +51,7 @@ export const TELEMETRY_THEMES: Record<TelemetryThemeId, TelemetryThemePreset> = 
   gauges: {
     id: 'gauges',
     name: 'Progress Gauges',
-    description: 'Horizontal CPU / RAM / DISK meter bars with dividers',
+    description: 'Clean horizontal meter bars & percent',
     swatches: ['#111318', '#22c55e', '#38bdf8'],
     gaugeStyle: 'bar',
     barClass: 'border-t border-slate-700/80 bg-[#12141a] text-slate-200',
@@ -69,7 +69,7 @@ export const TELEMETRY_THEMES: Record<TelemetryThemeId, TelemetryThemePreset> = 
   segmented: {
     id: 'segmented',
     name: 'Segmented LED',
-    description: '10-step LED block meters for CPU, RAM & Disk',
+    description: '10-step LED block meters & percent',
     swatches: ['#090d16', '#34d399', '#60a5fa'],
     gaugeStyle: 'segmented',
     barClass: 'border-t border-slate-800 bg-slate-950 text-slate-200',
@@ -87,7 +87,7 @@ export const TELEMETRY_THEMES: Record<TelemetryThemeId, TelemetryThemePreset> = 
   cyber: {
     id: 'cyber',
     name: 'Cyber Matrix',
-    description: 'Emerald terminal telemetry with live meter bars',
+    description: 'Emerald neon meter bars & percent',
     swatches: ['#03110d', '#10b981', '#06b6d4'],
     gaugeStyle: 'bar',
     barClass: 'border-t border-emerald-500/35 bg-[#04130f] text-emerald-100',
@@ -102,49 +102,13 @@ export const TELEMETRY_THEMES: Record<TelemetryThemeId, TelemetryThemePreset> = 
     txClass: 'text-cyan-300',
     pillClass: '',
   },
-  glass: {
-    id: 'glass',
-    name: 'Indigo Pills',
-    description: 'Framed metric badges with compact gauges',
-    swatches: ['#0c1224', '#818cf8', '#38bdf8'],
-    gaugeStyle: 'bar',
-    barClass: 'border-t border-indigo-500/30 bg-slate-900/95 text-slate-200 backdrop-blur-md',
-    labelClass: 'text-indigo-300/80 font-semibold',
-    valueClass: 'text-white font-bold',
-    dividerClass: '',
-    trackClass: 'bg-slate-950 border border-slate-700/80',
-    cpuIconClass: 'text-sky-400',
-    ramIconClass: 'text-indigo-400',
-    diskIconClass: 'text-violet-400',
-    rxClass: 'text-emerald-300',
-    txClass: 'text-sky-300',
-    pillClass: 'rounded-md border border-slate-700/80 bg-slate-950/80 px-2 py-0.5',
-  },
-  amber: {
-    id: 'amber',
-    name: 'Amber Tactical',
-    description: 'NOC console bar with warm meter gauges',
-    swatches: ['#17120b', '#f59e0b', '#fbbf24'],
-    gaugeStyle: 'bar',
-    barClass: 'border-t border-amber-500/35 bg-[#14100a] text-amber-100',
-    labelClass: 'text-amber-400/80 font-semibold',
-    valueClass: 'text-amber-100 font-bold',
-    dividerClass: 'border-r border-amber-500/25 pr-3.5',
-    trackClass: 'bg-amber-950/80 border border-amber-500/25',
-    cpuIconClass: 'text-amber-400',
-    ramIconClass: 'text-orange-400',
-    diskIconClass: 'text-yellow-300',
-    rxClass: 'text-emerald-400',
-    txClass: 'text-amber-300',
-    pillClass: '',
-  },
-  minimal: {
-    id: 'minimal',
-    name: 'Minimal Text',
-    description: 'Clean text-only telemetry without meter bars',
-    swatches: ['#060a12', '#94a3b8', '#34d399'],
+  slate: {
+    id: 'slate',
+    name: 'Midnight Slate',
+    description: 'Classic dark status bar with full metrics',
+    swatches: ['#060a12', '#22d3ee', '#34d399'],
     gaugeStyle: 'none',
-    barClass: 'border-t border-slate-800/80 bg-slate-950/90 text-slate-300',
+    barClass: 'border-t border-slate-800/90 bg-slate-950/95 text-slate-300',
     labelClass: 'text-slate-500',
     valueClass: 'text-slate-200 font-semibold',
     dividerClass: '',
@@ -154,6 +118,42 @@ export const TELEMETRY_THEMES: Record<TelemetryThemeId, TelemetryThemePreset> = 
     diskIconClass: 'text-amber-400',
     rxClass: 'text-emerald-400',
     txClass: 'text-sky-400',
+    pillClass: '',
+  },
+  glass: {
+    id: 'glass',
+    name: 'Indigo Pills',
+    description: 'Classic framed metric pills with indigo glow',
+    swatches: ['#0c1224', '#818cf8', '#38bdf8'],
+    gaugeStyle: 'none',
+    barClass: 'border-t border-indigo-500/30 bg-slate-900/95 text-slate-200 backdrop-blur-md',
+    labelClass: 'text-indigo-300/75',
+    valueClass: 'text-white font-semibold',
+    dividerClass: '',
+    trackClass: 'bg-slate-950',
+    cpuIconClass: 'text-sky-400',
+    ramIconClass: 'text-indigo-400',
+    diskIconClass: 'text-violet-400',
+    rxClass: 'text-emerald-300',
+    txClass: 'text-sky-300',
+    pillClass: 'rounded-md border border-slate-700/80 bg-slate-950/80 px-2 py-0.5',
+  },
+  minimal: {
+    id: 'minimal',
+    name: 'Minimal Subtle',
+    description: 'Classic low-distraction monochrome footer',
+    swatches: ['#0b0f19', '#94a3b8', '#64748b'],
+    gaugeStyle: 'none',
+    barClass: 'border-t border-slate-800/60 bg-slate-950/75 text-slate-400',
+    labelClass: 'text-slate-500',
+    valueClass: 'text-slate-300 font-medium',
+    dividerClass: '',
+    trackClass: 'bg-slate-800',
+    cpuIconClass: 'text-slate-400',
+    ramIconClass: 'text-slate-400',
+    diskIconClass: 'text-slate-400',
+    rxClass: 'text-slate-300',
+    txClass: 'text-slate-400',
     pillClass: '',
   },
 };
@@ -488,9 +488,8 @@ const STORAGE_KEY = 'nedshell_terminal_settings';
 export function applyAppZoomToDocument(appZoom: number): void {
   if (typeof document === 'undefined') return;
   const clamped = Number.isFinite(appZoom) ? Math.min(150, Math.max(75, Math.round(appZoom))) : 100;
-  const factor = clamped / 100;
-  document.documentElement.style.fontSize = '16px';
-  document.documentElement.style.setProperty('zoom', String(factor));
+  document.documentElement.style.removeProperty('zoom');
+  document.documentElement.style.setProperty('font-size', `${(16 * clamped) / 100}px`, 'important');
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('resize'));
     window.requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
