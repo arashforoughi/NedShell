@@ -1530,6 +1530,47 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 		return strings.TrimPrefix(strings.TrimSpace(v), "v")
 	}
 
+	isNewerVersion := func(latest, current string) bool {
+		parseParts := func(v string) []int {
+			v = normVer(v)
+			if i := strings.IndexAny(v, "-+"); i >= 0 {
+				v = v[:i]
+			}
+			segs := strings.Split(v, ".")
+			out := make([]int, 0, len(segs))
+			for _, seg := range segs {
+				n, err := strconv.Atoi(strings.TrimSpace(seg))
+				if err != nil {
+					return nil
+				}
+				out = append(out, n)
+			}
+			return out
+		}
+		lParts := parseParts(latest)
+		cParts := parseParts(current)
+		if len(lParts) == 0 || len(cParts) == 0 {
+			return false
+		}
+		maxLen := len(lParts)
+		if len(cParts) > maxLen {
+			maxLen = len(cParts)
+		}
+		for i := 0; i < maxLen; i++ {
+			lv, cv := 0, 0
+			if i < len(lParts) {
+				lv = lParts[i]
+			}
+			if i < len(cParts) {
+				cv = cParts[i]
+			}
+			if lv != cv {
+				return lv > cv
+			}
+		}
+		return false
+	}
+
 	mux.HandleFunc("GET /api/update/check", func(w http.ResponseWriter, r *http.Request) {
 		rel, err := fetchLatestRelease(r.Context())
 		if err != nil {
@@ -1540,7 +1581,7 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 		if latestVer == "" {
 			latestVer = normVer(rel.Name)
 		}
-		updateAvail := latestVer != "" && latestVer != normVer(currentAppVersion)
+		updateAvail := isNewerVersion(latestVer, currentAppVersion)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"current_version":  normVer(currentAppVersion),
 			"latest_version":   latestVer,
