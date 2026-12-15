@@ -49,46 +49,6 @@ jobs:
             NPM_REGISTRY=
             APK_MIRROR=
 
-  macos-desktop:
-    runs-on: macos-latest
-    env:
-      GOPROXY: https://proxy.golang.org,direct
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: actions/setup-node@v6
-        with:
-          node-version: "22"
-          cache: "npm"
-          cache-dependency-path: web/package-lock.json
-
-      - uses: actions/setup-go@v6
-        with:
-          go-version: "1.26"
-
-      - name: Build frontend & native macOS Universal Desktop App (.dmg)
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          npm --prefix web ci
-          npm --prefix web run build
-          mkdir -p cmd/desktop/dist
-          find cmd/desktop/dist -mindepth 1 ! -name '.gitkeep' -delete
-          cp -r web/dist/. cmd/desktop/dist/
-          go install github.com/wailsapp/wails/v2/cmd/wails@latest
-          (cd cmd/desktop && "$(go env GOPATH)/bin/wails" build -platform darwin/universal -skipbindings -s)
-          cp cmd/desktop/build/darwin/icons.icns cmd/desktop/build/bin/NedShell.app/Contents/Resources/iconfile.icns
-          codesign --force --deep --sign - cmd/desktop/build/bin/NedShell.app
-          mkdir -p dist dmg-stage
-          cp -R cmd/desktop/build/bin/NedShell.app dmg-stage/
-          ln -s /Applications dmg-stage/Applications
-          hdiutil create -volname "NedShell ${VERSION}" -srcfolder dmg-stage -ov -format UDZO "dist/NedShell_${VERSION}_macOS_universal.dmg"
-
-      - name: Upload macOS artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos-desktop
-          path: dist/*.dmg
-
   linux-assets:
     runs-on: ubuntu-latest
     env:
@@ -158,41 +118,148 @@ jobs:
           name: linux-assets
           path: dist/*
 
-  publish-release:
-    needs: [macos-desktop, linux-assets]
-    if: ${{ !cancelled() && needs.linux-assets.result == 'success' }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download Linux & binary artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: linux-assets
-          path: dist/
-
-      - name: Download macOS .dmg artifact (if runner was available)
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          name: macos-desktop
-          path: dist/
-
-      - name: Generate SHA256SUMS.txt
+      - name: Publish Linux & standalone assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+
           cd dist
           shopt -s nullglob
-          files=(*.dmg *.deb *.rpm *.tar.gz *.zip)
-          sha256sum "${files[@]}" > SHA256SUMS.txt
+          files=(*.deb *.rpm *.tar.gz *.zip)
 
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v3
+          merge_checksums() {
+            sha256sum "${files[@]}" > new.sha256
+            rm -f existing.sha256
+            gh release download "${TAG}" -p "SHA256SUMS.txt" -O existing.sha256 2>/dev/null || true
+            if [ -s existing.sha256 ]; then
+              cp existing.sha256 merged.sha256
+              for f in "${files[@]}"; do
+                grep -Fv "  ${f}" merged.sha256 > merged.tmp || true
+                mv merged.tmp merged.sha256
+              done
+              cat new.sha256 >> merged.sha256
+              sort -k2,2 merged.sha256 > SHA256SUMS.txt
+              rm -f existing.sha256 merged.sha256 new.sha256
+            else
+              sort -k2,2 new.sha256 > SHA256SUMS.txt
+              rm -f existing.sha256 new.sha256
+            fi
+          }
+
+          RELEASE_BODY=$(cat <<BODY
+          ### Native Desktop & Packages
+          - **macOS (Apple Silicon & Intel):** Download \`NedShell_${VERSION}_macOS_universal.dmg\` and drag **NedShell** to \`/Applications\`.
+          - **Debian / Ubuntu / RHEL / Fedora:** \`.deb\` and \`.rpm\` packages include both the \`systemd\` daemon (\`/usr/bin/nedshell\`) and the native GTK/WebKitGTK desktop app (\`/usr/bin/nedshell-desktop\`).
+
+          ### Container Image
+          \`\`\`bash
+          docker pull ghcr.io/arashforoughi/nedshell:${TAG}
+          \`\`\`
+          BODY
+          )
+
+          merge_checksums
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" --clobber "${files[@]}" SHA256SUMS.txt
+          else
+            if ! gh release create "${TAG}" --title "${TAG}" --generate-notes --notes "${RELEASE_BODY}" "${files[@]}" SHA256SUMS.txt; then
+              merge_checksums
+              gh release upload "${TAG}" --clobber "${files[@]}" SHA256SUMS.txt
+            fi
+          fi
+
+  macos-desktop:
+    runs-on: macos-latest
+    env:
+      GOPROXY: https://proxy.golang.org,direct
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
         with:
-          generate_release_notes: true
-          body: |
-            ### Native Desktop & Packages
-            - **macOS (Apple Silicon & Intel):** Download `NedShell_${{ github.ref_name }}_macOS_universal.dmg` and drag **NedShell** to `/Applications`.
-            - **Debian / Ubuntu / RHEL / Fedora:** `.deb` and `.rpm` packages include both the `systemd` daemon (`/usr/bin/nedshell`) and the native GTK/WebKitGTK desktop app (`/usr/bin/nedshell-desktop`).
-            ### Container Image
-            ```bash
-            docker pull ghcr.io/arashforoughi/nedshell:${{ github.ref_name }}
-            ```
-          files: dist/*
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26"
+
+      - name: Build frontend & native macOS Universal Desktop App (.dmg)
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          npm --prefix web ci
+          npm --prefix web run build
+          mkdir -p cmd/desktop/dist
+          find cmd/desktop/dist -mindepth 1 ! -name '.gitkeep' -delete
+          cp -r web/dist/. cmd/desktop/dist/
+          go install github.com/wailsapp/wails/v2/cmd/wails@latest
+          (cd cmd/desktop && "$(go env GOPATH)/bin/wails" build -platform darwin/universal -skipbindings -s)
+          cp cmd/desktop/build/darwin/icons.icns cmd/desktop/build/bin/NedShell.app/Contents/Resources/iconfile.icns
+          codesign --force --deep --sign - cmd/desktop/build/bin/NedShell.app
+          mkdir -p dist dmg-stage
+          cp -R cmd/desktop/build/bin/NedShell.app dmg-stage/
+          ln -s /Applications dmg-stage/Applications
+          hdiutil create -volname "NedShell ${VERSION}" -srcfolder dmg-stage -ov -format UDZO "dist/NedShell_${VERSION}_macOS_universal.dmg"
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-desktop
+          path: dist/*.dmg
+
+      - name: Publish macOS .dmg to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+
+          cd dist
+          shopt -s nullglob
+          files=(*.dmg)
+
+          merge_checksums() {
+            shasum -a 256 "${files[@]}" > new.sha256
+            rm -f existing.sha256
+            gh release download "${TAG}" -p "SHA256SUMS.txt" -O existing.sha256 2>/dev/null || true
+            if [ -s existing.sha256 ]; then
+              cp existing.sha256 merged.sha256
+              for f in "${files[@]}"; do
+                grep -Fv "  ${f}" merged.sha256 > merged.tmp || true
+                mv merged.tmp merged.sha256
+              done
+              cat new.sha256 >> merged.sha256
+              sort -k2,2 merged.sha256 > SHA256SUMS.txt
+              rm -f existing.sha256 merged.sha256 new.sha256
+            else
+              sort -k2,2 new.sha256 > SHA256SUMS.txt
+              rm -f existing.sha256 new.sha256
+            fi
+          }
+
+          RELEASE_BODY=$(cat <<BODY
+          ### Native Desktop & Packages
+          - **macOS (Apple Silicon & Intel):** Download \`NedShell_${VERSION}_macOS_universal.dmg\` and drag **NedShell** to \`/Applications\`.
+          - **Debian / Ubuntu / RHEL / Fedora:** \`.deb\` and \`.rpm\` packages include both the \`systemd\` daemon (\`/usr/bin/nedshell\`) and the native GTK/WebKitGTK desktop app (\`/usr/bin/nedshell-desktop\`).
+
+          ### Container Image
+          \`\`\`bash
+          docker pull ghcr.io/arashforoughi/nedshell:${TAG}
+          \`\`\`
+          BODY
+          )
+
+          merge_checksums
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" --clobber "${files[@]}" SHA256SUMS.txt
+          else
+            if ! gh release create "${TAG}" --title "${TAG}" --generate-notes --notes "${RELEASE_BODY}" "${files[@]}" SHA256SUMS.txt; then
+              merge_checksums
+              gh release upload "${TAG}" --clobber "${files[@]}" SHA256SUMS.txt
+            fi
+          fi
