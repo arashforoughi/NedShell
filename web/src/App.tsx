@@ -1222,7 +1222,17 @@ export default function App() {
         return;
       }
 
-      if (matchesShortcut(e, shortcuts.toggleFullscreen)) {
+      const isBareF =
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.metaKey &&
+        (e.code === 'KeyF' || e.key === 'f' || e.key === 'F');
+      const isF11 = e.code === 'F11' || e.key === 'F11';
+      const hasModForFs =
+        Boolean(shortcuts.toggleFullscreen.ctrl || shortcuts.toggleFullscreen.alt || shortcuts.toggleFullscreen.meta) &&
+        matchesShortcut(e, shortcuts.toggleFullscreen);
+
+      if (!isBareF && (isF11 || hasModForFs)) {
         const targetEl = e.target as HTMLElement | null;
         const isTypingTarget = Boolean(
           targetEl &&
@@ -1231,13 +1241,7 @@ export default function App() {
               targetEl.tagName === 'SELECT' ||
               targetEl.isContentEditable)
         );
-        const isBarePrintable =
-          !e.ctrlKey &&
-          !e.altKey &&
-          !e.metaKey &&
-          (e.key.length === 1 || /^Key[A-Z]$/.test(e.code) || /^Digit[0-9]$/.test(e.code));
-        const inTerminal = Boolean(targetEl?.closest('.xterm'));
-        if (isTypingTarget || isBarePrintable || (inTerminal && !e.ctrlKey && !e.altKey && !e.metaKey && e.code !== 'F11')) {
+        if (isTypingTarget && !isF11) {
           return;
         }
         e.preventDefault();
