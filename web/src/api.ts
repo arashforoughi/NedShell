@@ -265,6 +265,12 @@ export const api = {
   deleteKnownHost: (id: string) =>
     request<{ deleted: string }>(`/api/known-hosts/${id}`, { method: 'DELETE' }),
 
+  getWindowFullscreen: () =>
+    request<{ supported: boolean; fullscreen: boolean }>('/api/window/fullscreen'),
+  toggleWindowFullscreen: () =>
+    request<{ supported: boolean; fullscreen: boolean }>('/api/window/fullscreen', {
+      method: 'POST',
+    }),
   openExternalURL: (url: string) =>
     request<{ ok: boolean }>('/api/system/open-url', {
       method: 'POST',

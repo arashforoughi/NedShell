@@ -6,7 +6,6 @@ import {
   formatBindingFromEvent,
   loadShortcuts,
   saveShortcuts,
-  resetShortcuts,
   matchesShortcut,
   loadTabJumpModifier,
   saveTabJumpModifier,
@@ -14,6 +13,7 @@ import {
   type ShortcutBinding,
   type ShortcutMap,
   type TabJumpModifier,
+  mergeShortcutsMap,
 } from './shortcutConfig';
 import {
   ClipboardList,
@@ -72,6 +72,7 @@ import {
   Zap,   Clock,
   Keyboard,
   MonitorDown,
+  Home,
 } from 'lucide-react';
 import { loadAlertSettings, saveAlertSettings, type AlertSettings } from './alertConfig';
 import { api } from './api';
@@ -819,6 +820,27 @@ export default function App() {
   const [shortcuts, setShortcuts] = useState<ShortcutMap>(() => loadShortcuts());
   const [tabJumpMod, setTabJumpMod] = useState<TabJumpModifier>(() => loadTabJumpModifier());
   const [recordingAction, setRecordingAction] = useState<ShortcutActionId | null>(null);
+  const [draftShortcuts, setDraftShortcuts] = useState<ShortcutMap>(() => loadShortcuts());
+  const [draftTabJumpMod, setDraftTabJumpMod] = useState<TabJumpModifier>(() => loadTabJumpModifier());
+
+  useEffect(() => {
+    if (showShortcutsModal) {
+      setDraftShortcuts(mergeShortcutsMap(shortcuts));
+      setDraftTabJumpMod(tabJumpMod);
+      setRecordingAction(null);
+    }
+  }, [showShortcutsModal, shortcuts, tabJumpMod]);
+
+  const persistShortcutsToBackend = useCallback((nextSc: ShortcutMap, nextJumpMod: TabJumpModifier) => {
+    saveShortcuts(nextSc);
+    saveTabJumpModifier(nextJumpMod);
+    void api.savePreferences({
+      ui_state: {
+        shortcuts: nextSc,
+        tab_jump_mod: nextJumpMod,
+      },
+    }).catch(() => {});
+  }, []);
 
   const updateShortcutBinding = useCallback((actionId: ShortcutActionId, binding: ShortcutBinding) => {
     setShortcuts((prev) => {
@@ -826,23 +848,6 @@ export default function App() {
       saveShortcuts(next);
       return next;
     });
-  }, []);
-
-  const resetSingleShortcut = useCallback((actionId: ShortcutActionId) => {
-    setShortcuts((prev) => {
-      const next = { ...prev, [actionId]: DEFAULT_SHORTCUTS[actionId] };
-      saveShortcuts(next);
-      return next;
-    });
-  }, []);
-
-  const handleResetAllShortcuts = useCallback(() => {
-    const fresh = resetShortcuts();
-    setShortcuts(fresh);
-    setTabJumpMod('alt');
-    saveTabJumpModifier('alt');
-    setRecordingAction(null);
-    notify('All keyboard shortcuts restored to defaults');
   }, []);
   const [deferredInstallPrompt, setDeferredInstallPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
@@ -1148,7 +1153,18 @@ export default function App() {
       const binding = formatBindingFromEvent(e);
       if (!binding) return;
       updateShortcutBinding(recordingAction, binding);
+      
+      const targetAction = recordingAction;
       setRecordingAction(null);
+      if (showShortcutsModal) {
+        setDraftShortcuts((prev) => ({ ...prev, [targetAction]: binding }));
+      } else {
+        setShortcuts((prev) => {
+          const next = { ...prev, [targetAction]: binding };
+          persistShortcutsToBackend(next, tabJumpMod);
+          return next;
+        });
+      }
     };
     window.addEventListener('keydown', onRecordKeyDown, true);
     return () => window.removeEventListener('keydown', onRecordKeyDown, true);
@@ -2045,8 +2061,9 @@ export default function App() {
           } catch {}
         }
         if (ui.shortcuts && typeof ui.shortcuts === 'object') {
-          const sc = ui.shortcuts as ShortcutMap;
+          const sc = mergeShortcutsMap(ui.shortcuts);
           setShortcuts(sc);
+          setDraftShortcuts(sc);
           saveShortcuts(sc);
         }
         if (ui.tab_jump_mod === 'alt' || ui.tab_jump_mod === 'ctrl+alt' || ui.tab_jump_mod === 'off') {
@@ -3554,26 +3571,39 @@ export default function App() {
               )}
             </div>
             <div className="space-y-1.5">
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setEditingSession(null)}
-                  className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white shadow-sm hover:bg-indigo-500 transition-colors"
-                  title="New Server"
-                >
-                  <Plus className="h-3.5 w-3.5 shrink-0" />
-                  <span>New Server</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openHostTerminal(false)}
-                  className="flex shrink-0 items-center justify-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 transition-colors"
-                  title="Open Localhost Terminal (Ctrl+T)"
-                >
-                  <TerminalIcon className="h-3.5 w-3.5 shrink-0" />
-                  <span>Localhost</span>
-                </button>
-              </div>
+              <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setEditingSession(null)}
+                    className="flex flex-1 min-w-0 items-center justify-center gap-1 rounded-lg bg-indigo-600 px-2 py-1.5 text-xs font-medium text-white shadow-sm hover:bg-indigo-500 transition-colors"
+                    title="New Server"
+                  >
+                    <Plus className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">New Server</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openHostTerminal(false)}
+                    className="flex shrink-0 items-center justify-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 transition-colors"
+                    title="Open Localhost Terminal (Ctrl+T)"
+                  >
+                    <TerminalIcon className="h-3.5 w-3.5 shrink-0" />
+                    <span>Localhost</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowHomeOverlay((v) => (tabs.length === 0 ? true : !v))}
+                    className={`flex shrink-0 items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors ${
+                      tabs.length === 0 || showHomeOverlay
+                        ? 'border-cyan-500/50 bg-cyan-500/20 text-cyan-200'
+                        : 'border-slate-700/90 bg-slate-800/80 text-slate-300 hover:border-cyan-500/40 hover:text-white'
+                    }`}
+                    title="Home Dashboard"
+                  >
+                    <Home className="h-3.5 w-3.5 shrink-0" />
+                    <span>Home</span>
+                  </button>
+                </div>
               <div className="grid grid-cols-3 gap-1.5">
                 <button
                   type="button"
@@ -4708,19 +4738,27 @@ export default function App() {
                 );
               })}
 
-              {/* Tabby-style New Localhost (+) and Command Palette buttons */}
+              {/* Tabby-style New Localhost (+), Home Dashboard, and Command Palette buttons */}
               <div className="flex shrink-0 items-center gap-0.5 pl-0.5">
+                <button
+                  type="button"
+                  onClick={() => openHostTerminal(false)}
+                  className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800/80 hover:text-white transition-colors"
+                  title={`New Localhost Tab (${shortcuts.newTab.label})`}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
                 <button
                   type="button"
                   onClick={() => setShowHomeOverlay((v) => (tabs.length === 0 ? true : !v))}
                   className={`flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
-                    showHomeOverlay && tabs.length > 0
-                      ? 'bg-indigo-600/30 text-indigo-200 ring-1 ring-indigo-500/50'
+                    tabs.length === 0 || showHomeOverlay
+                      ? 'bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-500/40'
                       : 'text-slate-400 hover:bg-slate-800/80 hover:text-white'
                   }`}
                   title="Home Dashboard"
                 >
-                  <Plus className="h-3.5 w-3.5" />
+                  <Home className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
@@ -6430,164 +6468,210 @@ export default function App() {
       )}
 
       {showShortcutsModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-xs"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) {
-              setRecordingAction(null);
-              setShowShortcutsModal(false);
-            }
-          }}
-        >
-          <div className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-700/90 bg-slate-900 shadow-2xl shadow-black/80">
-            {/* Header */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/75 px-5 py-3.5 shrink-0">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-indigo-500/40 bg-indigo-500/15 text-indigo-300">
-                  <Keyboard className="h-4 w-4" />
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-xs"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) {
+                setRecordingAction(null);
+                setDraftShortcuts(mergeShortcutsMap(shortcuts));
+                setDraftTabJumpMod(tabJumpMod);
+                setShowShortcutsModal(false);
+              }
+            }}
+          >
+            <div className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-700/90 bg-slate-900 shadow-2xl shadow-black/80">
+              {/* Header */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/75 px-5 py-3.5 shrink-0">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-indigo-500/40 bg-indigo-500/15 text-indigo-300">
+                    <Keyboard className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-white">Keyboard Shortcuts</h3>
+                    <p className="text-[11px] text-slate-400">
+                      Click any shortcut badge to record a custom key combination, then click Save
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <h3 className="text-sm font-bold text-white">Keyboard Shortcuts</h3>
-                  <p className="text-[11px] text-slate-400">
-                    Click any shortcut badge to record a custom key combination
-                  </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const fresh = mergeShortcutsMap(null);
+                      setDraftShortcuts(fresh);
+                      setDraftTabJumpMod('alt');
+                      setRecordingAction(null);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:border-slate-600 hover:text-white"
+                    title="Restore all shortcuts to defaults"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    <span>Reset All</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRecordingAction(null);
+                      setDraftShortcuts(mergeShortcutsMap(shortcuts));
+                      setDraftTabJumpMod(tabJumpMod);
+                      setShowShortcutsModal(false);
+                    }}
+                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                    aria-label="Close shortcuts modal"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
                 </div>
               </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleResetAllShortcuts}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:border-slate-600 hover:text-white"
-                  title="Restore all shortcuts to defaults"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  <span>Reset All</span>
-                </button>
+
+              {/* Browser-Safe Keybinding Tip */}
+              <div className="border-b border-slate-800/80 bg-indigo-950/25 px-5 py-2 text-[11px] text-slate-300 shrink-0">
+                <span className="font-semibold text-indigo-300">Tip:</span>{' '}
+                <kbd className="rounded border border-slate-700 bg-slate-800 px-1 py-0.5 font-mono text-[10px] text-slate-200">
+                  Ctrl + `
+                </kbd>{' '}
+                (right above <kbd className="rounded border border-slate-700 bg-slate-800 px-1 py-0.5 font-mono text-[10px] text-slate-200">Tab</kbd>) cycles NedShell tabs in both regular Chrome tabs and the installed desktop app without triggering Chrome&apos;s own tab switcher.
+              </div>
+
+              {/* Scrollable Shortcut Categories */}
+              <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+                {(['Tab Navigation', 'Workspace', 'Terminal'] as const).map((category) => {
+                  const items = SHORTCUT_DEFINITIONS.filter((d) => d.category === category);
+                  return (
+                    <div key={category} className="space-y-2">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-indigo-300">
+                        {category}
+                      </div>
+                      <div className="divide-y divide-slate-800/80 overflow-hidden rounded-xl border border-slate-800 bg-slate-950/60">
+                        {items.map((def) => {
+                          const current = draftShortcuts[def.id] || DEFAULT_SHORTCUTS[def.id];
+                          const defaultVal = DEFAULT_SHORTCUTS[def.id];
+                          const isRecording = recordingAction === def.id;
+                          const isModified = current.label !== defaultVal.label;
+                          const hasConflict = Object.entries(draftShortcuts).some(
+                            ([otherId, otherBinding]) =>
+                              otherId !== def.id && otherBinding?.label === current.label
+                          );
+
+                          return (
+                            <div
+                              key={def.id}
+                              className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-slate-900/50"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-medium text-slate-200">{def.title}</span>
+                                  {hasConflict && (
+                                    <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0 text-[10px] font-medium text-amber-300">
+                                      Conflict
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[11px] text-slate-400">{def.description}</p>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setRecordingAction((prev) => (prev === def.id ? null : def.id))
+                                  }
+                                  className={`min-w-[138px] rounded-lg border px-2.5 py-1 text-center font-mono text-[11px] font-semibold transition-all ${
+                                    isRecording
+                                      ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200 ring-2 ring-cyan-500/30 animate-pulse'
+                                      : hasConflict
+                                      ? 'border-amber-500/50 bg-amber-500/10 text-amber-200 hover:border-amber-400'
+                                      : isModified
+                                      ? 'border-indigo-500/50 bg-indigo-500/15 text-indigo-200 hover:border-indigo-400'
+                                      : 'border-slate-700 bg-slate-800/90 text-slate-200 hover:border-indigo-500/60 hover:text-white'
+                                  }`}
+                                  title="Click to record a new shortcut (Esc to cancel)"
+                                >
+                                  {isRecording ? 'Press shortcut...' : current.label}
+                                </button>
+
+                                {isModified && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setDraftShortcuts((prev) => ({
+                                        ...prev,
+                                        [def.id]: { ...DEFAULT_SHORTCUTS[def.id] },
+                                      }))
+                                    }
+                                    className="rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-slate-400 hover:border-slate-700 hover:text-white"
+                                    title={`Reset to default (${defaultVal.label})`}
+                                  >
+                                    <RotateCcw className="h-3 w-3" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        {category === 'Tab Navigation' && (
+                          <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 bg-slate-950/80">
+                            <div>
+                              <div className="font-medium text-slate-200">
+                                Direct Tab Jump (Keys 1 – 9)
+                              </div>
+                              <p className="text-[11px] text-slate-400">
+                                Hold modifier to peek tab numbers; press 1–8 for tab or 9 for last tab
+                              </p>
+                            </div>
+                            <SearchableSelect
+                              size="sm"
+                              value={draftTabJumpMod}
+                              onChange={(val) => setDraftTabJumpMod(val as TabJumpModifier)}
+                              options={[{ value: 'alt', label: 'Alt + 1..9' }, { value: 'ctrl+alt', label: 'Ctrl + Alt + 1..9' }, { value: 'off', label: 'Disabled' }]}
+                              placeholder="Alt + 1..9"
+                              searchPlaceholder="Filter shortcut mode..."
+                              className="w-44"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Footer: Cancel & Save */}
+              <div className="flex items-center justify-end gap-2.5 border-t border-slate-800 bg-slate-950/80 px-5 py-3 shrink-0">
                 <button
                   type="button"
                   onClick={() => {
                     setRecordingAction(null);
+                    setDraftShortcuts(mergeShortcutsMap(shortcuts));
+                    setDraftTabJumpMod(tabJumpMod);
                     setShowShortcutsModal(false);
                   }}
-                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                  className="rounded-lg border border-slate-700 bg-slate-800/80 px-4 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
                 >
-                  <X className="h-4 w-4" />
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const committed = mergeShortcutsMap(draftShortcuts);
+                    setRecordingAction(null);
+                    setShortcuts(committed);
+                    setTabJumpMod(draftTabJumpMod);
+                    persistShortcutsToBackend(committed, draftTabJumpMod);
+                    setShowShortcutsModal(false);
+                    notify('Keyboard shortcuts saved');
+                  }}
+                  className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-indigo-500 transition-colors"
+                >
+                  Save
                 </button>
               </div>
             </div>
-
-            {/* Browser-Safe Keybinding Tip */}
-            <div className="border-b border-slate-800/80 bg-indigo-950/25 px-5 py-2 text-[11px] text-slate-300 shrink-0">
-              <span className="font-semibold text-indigo-300">Tip:</span>{' '}
-              <kbd className="rounded border border-slate-700 bg-slate-800 px-1 py-0.5 font-mono text-[10px] text-slate-200">
-                Ctrl + `
-              </kbd>{' '}
-              (right above <kbd className="rounded border border-slate-700 bg-slate-800 px-1 py-0.5 font-mono text-[10px] text-slate-200">Tab</kbd>) cycles NedShell tabs in both regular Chrome tabs and the installed desktop app without triggering Chrome&apos;s own tab switcher.
-            </div>
-
-            {/* Scrollable Shortcut Categories */}
-            <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
-              {(['Tab Navigation', 'Workspace', 'Terminal'] as const).map((category) => {
-                const items = SHORTCUT_DEFINITIONS.filter((d) => d.category === category);
-                return (
-                  <div key={category} className="space-y-2">
-                    <div className="text-[11px] font-bold uppercase tracking-wider text-indigo-300">
-                      {category}
-                    </div>
-                    <div className="divide-y divide-slate-800/80 overflow-hidden rounded-xl border border-slate-800 bg-slate-950/60">
-                      {items.map((def) => {
-                        const current = shortcuts[def.id];
-                        const defaultVal = DEFAULT_SHORTCUTS[def.id];
-                        const isRecording = recordingAction === def.id;
-                        const isModified = current.label !== defaultVal.label;
-                        const hasConflict = Object.entries(shortcuts).some(
-                          ([otherId, otherBinding]) =>
-                            otherId !== def.id && otherBinding.label === current.label
-                        );
-
-                        return (
-                          <div
-                            key={def.id}
-                            className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-slate-900/50"
-                          >
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-2">
-                                <span className="font-medium text-slate-200">{def.title}</span>
-                                {hasConflict && (
-                                  <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0 text-[10px] font-medium text-amber-300">
-                                    Conflict
-                                  </span>
-                                )}
-                              </div>
-                              <p className="text-[11px] text-slate-400">{def.description}</p>
-                            </div>
-
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setRecordingAction((prev) => (prev === def.id ? null : def.id))
-                                }
-                                className={`min-w-[138px] rounded-lg border px-2.5 py-1 text-center font-mono text-[11px] font-semibold transition-all ${
-                                  isRecording
-                                    ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200 ring-2 ring-cyan-500/30 animate-pulse'
-                                    : hasConflict
-                                    ? 'border-amber-500/50 bg-amber-500/10 text-amber-200 hover:border-amber-400'
-                                    : isModified
-                                    ? 'border-indigo-500/50 bg-indigo-500/15 text-indigo-200 hover:border-indigo-400'
-                                    : 'border-slate-700 bg-slate-800/90 text-slate-200 hover:border-indigo-500/60 hover:text-white'
-                                }`}
-                                title="Click to record a new shortcut (Esc to cancel)"
-                              >
-                                {isRecording ? 'Press shortcut...' : current.label}
-                              </button>
-
-                              {isModified && (
-                                <button
-                                  type="button"
-                                  onClick={() => resetSingleShortcut(def.id)}
-                                  className="rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-slate-400 hover:border-slate-700 hover:text-white"
-                                  title={`Reset to default (${defaultVal.label})`}
-                                >
-                                  <RotateCcw className="h-3 w-3" />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
-
-                      {category === 'Tab Navigation' && (
-                        <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 bg-slate-950/80">
-                          <div>
-                            <div className="font-medium text-slate-200">
-                              Direct Tab Jump (Keys 1 – 9)
-                            </div>
-                            <p className="text-[11px] text-slate-400">
-                              Hold modifier to peek tab numbers; press 1–8 for tab or 9 for last tab
-                            </p>
-                          </div>
-                          <SearchableSelect
-                            size="sm"
-                            value={tabJumpMod}
-                            onChange={(val) => { const next = val as TabJumpModifier; setTabJumpMod(next); saveTabJumpModifier(next); }}
-                            options={[{ value: 'alt', label: 'Alt + 1..9' }, { value: 'ctrl+alt', label: 'Ctrl + Alt + 1..9' }, { value: 'off', label: 'Disabled' }]}
-                            placeholder="Alt + 1..9"
-                            searchPlaceholder="Filter shortcut mode..."
-                            className="w-44"
-                          />
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {showAppearanceModal && (
+        {showAppearanceModal && (
         <TerminalAppearancePopover
           settings={terminalSettings}
           onChange={handleSettingsChange}
@@ -6599,7 +6683,7 @@ export default function App() {
 
       {showAboutModal && (
         <AboutModal
-          version="0.8.11"
+          version="0.8.13"
           onUpdateBadgeChange={(hasUpd) => setUpdateBadgeCount(hasUpd ? 1 : 0)}
           onClose={() => setShowAboutModal(false)}
         />

@@ -81,18 +81,46 @@ func main() {
 	}
 
 	dataDir := resolveDesktopDataDir()
+	app := &DesktopApp{}
 	inst, err := appserver.Start(appserver.Config{
 		DataDir:    dataDir,
 		ListenAddr: "127.0.0.1:0",
+		ReadClipboard: func() (string, error) {
+			if app.ctx == nil {
+				return "", fmt.Errorf("desktop context not ready")
+			}
+			return runtime.ClipboardGetText(app.ctx)
+		},
+		WriteClipboard: func(text string) error {
+			if app.ctx == nil {
+				return fmt.Errorf("desktop context not ready")
+			}
+			return runtime.ClipboardSetText(app.ctx, text)
+		},
+		IsFullscreen: func() bool {
+			if app.ctx == nil {
+				return false
+			}
+			return runtime.WindowIsFullscreen(app.ctx)
+		},
+		ToggleFullscreen: func() bool {
+			if app.ctx == nil {
+				return false
+			}
+			if runtime.WindowIsFullscreen(app.ctx) {
+				runtime.WindowUnfullscreen(app.ctx)
+				return false
+			}
+			runtime.WindowFullscreen(app.ctx)
+			return true
+		},
 	}, distFS)
 	if err != nil {
 		log.Fatalf("start embedded server: %v", err)
 	}
 
-	app := &DesktopApp{
-		serverURL: "http://" + inst.Addr,
-		inst:      inst,
-	}
+	app.serverURL = "http://" + inst.Addr
+	app.inst = inst
 
 	err = wails.Run(&options.App{
 		Title:            "NedShell",
@@ -112,7 +140,7 @@ func main() {
 		Mac: &mac.Options{
 			TitleBar: mac.TitleBarDefault(),
 			About: &mac.AboutInfo{
-				Title:   "NedShell v0.8.11",
+				Title:   "NedShell v0.8.13",
 				Message: "Self-Hosted Web SSH Workspace, SFTP Browser & Encrypted Vault\nCreated by Arash Foroughi",
 				Icon:    appIcon,
 			},

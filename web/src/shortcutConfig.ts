@@ -421,88 +421,56 @@ export function matchesShortcut(
   return e.ctrlKey === binding.ctrl && e.metaKey === binding.meta;
 }
 
+export function mergeShortcutsMap(raw: unknown): ShortcutMap {
+  const merged: ShortcutMap = Object.keys(DEFAULT_SHORTCUTS).reduce((acc, k) => {
+    const key = k as ShortcutActionId;
+    acc[key] = { ...DEFAULT_SHORTCUTS[key] };
+    return acc;
+  }, {} as ShortcutMap);
+  if (!raw || typeof raw !== 'object') return merged;
+  const src = raw as Partial<Record<ShortcutActionId, Partial<ShortcutBinding>>>;
+  for (const k of Object.keys(DEFAULT_SHORTCUTS) as ShortcutActionId[]) {
+    const item = src[k];
+    if (item && typeof item === 'object' && typeof item.code === 'string' && item.code.trim() !== '') {
+      const ctrl = Boolean(item.ctrl);
+      const shift = Boolean(item.shift);
+      const alt = Boolean(item.alt);
+      const meta = Boolean(item.meta);
+      const code = item.code.trim();
+      const base: ShortcutBinding = {
+        ctrl,
+        shift,
+        alt,
+        meta,
+        code,
+        label: typeof item.label === 'string' && item.label.trim() ? item.label.trim() : code,
+      };
+      if (!item.label && true) {
+        base.label = buildBindingLabel(base);
+      }
+      merged[k] = base;
+    }
+  }
+  const fsBind = merged.toggleFullscreen;
+  if (
+    fsBind &&
+    !fsBind.ctrl &&
+    !fsBind.alt &&
+    !fsBind.meta &&
+    (/^Key[A-Z]$/.test(fsBind.code) || /^Digit[0-9]$/.test(fsBind.code))
+  ) {
+    merged.toggleFullscreen = { ...DEFAULT_SHORTCUTS.toggleFullscreen };
+  }
+  return merged;
+}
+
 export function loadShortcuts(): ShortcutMap {
   try {
     const raw = localStorage.getItem(SHORTCUTS_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_SHORTCUTS };
-    const parsed = JSON.parse(raw) as Partial<Record<ShortcutActionId, ShortcutBinding>>;
-    const merged: ShortcutMap = { ...DEFAULT_SHORTCUTS };
-    for (const key of Object.keys(DEFAULT_SHORTCUTS) as ShortcutActionId[]) {
-      const candidate = parsed[key];
-      if (
-        candidate &&
-        typeof candidate.code === 'string' &&
-        typeof candidate.ctrl === 'boolean' &&
-        typeof candidate.shift === 'boolean' &&
-        typeof candidate.alt === 'boolean' &&
-        typeof candidate.meta === 'boolean'
-      ) {
-        merged[key] = {
-          ...candidate,
-          label: candidate.label || buildBindingLabel(candidate),
-        };
-      }
-    }
-
-    let migrated = false;
-    if (!localStorage.getItem('nedshell_ctrl_tab_restored_v1')) {
-      localStorage.setItem('nedshell_ctrl_tab_restored_v1', '1');
-      if (merged.nextTab.code === 'Backquote' && merged.nextTab.ctrl && !merged.nextTab.shift && !merged.nextTab.alt) {
-        merged.nextTab = { ...DEFAULT_SHORTCUTS.nextTab };
-        migrated = true;
-      }
-      if (merged.prevTab.code === 'Backquote' && merged.prevTab.ctrl && merged.prevTab.shift && !merged.prevTab.alt) {
-        merged.prevTab = { ...DEFAULT_SHORTCUTS.prevTab };
-        migrated = true;
-      }
-    }
-
-    if (!localStorage.getItem('nedshell_shortcuts_migrated_v2')) {
-      localStorage.setItem('nedshell_shortcuts_migrated_v2', '1');
-      if (merged.toggleSidebar.code === 'KeyB' && merged.toggleSidebar.ctrl && !merged.toggleSidebar.shift && !merged.toggleSidebar.alt && !merged.toggleSidebar.meta) {
-        merged.toggleSidebar = { ...DEFAULT_SHORTCUTS.toggleSidebar };
-        migrated = true;
-      }
-      if (merged.newTab.code === 'KeyT' && merged.newTab.alt && !merged.newTab.ctrl && !merged.newTab.shift && !merged.newTab.meta) {
-        merged.newTab = { ...DEFAULT_SHORTCUTS.newTab };
-        migrated = true;
-      }
-      if (merged.commandPalette.code === 'KeyK' && merged.commandPalette.ctrl && !merged.commandPalette.shift && !merged.commandPalette.alt && !merged.commandPalette.meta) {
-        merged.commandPalette = { ...DEFAULT_SHORTCUTS.commandPalette };
-        migrated = true;
-      }
-    }
-
-    if (!localStorage.getItem('nedshell_shortcuts_migrated_v4')) {
-      localStorage.setItem('nedshell_shortcuts_migrated_v4', '1');
-      if (merged.closeTab.code === 'KeyW' && merged.closeTab.alt && !merged.closeTab.ctrl && !merged.closeTab.shift && !merged.closeTab.meta) {
-        merged.closeTab = { ...DEFAULT_SHORTCUTS.closeTab };
-        migrated = true;
-      }
-    }
-
-    // Prevent bare letter/digit fullscreen bindings (e.g. KeyF) from exiting fullscreen while typing
-    const fsBind = merged.toggleFullscreen;
-    if (
-      !fsBind.ctrl &&
-      !fsBind.alt &&
-      !fsBind.meta &&
-      (/^Key[A-Z]$/.test(fsBind.code) || /^Digit[0-9]$/.test(fsBind.code))
-    ) {
-      merged.toggleFullscreen = { ...DEFAULT_SHORTCUTS.toggleFullscreen };
-      migrated = true;
-    }
-
-    if (migrated) {
-      try {
-        localStorage.setItem(SHORTCUTS_STORAGE_KEY, JSON.stringify(merged));
-      } catch {
-        // Ignore storage quota errors
-      }
-    }
-    return merged;
+    if (!raw) return mergeShortcutsMap(null);
+    return mergeShortcutsMap(JSON.parse(raw));
   } catch {
-    return { ...DEFAULT_SHORTCUTS };
+    return mergeShortcutsMap(null);
   }
 }
 

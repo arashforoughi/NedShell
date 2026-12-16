@@ -42,8 +42,12 @@ func writeErr(w http.ResponseWriter, status int, err error) {
 }
 
 type Config struct {
-	DataDir    string
-	ListenAddr string
+	DataDir          string
+	ListenAddr       string
+	ReadClipboard    func() (string, error)
+	WriteClipboard   func(string) error
+	ToggleFullscreen func() bool
+	IsFullscreen     func() bool
 }
 
 type Instance struct {
@@ -397,7 +401,16 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 	ensureClipboardWatcher()
 
 	mux.HandleFunc("GET /api/clipboard", func(w http.ResponseWriter, r *http.Request) {
-		text, err := readSystemClipboard()
+		var (
+			text string
+			err  error
+		)
+		if cfg.ReadClipboard != nil {
+			text, err = cfg.ReadClipboard()
+		}
+		if cfg.ReadClipboard == nil || err != nil {
+			text, err = readSystemClipboard()
+		}
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
@@ -414,7 +427,14 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		if err := writeSystemClipboard(req.Text); err != nil {
+		var writeErrOut error
+		if cfg.WriteClipboard != nil {
+			writeErrOut = cfg.WriteClipboard(req.Text)
+		}
+		if cfg.WriteClipboard == nil || writeErrOut != nil {
+			writeErrOut = writeSystemClipboard(req.Text)
+		}
+		if err := writeErrOut; err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
@@ -423,7 +443,16 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 	})
 
 	mux.HandleFunc("GET /api/clipboard/history", func(w http.ResponseWriter, r *http.Request) {
-		if text, err := readSystemClipboard(); err == nil && text != "" {
+		readClip := readSystemClipboard
+		if cfg.ReadClipboard != nil {
+			readClip = func() (string, error) {
+				if t, e := cfg.ReadClipboard(); e == nil {
+					return t, nil
+				}
+				return readSystemClipboard()
+			}
+		}
+		if text, err := readClip(); err == nil && text != "" {
 			recordClipboardEntry(text)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"items": getClipboardHistory()})
@@ -803,6 +832,23 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 		}
 		return store.ResolveHops(rule.SessionID)
 	}
+
+	mux.HandleFunc("GET /api/window/fullscreen", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.IsFullscreen == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"supported": false, "fullscreen": false})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"supported": true, "fullscreen": cfg.IsFullscreen()})
+	})
+
+	mux.HandleFunc("POST /api/window/fullscreen", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.ToggleFullscreen == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"supported": false, "fullscreen": false})
+			return
+		}
+		fsState := cfg.ToggleFullscreen()
+		writeJSON(w, http.StatusOK, map[string]any{"supported": true, "fullscreen": fsState})
+	})
 
 	mux.HandleFunc("POST /api/system/open-url", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -1549,7 +1595,7 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 
 	// --- Activity & Connection Audit Log ---
 
-	const currentAppVersion = "0.8.11"
+	const currentAppVersion = "0.8.13"
 	initPreferenceRoutes(mux, prefsStore)
 	initRecordingRoutes(mux, recStore, prefsStore)
 	initUpdateRoutes(mux, currentAppVersion)

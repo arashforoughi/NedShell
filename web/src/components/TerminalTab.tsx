@@ -705,6 +705,9 @@ return () => window.removeEventListener("keydown", onKey);
             ev.code === 'NumpadSubtract' ||
             ev.key === '+' ||
             ev.key === '=' ||
+            ev.key === '*' ||
+            ev.key === '+' ||
+            ev.key === '=' ||
             ev.key === '-' ||
             ev.key === '_' ||
             ev.key === ')' ||

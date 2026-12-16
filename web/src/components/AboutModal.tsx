@@ -41,7 +41,7 @@ interface AboutModalProps {
 }
 
 export function AboutModal({
-  version = '0.8.11',
+  version = '0.8.13',
   onUpdateBadgeChange,
   onClose,
 }: AboutModalProps) {
