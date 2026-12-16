@@ -673,6 +673,14 @@ return () => window.removeEventListener("keydown", onKey);
       };
 
       term.attachCustomKeyEventHandler((ev) => {
+        if (
+          !ev.ctrlKey &&
+          !ev.altKey &&
+          !ev.metaKey &&
+          (ev.code === 'KeyF' || ev.key === 'f' || ev.key === 'F')
+        ) {
+          return true;
+        }
         const sc = shortcutsRef.current;
         const jumpMod = tabJumpModRef.current;
 

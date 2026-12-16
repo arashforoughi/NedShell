@@ -3621,7 +3621,6 @@ export default function App() {
                     title="Home Dashboard"
                   >
                     <Home className="h-3.5 w-3.5 shrink-0" />
-                    <span>Home</span>
                   </button>
                 </div>
               <div className="grid grid-cols-3 gap-1.5">
@@ -6703,7 +6702,7 @@ export default function App() {
 
       {showAboutModal && (
         <AboutModal
-          version="0.8.15"
+          version="0.8.16"
           onUpdateBadgeChange={(hasUpd) => setUpdateBadgeCount(hasUpd ? 1 : 0)}
           onClose={() => setShowAboutModal(false)}
         />
