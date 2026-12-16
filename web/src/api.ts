@@ -49,6 +49,8 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
+  disconnectStorageConfig: () =>
+    request<StorageConfig>('/api/storage/config', { method: 'DELETE' }),
 
   getStatus: () => request<VaultStatus>('/api/status'),
 
@@ -276,8 +278,27 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ url }),
     }),
-  syncPull: () => request<{ status: string }>('/api/sync/pull', { method: 'POST' }),
-  syncPush: () => request<{ status: string }>('/api/sync/push', { method: 'POST' }),
+  syncPull: () =>
+    request<{
+      ok?: boolean;
+      status?: string;
+      files?: string[];
+      branch?: string;
+      changed?: boolean;
+      sessions_count?: number;
+      folders_count?: number;
+      vault_locked?: boolean;
+    }>('/api/sync/pull', { method: 'POST' }),
+  syncPush: () =>
+    request<{
+      ok?: boolean;
+      status?: string;
+      files?: string[];
+      branch?: string;
+      changed?: boolean;
+      sessions_count?: number;
+      folders_count?: number;
+    }>('/api/sync/push', { method: 'POST' }),
 
   sftpList: (sessionId: string, dir = '') =>
     request<{ cwd: string; entries: FileEntry[] }>(

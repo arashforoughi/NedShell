@@ -597,6 +597,7 @@ export default function App() {
       const next = { ...prev, [folderName]: paletteIndex };
       try {
         localStorage.setItem(FOLDER_COLORS_KEY, JSON.stringify(next));
+      void api.savePreferences({ ui_state: { folder_colors: next } }).catch(() => {});
       } catch {
         // Ignore storage errors
       }
@@ -1425,6 +1426,7 @@ export default function App() {
       const next = !prev;
       try {
         localStorage.setItem(TELEMETRY_ENABLED_KEY, String(next));
+      void api.savePreferences({ ui_state: { telemetry_enabled: next } }).catch(() => {});
       } catch {
         // Ignore storage quota errors
       }
@@ -2099,10 +2101,19 @@ export default function App() {
 
   const handlePull = async () => {
     try {
-      await api.syncPull();
+      const res = await api.syncPull();
       await refreshAll();
       await applyRemotePreferences();
-      notify('Pulled latest state & personalization from remote storage');
+      const fileCount = res?.files?.length ?? 0;
+      const branchLabel = res?.branch ? ` (${res.branch})` : '';
+      if (res?.vault_locked) {
+        notify(`Pulled ${fileCount} file(s)${branchLabel} — unlock Vault with your synced Master Password`);
+      } else {
+        const sCount = typeof res?.sessions_count === 'number' ? res.sessions_count : null;
+        const fCount = typeof res?.folders_count === 'number' ? res.folders_count : null;
+        const detail = sCount !== null ? ` (${sCount} sessions, ${fCount ?? 0} folders)` : '';
+        notify(`Pulled ${fileCount} file(s)${branchLabel}${detail}`);
+      }
     } catch (err) {
       notify((err as Error).message);
     }
@@ -2110,8 +2121,15 @@ export default function App() {
 
   const handlePush = async () => {
     try {
-      await api.syncPush();
-      notify('Pushed encrypted vault & sessions to remote storage');
+      const res = await api.syncPush();
+      const fileCount = res?.files?.length ?? 0;
+      const branchLabel = res?.branch ? ` to ${res.branch}` : '';
+      const sCount = typeof res?.sessions_count === 'number' ? ` (${res.sessions_count} sessions)` : '';
+      if (res?.changed === false) {
+        notify(`Remote${branchLabel} is already up to date${sCount}`);
+      } else {
+        notify(`Pushed ${fileCount} file(s)${branchLabel}${sCount}`);
+      }
     } catch (err) {
       notify((err as Error).message);
     }
@@ -6703,7 +6721,7 @@ export default function App() {
 
       {showAboutModal && (
         <AboutModal
-          version="0.8.18"
+          version="0.8.19"
           onUpdateBadgeChange={(hasUpd) => setUpdateBadgeCount(hasUpd ? 1 : 0)}
           onClose={() => setShowAboutModal(false)}
         />

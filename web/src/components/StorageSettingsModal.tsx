@@ -8,6 +8,7 @@ import {
   FolderGit2,
   HardDrive,
   RefreshCw,
+  Trash2,
   X,
 } from 'lucide-react';
 import { api } from '../api';
@@ -24,6 +25,8 @@ export function StorageSettingsModal({ onSaved, onClose }: StorageSettingsModalP
   const [saving, setSaving] = useState(false);
   const [pushing, setPushing] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [error, setError] = useState('');
   const [testSuccess, setTestSuccess] = useState('');
 
@@ -118,6 +121,36 @@ export function StorageSettingsModal({ onSaved, onClose }: StorageSettingsModalP
     }
   };
 
+  const handleDisconnect = async () => {
+    setError('');
+    setTestSuccess('');
+    setDisconnecting(true);
+    try {
+      const reset = await api.disconnectStorageConfig();
+      setExisting(reset);
+      setProvider('local');
+      setRepoURL('');
+      setBranch('main');
+      setGitToken('');
+      setS3Endpoint('');
+      setS3Bucket('');
+      setS3Region('us-east-1');
+      setS3Prefix('nedshell');
+      setS3AccessKey('');
+      setS3SecretKey('');
+      setWebdavURL('');
+      setWebdavUsername('');
+      setWebdavPassword('');
+      setConfirmDisconnect(false);
+      onSaved();
+      onClose();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setDisconnecting(false);
+    }
+  };
+
   const handleSaveAndPush = async () => {
     setError('');
     setTestSuccess('');
@@ -176,18 +209,51 @@ export function StorageSettingsModal({ onSaved, onClose }: StorageSettingsModalP
         ) : (
           <div className="p-5 space-y-4">
             {existing?.enabled && (
-              <div className="flex items-center justify-between rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-300">
-                <span className="flex items-center gap-1.5 font-medium">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-300">
+                <span className="flex items-center gap-1.5 font-medium min-w-0">
                   <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                  Active backend: <strong className="uppercase">{existing.provider}</strong>
-                  {existing.provider === 'git' && existing.repo_url
-                    ? ` (${existing.repo_url})`
-                    : existing.provider === 's3' && existing.s3_bucket
-                    ? ` (${existing.s3_bucket})`
-                    : existing.provider === 'webdav' && existing.webdav_url
-                    ? ` (${existing.webdav_url})`
-                    : ''}
+                  <span className="truncate">
+                    Active backend: <strong className="uppercase">{existing.provider}</strong>
+                    {existing.provider === 'git' && existing.repo_url
+                      ? ` (${existing.repo_url})`
+                      : existing.provider === 's3' && existing.s3_bucket
+                      ? ` (${existing.s3_bucket})`
+                      : existing.provider === 'webdav' && existing.webdav_url
+                      ? ` (${existing.webdav_url})`
+                      : ''}
+                  </span>
                 </span>
+                {!confirmDisconnect ? (
+                  <button
+                    type="button"
+                    disabled={disconnecting || saving || pushing || testing}
+                    onClick={() => setConfirmDisconnect(true)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-500/25 disabled:opacity-50"
+                    title="Disconnect and remove saved sync credentials"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    Remove Sync
+                  </button>
+                ) : (
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={disconnecting}
+                      onClick={() => void handleDisconnect()}
+                      className="rounded-md bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                    >
+                      {disconnecting ? 'Removing...' : 'Confirm Remove'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={disconnecting}
+                      onClick={() => setConfirmDisconnect(false)}
+                      className="rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-300 hover:text-white"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 

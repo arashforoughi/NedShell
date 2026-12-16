@@ -66,6 +66,14 @@ type PublicStorageConfig struct {
 	HasWebDAVPassword bool   `json:"has_webdav_password"`
 }
 
+type SyncResult struct {
+	Files         []string `json:"files"`
+	Branch        string   `json:"branch,omitempty"`
+	Changed       bool     `json:"changed"`
+	SessionsCount int      `json:"sessions_count"`
+	FoldersCount  int      `json:"folders_count"`
+}
+
 type StorageManager struct {
 	mu      sync.RWMutex
 	dataDir string
@@ -201,14 +209,14 @@ func (m *StorageManager) mergeIncoming(in StorageConfig) StorageConfig {
 		WebDAVPassword: strings.TrimSpace(in.WebDAVPassword),
 	}
 
-	// Preserve existing secrets if left blank during an edit
-	if next.GitToken == "" {
+	// Preserve existing secrets only if staying on the same remote provider
+	if next.Provider == ProviderGit && next.GitToken == "" {
 		next.GitToken = cur.GitToken
 	}
-	if next.S3SecretKey == "" {
+	if next.Provider == ProviderS3 && next.S3SecretKey == "" {
 		next.S3SecretKey = cur.S3SecretKey
 	}
-	if next.WebDAVPassword == "" {
+	if next.Provider == ProviderWebDAV && next.WebDAVPassword == "" {
 		next.WebDAVPassword = cur.WebDAVPassword
 	}
 	return next
@@ -236,6 +244,44 @@ func (m *StorageManager) SaveConfig(in StorageConfig) (PublicStorageConfig, erro
 	m.mu.Unlock()
 
 	return m.GetPublicConfig(), nil
+}
+
+func (m *StorageManager) DisconnectConfig() (PublicStorageConfig, error) {
+	clean := StorageConfig{
+		Provider: ProviderLocal,
+		Branch:   "main",
+		S3Region: "us-east-1",
+		S3Prefix: "nedshell",
+	}
+	raw, err := json.MarshalIndent(clean, "", "  ")
+	if err != nil {
+		return PublicStorageConfig{}, err
+	}
+	if err := os.MkdirAll(m.dataDir, 0700); err != nil {
+		return PublicStorageConfig{}, err
+	}
+	if err := os.WriteFile(m.cfgPath, raw, 0600); err != nil {
+		return PublicStorageConfig{}, err
+	}
+	m.mu.Lock()
+	m.cfg = clean
+	m.mu.Unlock()
+	return m.GetPublicConfig(), nil
+}
+
+func (m *StorageManager) SessionCounts() (int, int) {
+	raw, err := os.ReadFile(filepath.Join(m.dataDir, "sessions.json"))
+	if err != nil {
+		return 0, 0
+	}
+	var sf struct {
+		Folders  []any `json:"folders"`
+		Sessions []any `json:"sessions"`
+	}
+	if err := json.Unmarshal(raw, &sf); err != nil {
+		return 0, 0
+	}
+	return len(sf.Sessions), len(sf.Folders)
 }
 
 func (m *StorageManager) TestConfig(in StorageConfig) error {
@@ -281,44 +327,80 @@ func validateConfig(cfg StorageConfig) error {
 	}
 }
 
-var syncedFilenames = []string{"sessions.json", "vault.enc", "preferences.json"}
+var syncedFilenames = []string{
+	"sessions.json",
+	"vault.enc",
+	"preferences.json",
+	"snippets.json",
+	"tunnels.json",
+	"known_hosts.json",
+	"ssh_config_settings.json",
+}
 
 func (m *StorageManager) Pull() error {
-	m.mu.RLock()
-	cfg := m.cfg
-	m.mu.RUnlock()
-
-	switch cfg.Provider {
-	case ProviderLocal:
-		return errors.New("remote sync is set to Local Volume Only; configure Git, S3, or WebDAV first")
-	case ProviderGit:
-		return m.pullGit(cfg)
-	case ProviderS3:
-		return m.pullS3(cfg)
-	case ProviderWebDAV:
-		return m.pullWebDAV(cfg)
-	default:
-		return fmt.Errorf("unsupported provider %q", cfg.Provider)
-	}
+	_, err := m.PullWithResult()
+	return err
 }
 
 func (m *StorageManager) Push() error {
+	_, err := m.PushWithResult()
+	return err
+}
+
+func (m *StorageManager) PullWithResult() (SyncResult, error) {
 	m.mu.RLock()
 	cfg := m.cfg
 	m.mu.RUnlock()
 
+	var (
+		res SyncResult
+		err error
+	)
 	switch cfg.Provider {
 	case ProviderLocal:
-		return errors.New("remote sync is set to Local Volume Only; configure Git, S3, or WebDAV first")
+		return res, errors.New("remote sync is set to Local Volume Only; configure Git, S3, or WebDAV first")
 	case ProviderGit:
-		return m.pushGit(cfg)
+		res, err = m.pullGit(cfg)
 	case ProviderS3:
-		return m.pushS3(cfg)
+		res, err = m.pullS3(cfg)
 	case ProviderWebDAV:
-		return m.pushWebDAV(cfg)
+		res, err = m.pullWebDAV(cfg)
 	default:
-		return fmt.Errorf("unsupported provider %q", cfg.Provider)
+		return res, fmt.Errorf("unsupported provider %q", cfg.Provider)
 	}
+	if err != nil {
+		return res, err
+	}
+	res.SessionsCount, res.FoldersCount = m.SessionCounts()
+	return res, nil
+}
+
+func (m *StorageManager) PushWithResult() (SyncResult, error) {
+	m.mu.RLock()
+	cfg := m.cfg
+	m.mu.RUnlock()
+
+	var (
+		res SyncResult
+		err error
+	)
+	switch cfg.Provider {
+	case ProviderLocal:
+		return res, errors.New("remote sync is set to Local Volume Only; configure Git, S3, or WebDAV first")
+	case ProviderGit:
+		res, err = m.pushGit(cfg)
+	case ProviderS3:
+		res, err = m.pushS3(cfg)
+	case ProviderWebDAV:
+		res, err = m.pushWebDAV(cfg)
+	default:
+		return res, fmt.Errorf("unsupported provider %q", cfg.Provider)
+	}
+	if err != nil {
+		return res, err
+	}
+	res.SessionsCount, res.FoldersCount = m.SessionCounts()
+	return res, nil
 }
 
 // --- Git Backend ---
@@ -328,142 +410,237 @@ func gitAuth(cfg StorageConfig) *githttp.BasicAuth {
 		return nil
 	}
 	return &githttp.BasicAuth{
-		Username: "git",
+		Username: "x-access-token",
 		Password: cfg.GitToken,
 	}
 }
 
-func testGit(cfg StorageConfig) error {
+func listRemoteRefs(cfg StorageConfig) ([]*plumbing.Reference, error) {
 	rem := git.NewRemote(nil, &config.RemoteConfig{
 		Name: "origin",
 		URLs: []string{cfg.RepoURL},
 	})
-	_, err := rem.List(&git.ListOptions{Auth: gitAuth(cfg)})
-	if err != nil {
+	return rem.List(&git.ListOptions{Auth: gitAuth(cfg)})
+}
+
+func testGit(cfg StorageConfig) error {
+	if _, err := listRemoteRefs(cfg); err != nil {
 		return fmt.Errorf("git connection failed: %w", err)
 	}
 	return nil
 }
 
-func (m *StorageManager) pullGit(cfg StorageConfig) error {
-	tmpDir, err := os.MkdirTemp("", "nedshell-git-*")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(tmpDir)
-
-	repo, err := git.PlainClone(tmpDir, false, &git.CloneOptions{
-		URL:           cfg.RepoURL,
-		Auth:          gitAuth(cfg),
-		ReferenceName: plumbing.NewBranchReferenceName(cfg.Branch),
-		SingleBranch:  true,
-		Depth:         1,
-	})
-	if err != nil {
-		// Fallback to default clone if branch does not exist yet
-		repo, err = git.PlainClone(tmpDir, false, &git.CloneOptions{
-			URL:   cfg.RepoURL,
-			Auth:  gitAuth(cfg),
-			Depth: 1,
-		})
-		if err != nil {
-			return fmt.Errorf("git clone failed: %w", err)
+func resolveRemoteBranch(refs []*plumbing.Reference, preferred string) (string, bool) {
+	targetRef := plumbing.NewBranchReferenceName(preferred)
+	for _, r := range refs {
+		if r.Name() == targetRef {
+			return preferred, true
 		}
 	}
-	_ = repo
-
-	copied := 0
-	for _, name := range syncedFilenames {
-		src := filepath.Join(tmpDir, name)
-		if data, readErr := os.ReadFile(src); readErr == nil {
-			if writeErr := os.WriteFile(filepath.Join(m.dataDir, name), data, 0600); writeErr != nil {
-				return writeErr
-			}
-			copied++
+	for _, r := range refs {
+		if r.Name() == plumbing.HEAD && r.Type() == plumbing.SymbolicReference && r.Target().IsBranch() {
+			return r.Target().Short(), true
 		}
 	}
-	if copied == 0 {
-		return errors.New("repository is empty (no sessions.json or vault.enc found yet)")
+	for _, r := range refs {
+		if r.Name().IsBranch() {
+			return r.Name().Short(), true
+		}
 	}
-	return nil
+	return preferred, false
 }
 
-func (m *StorageManager) pushGit(cfg StorageConfig) error {
+func (m *StorageManager) pullGit(cfg StorageConfig) (SyncResult, error) {
+	refs, err := listRemoteRefs(cfg)
+	if err != nil {
+		return SyncResult{}, fmt.Errorf("git connection failed: %w", err)
+	}
+	branchName, hasBranch := resolveRemoteBranch(refs, cfg.Branch)
+	if !hasBranch {
+		return SyncResult{}, errors.New("remote git repository is empty (push from another device first)")
+	}
+
 	tmpDir, err := os.MkdirTemp("", "nedshell-git-*")
 	if err != nil {
-		return err
+		return SyncResult{}, err
 	}
 	defer os.RemoveAll(tmpDir)
 
-	branchRef := plumbing.NewBranchReferenceName(cfg.Branch)
-	repo, err := git.PlainClone(tmpDir, false, &git.CloneOptions{
+	_, err = git.PlainClone(tmpDir, false, &git.CloneOptions{
 		URL:           cfg.RepoURL,
 		Auth:          gitAuth(cfg),
-		ReferenceName: branchRef,
+		ReferenceName: plumbing.NewBranchReferenceName(branchName),
 		SingleBranch:  true,
-		Depth:         1,
 	})
 	if err != nil {
-		repo, err = git.PlainInit(tmpDir, false)
-		if err != nil {
-			return err
+		return SyncResult{}, fmt.Errorf("git clone branch %q failed: %w", branchName, err)
+	}
+
+	if err := os.MkdirAll(m.dataDir, 0700); err != nil {
+		return SyncResult{}, err
+	}
+
+	var pulled []string
+	for _, name := range syncedFilenames {
+		src := filepath.Join(tmpDir, name)
+		data, readErr := os.ReadFile(src)
+		if readErr != nil {
+			if os.IsNotExist(readErr) {
+				continue
+			}
+			return SyncResult{}, readErr
 		}
-		_, err = repo.CreateRemote(&config.RemoteConfig{
-			Name: "origin",
-			URLs: []string{cfg.RepoURL},
+		if writeErr := os.WriteFile(filepath.Join(m.dataDir, name), data, 0600); writeErr != nil {
+			return SyncResult{}, writeErr
+		}
+		pulled = append(pulled, name)
+	}
+	if len(pulled) == 0 {
+		return SyncResult{}, fmt.Errorf("branch %q has no NedShell files (sessions.json, vault.enc, or preferences.json)", branchName)
+	}
+	return SyncResult{
+		Files:   pulled,
+		Branch:  branchName,
+		Changed: true,
+	}, nil
+}
+
+func (m *StorageManager) pushGit(cfg StorageConfig) (SyncResult, error) {
+	refs, err := listRemoteRefs(cfg)
+	if err != nil {
+		return SyncResult{}, fmt.Errorf("git connection failed: %w", err)
+	}
+
+	tmpDir, err := os.MkdirTemp("", "nedshell-git-*")
+	if err != nil {
+		return SyncResult{}, err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	targetBranch := strings.TrimSpace(cfg.Branch)
+	if targetBranch == "" {
+		targetBranch = "main"
+	}
+	targetRef := plumbing.NewBranchReferenceName(targetBranch)
+
+	remoteHasTarget := false
+	for _, r := range refs {
+		if r.Name() == targetRef {
+			remoteHasTarget = true
+			break
+		}
+	}
+
+	var repo *git.Repository
+	if remoteHasTarget {
+		repo, err = git.PlainClone(tmpDir, false, &git.CloneOptions{
+			URL:           cfg.RepoURL,
+			Auth:          gitAuth(cfg),
+			ReferenceName: targetRef,
+			SingleBranch:  true,
 		})
 		if err != nil {
-			return err
+			return SyncResult{}, fmt.Errorf("git clone branch %q failed: %w", targetBranch, err)
+		}
+	} else if fallbackBranch, hasAny := resolveRemoteBranch(refs, targetBranch); hasAny {
+		repo, err = git.PlainClone(tmpDir, false, &git.CloneOptions{
+			URL:           cfg.RepoURL,
+			Auth:          gitAuth(cfg),
+			ReferenceName: plumbing.NewBranchReferenceName(fallbackBranch),
+			SingleBranch:  true,
+		})
+		if err != nil {
+			return SyncResult{}, fmt.Errorf("git clone branch %q failed: %w", fallbackBranch, err)
+		}
+	} else {
+		repo, err = git.PlainInit(tmpDir, false)
+		if err != nil {
+			return SyncResult{}, err
+		}
+		if _, err = repo.CreateRemote(&config.RemoteConfig{
+			Name: "origin",
+			URLs: []string{cfg.RepoURL},
+		}); err != nil {
+			return SyncResult{}, err
+		}
+		if err = repo.Storer.SetReference(plumbing.NewSymbolicReference(plumbing.HEAD, targetRef)); err != nil {
+			return SyncResult{}, err
 		}
 	}
 
 	wt, err := repo.Worktree()
 	if err != nil {
-		return err
+		return SyncResult{}, err
 	}
 
+	var staged []string
 	for _, name := range syncedFilenames {
 		src := filepath.Join(m.dataDir, name)
-		if data, readErr := os.ReadFile(src); readErr == nil {
-			if writeErr := os.WriteFile(filepath.Join(tmpDir, name), data, 0600); writeErr != nil {
-				return writeErr
+		data, readErr := os.ReadFile(src)
+		if readErr != nil {
+			if os.IsNotExist(readErr) {
+				continue
 			}
-			_, _ = wt.Add(name)
+			return SyncResult{}, readErr
 		}
+		dst := filepath.Join(tmpDir, name)
+		if writeErr := os.WriteFile(dst, data, 0600); writeErr != nil {
+			return SyncResult{}, writeErr
+		}
+		if _, addErr := wt.Add(name); addErr != nil {
+			return SyncResult{}, fmt.Errorf("git add %s failed: %w", name, addErr)
+		}
+		staged = append(staged, name)
+	}
+
+	if len(staged) == 0 {
+		return SyncResult{}, fmt.Errorf("no local NedShell files found in %s to push", m.dataDir)
 	}
 
 	status, err := wt.Status()
 	if err != nil {
-		return err
+		return SyncResult{}, err
 	}
-	if status.IsClean() {
-		return nil
-	}
-
-	_, err = wt.Commit("chore(nedshell): sync encrypted vault and sessions", &git.CommitOptions{
-		Author: &object.Signature{
-			Name:  "NedShell Sync",
-			Email: "sync@nedshell.local",
-			When:  time.Now().UTC(),
-		},
-	})
-	if err != nil {
-		return err
+	if status.IsClean() && remoteHasTarget {
+		return SyncResult{
+			Files:   staged,
+			Branch:  targetBranch,
+			Changed: false,
+		}, nil
 	}
 
-	refSpec := config.RefSpec(fmt.Sprintf("refs/heads/%s:refs/heads/%s", cfg.Branch, cfg.Branch))
-	if head, headErr := repo.Head(); headErr == nil && head.Name() != branchRef {
-		refSpec = config.RefSpec(fmt.Sprintf("%s:refs/heads/%s", head.Name(), cfg.Branch))
+	if !status.IsClean() {
+		_, err = wt.Commit("chore(nedshell): sync encrypted vault, sessions and preferences", &git.CommitOptions{
+			Author: &object.Signature{
+				Name:  "NedShell Sync",
+				Email: "sync@nedshell.local",
+				When:  time.Now().UTC(),
+			},
+		})
+		if err != nil {
+			return SyncResult{}, fmt.Errorf("git commit failed: %w", err)
+		}
 	}
+
+	headRefName := targetRef
+	if head, headErr := repo.Head(); headErr == nil && head.Name().IsBranch() {
+		headRefName = head.Name()
+	}
+	refSpec := config.RefSpec(fmt.Sprintf("%s:refs/heads/%s", headRefName, targetBranch))
 
 	if err := repo.Push(&git.PushOptions{
 		RemoteName: "origin",
 		Auth:       gitAuth(cfg),
 		RefSpecs:   []config.RefSpec{refSpec},
 	}); err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
-		return fmt.Errorf("git push failed: %w", err)
+		return SyncResult{}, fmt.Errorf("git push to %s failed: %w", targetBranch, err)
 	}
-	return nil
+
+	return SyncResult{
+		Files:   staged,
+		Branch:  targetBranch,
+		Changed: true,
+	}, nil
 }
 
 // --- S3-Compatible Storage (AWS S3, Hetzner, MinIO, R2, SeaweedFS) ---
@@ -563,15 +740,15 @@ func testS3(cfg StorageConfig) error {
 	return fmt.Errorf("S3 returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 }
 
-func (m *StorageManager) pullS3(cfg StorageConfig) error {
+func (m *StorageManager) pullS3(cfg StorageConfig) (SyncResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	copied := 0
+	var pulled []string
 	for _, name := range syncedFilenames {
 		resp, err := doS3Request(ctx, cfg, http.MethodGet, name, nil)
 		if err != nil {
-			return err
+			return SyncResult{}, err
 		}
 		data, readErr := io.ReadAll(resp.Body)
 		resp.Body.Close()
@@ -580,45 +757,47 @@ func (m *StorageManager) pullS3(cfg StorageConfig) error {
 			continue
 		}
 		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("S3 GET %s failed (HTTP %d)", name, resp.StatusCode)
+			return SyncResult{}, fmt.Errorf("S3 GET %s failed (HTTP %d)", name, resp.StatusCode)
 		}
 		if readErr != nil {
-			return readErr
+			return SyncResult{}, readErr
 		}
 		if err := os.WriteFile(filepath.Join(m.dataDir, name), data, 0600); err != nil {
-			return err
+			return SyncResult{}, err
 		}
-		copied++
+		pulled = append(pulled, name)
 	}
-	if copied == 0 {
-		return errors.New("no synced files found in S3 bucket yet")
+	if len(pulled) == 0 {
+		return SyncResult{}, errors.New("no synced files found in S3 bucket yet")
 	}
-	return nil
+	return SyncResult{Files: pulled, Changed: true}, nil
 }
 
-func (m *StorageManager) pushS3(cfg StorageConfig) error {
+func (m *StorageManager) pushS3(cfg StorageConfig) (SyncResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
+	var pushed []string
 	for _, name := range syncedFilenames {
 		data, err := os.ReadFile(filepath.Join(m.dataDir, name))
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue
 			}
-			return err
+			return SyncResult{}, err
 		}
 		resp, err := doS3Request(ctx, cfg, http.MethodPut, name, data)
 		if err != nil {
-			return err
+			return SyncResult{}, err
 		}
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		resp.Body.Close()
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return fmt.Errorf("S3 PUT %s failed (HTTP %d): %s", name, resp.StatusCode, strings.TrimSpace(string(respBody)))
+			return SyncResult{}, fmt.Errorf("S3 PUT %s failed (HTTP %d): %s", name, resp.StatusCode, strings.TrimSpace(string(respBody)))
 		}
+		pushed = append(pushed, name)
 	}
-	return nil
+	return SyncResult{Files: pushed, Changed: len(pushed) > 0}, nil
 }
 
 // --- WebDAV Backend (Nextcloud / OwnCloud / Google Drive via rclone WebDAV) ---
@@ -655,15 +834,15 @@ func testWebDAV(cfg StorageConfig) error {
 	return fmt.Errorf("WebDAV returned HTTP %d", resp.StatusCode)
 }
 
-func (m *StorageManager) pullWebDAV(cfg StorageConfig) error {
+func (m *StorageManager) pullWebDAV(cfg StorageConfig) (SyncResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	copied := 0
+	var pulled []string
 	for _, name := range syncedFilenames {
 		resp, err := doWebDAVRequest(ctx, cfg, http.MethodGet, name, nil)
 		if err != nil {
-			return err
+			return SyncResult{}, err
 		}
 		data, readErr := io.ReadAll(resp.Body)
 		resp.Body.Close()
@@ -672,44 +851,46 @@ func (m *StorageManager) pullWebDAV(cfg StorageConfig) error {
 			continue
 		}
 		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("WebDAV GET %s failed (HTTP %d)", name, resp.StatusCode)
+			return SyncResult{}, fmt.Errorf("WebDAV GET %s failed (HTTP %d)", name, resp.StatusCode)
 		}
 		if readErr != nil {
-			return readErr
+			return SyncResult{}, readErr
 		}
 		if err := os.WriteFile(filepath.Join(m.dataDir, name), data, 0600); err != nil {
-			return err
+			return SyncResult{}, err
 		}
-		copied++
+		pulled = append(pulled, name)
 	}
-	if copied == 0 {
-		return errors.New("no synced files found at WebDAV URL yet")
+	if len(pulled) == 0 {
+		return SyncResult{}, errors.New("no synced files found at WebDAV URL yet")
 	}
-	return nil
+	return SyncResult{Files: pulled, Changed: true}, nil
 }
 
-func (m *StorageManager) pushWebDAV(cfg StorageConfig) error {
+func (m *StorageManager) pushWebDAV(cfg StorageConfig) (SyncResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
+	var pushed []string
 	for _, name := range syncedFilenames {
 		data, err := os.ReadFile(filepath.Join(m.dataDir, name))
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue
 			}
-			return err
+			return SyncResult{}, err
 		}
 		resp, err := doWebDAVRequest(ctx, cfg, http.MethodPut, name, data)
 		if err != nil {
-			return err
+			return SyncResult{}, err
 		}
 		resp.Body.Close()
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return fmt.Errorf("WebDAV PUT %s failed (HTTP %d)", name, resp.StatusCode)
+			return SyncResult{}, fmt.Errorf("WebDAV PUT %s failed (HTTP %d)", name, resp.StatusCode)
 		}
+		pushed = append(pushed, name)
 	}
-	return nil
+	return SyncResult{Files: pushed, Changed: len(pushed) > 0}, nil
 }
 
 func sha256Hex(data []byte) string {

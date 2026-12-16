@@ -1,6 +1,7 @@
 package appserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,12 +12,11 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"bytes"
 	"os"
 	"os/exec"
-	"runtime"
-	"path/filepath"
 	"path"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,7 +29,6 @@ import (
 	gitSync "github.com/arashforoughi/NedShell/internal/sync"
 	"github.com/arashforoughi/NedShell/internal/vault"
 )
-
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -212,6 +211,16 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 		writeJSON(w, http.StatusOK, pub)
 	})
 
+	mux.HandleFunc("DELETE /api/storage/config", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		pub, err := storageMgr.DisconnectConfig()
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, pub)
+	})
+
 	mux.HandleFunc("POST /api/storage/test", func(w http.ResponseWriter, r *http.Request) {
 		var req storagesync.StorageConfig
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -226,21 +235,44 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 	})
 
 	mux.HandleFunc("POST /api/sync/pull", func(w http.ResponseWriter, r *http.Request) {
-		if err := storageMgr.Pull(); err != nil {
+		res, err := storageMgr.PullWithResult()
+		if err != nil {
 			writeErr(w, http.StatusBadGateway, err)
 			return
 		}
-		_ = store.Reload()
-		_ = prefsStore.Reload()
-		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		if err := store.Reload(); err != nil {
+			writeErr(w, http.StatusInternalServerError, fmt.Errorf("pulled files but failed to reload sessions/vault: %w", err))
+			return
+		}
+		if err := prefsStore.Reload(); err != nil {
+			writeErr(w, http.StatusInternalServerError, fmt.Errorf("pulled files but failed to reload preferences: %w", err))
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":             true,
+			"files":          res.Files,
+			"branch":         res.Branch,
+			"changed":        res.Changed,
+			"sessions_count": res.SessionsCount,
+			"folders_count":  res.FoldersCount,
+			"vault_locked":   !store.IsUnlocked(),
+		})
 	})
 
 	mux.HandleFunc("POST /api/sync/push", func(w http.ResponseWriter, r *http.Request) {
-		if err := storageMgr.Push(); err != nil {
+		res, err := storageMgr.PushWithResult()
+		if err != nil {
 			writeErr(w, http.StatusBadGateway, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":             true,
+			"files":          res.Files,
+			"branch":         res.Branch,
+			"changed":        res.Changed,
+			"sessions_count": res.SessionsCount,
+			"folders_count":  res.FoldersCount,
+		})
 	})
 
 	mux.HandleFunc("POST /api/auth/login", func(w http.ResponseWriter, r *http.Request) {
@@ -310,7 +342,6 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 		store.Lock()
 		writeJSON(w, http.StatusOK, map[string]bool{"unlocked": false})
 	})
-
 
 	mux.HandleFunc("POST /api/vault/password", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -395,7 +426,6 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 		}
 		writeJSON(w, http.StatusOK, data)
 	})
-
 
 	// --- Native System Clipboard Bridge & History ---
 	ensureClipboardWatcher()
@@ -1538,7 +1568,6 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 		writeJSON(w, http.StatusOK, map[string]string{"path": req.Path, "mode": fmt.Sprintf("%04o", parsedMode)})
 	})
 
-
 	mux.HandleFunc("POST /api/sftp/{id}/save-local", func(w http.ResponseWriter, r *http.Request) {
 		sessionID := r.PathValue("id")
 		var req struct {
@@ -1595,7 +1624,7 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 
 	// --- Activity & Connection Audit Log ---
 
-	const currentAppVersion = "0.8.18"
+	const currentAppVersion = "0.8.19"
 	initPreferenceRoutes(mux, prefsStore)
 	initRecordingRoutes(mux, recStore, prefsStore)
 	initUpdateRoutes(mux, currentAppVersion)
@@ -1655,7 +1684,6 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 		},
 	}, nil
 }
-
 
 func readSystemClipboard() (string, error) {
 	var candidates [][]string
@@ -1725,7 +1753,6 @@ func writeSystemClipboard(text string) error {
 	}
 	return fmt.Errorf("no clipboard utility available")
 }
-
 
 type clipboardHistoryItem struct {
 	ID        string `json:"id"`
