@@ -111,7 +111,6 @@ func (s *Store) HasPIN() bool {
 	return err == nil
 }
 
-
 func (s *Store) ChangeMasterPassword(currentPassword, newPassword string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -191,7 +190,13 @@ func (s *Store) UnlockWithPIN(pin string) error {
 		return fmt.Errorf("invalid PIN (%d/5 attempts)", fails)
 	}
 	_ = os.Remove(s.pinFailsPath())
-	return s.Unlock(string(masterBytes))
+	if err := s.Unlock(string(masterBytes)); err != nil {
+		// Stale local PIN points to an older Master Password (e.g. after pulling vault.enc from another device)
+		_ = os.Remove(s.pinPath())
+		_ = os.Remove(s.pinFailsPath())
+		return errors.New("local PIN does not match the synced vault — PIN cleared, please unlock with your synced Master Password")
+	}
+	return nil
 }
 
 func (s *Store) IsInitialized() bool {
@@ -586,7 +591,6 @@ func (s *Store) DeleteSnippet(id string) error {
 	return s.saveSessionsLocked()
 }
 
-
 func (s *Store) GetSSHConfigSettings() model.SSHConfigSettings {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -639,7 +643,6 @@ func (s *Store) DeleteTunnel(id string) error {
 	s.sessions.Tunnels = filtered
 	return s.saveSessionsLocked()
 }
-
 
 func localSSHKeyCredentials() []model.Credential {
 	discovered := ssh.DiscoverLocalSSHPrivateKeys()
@@ -782,7 +785,6 @@ func (s *Store) UpsertCredential(cred model.Credential) error {
 	s.vault.Credentials[cred.ID] = cred
 	return s.saveVaultLocked()
 }
-
 
 // ImportLocalSSHKeys imports private keys from ~/.ssh into the unlocked vault, skipping duplicates.
 func (s *Store) ImportLocalSSHKeys() (int, error) {
@@ -1120,6 +1122,9 @@ func (s *Store) Reload() error {
 	if wasUnlocked && pw != "" {
 		if _, err := os.Stat(vaultPath); err == nil {
 			if err := s.Unlock(pw); err != nil {
+				// Pulled vault.enc uses a different Master Password; clear stale local PIN so UI asks for Master Password
+				_ = os.Remove(s.pinPath())
+				_ = os.Remove(s.pinFailsPath())
 				s.Lock()
 			}
 		}

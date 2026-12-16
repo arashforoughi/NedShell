@@ -180,7 +180,7 @@ export function VaultModal({
       const msg = (err as Error).message;
       setError(msg);
       setPinCode('');
-      if (msg.includes('Master Password')) {
+      if (msg.toLowerCase().includes('master password')) {
         setUnlockMethod('password');
       }
     } finally {
