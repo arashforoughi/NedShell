@@ -72,6 +72,7 @@ import {
   Zap,   Clock,
   Keyboard,
   MonitorDown,
+  Home,
 } from 'lucide-react';
 import { loadAlertSettings, saveAlertSettings, type AlertSettings } from './alertConfig';
 import { api } from './api';
@@ -3554,26 +3555,39 @@ export default function App() {
               )}
             </div>
             <div className="space-y-1.5">
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setEditingSession(null)}
-                  className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white shadow-sm hover:bg-indigo-500 transition-colors"
-                  title="New Server"
-                >
-                  <Plus className="h-3.5 w-3.5 shrink-0" />
-                  <span>New Server</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openHostTerminal(false)}
-                  className="flex shrink-0 items-center justify-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 transition-colors"
-                  title="Open Localhost Terminal (Ctrl+T)"
-                >
-                  <TerminalIcon className="h-3.5 w-3.5 shrink-0" />
-                  <span>Localhost</span>
-                </button>
-              </div>
+              <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setEditingSession(null)}
+                    className="flex flex-1 min-w-0 items-center justify-center gap-1 rounded-lg bg-indigo-600 px-2 py-1.5 text-xs font-medium text-white shadow-sm hover:bg-indigo-500 transition-colors"
+                    title="New Server"
+                  >
+                    <Plus className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">New Server</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openHostTerminal(false)}
+                    className="flex shrink-0 items-center justify-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 transition-colors"
+                    title="Open Localhost Terminal (Ctrl+T)"
+                  >
+                    <TerminalIcon className="h-3.5 w-3.5 shrink-0" />
+                    <span>Localhost</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowHomeOverlay((v) => (tabs.length === 0 ? true : !v))}
+                    className={`flex shrink-0 items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors ${
+                      tabs.length === 0 || showHomeOverlay
+                        ? 'border-cyan-500/50 bg-cyan-500/20 text-cyan-200'
+                        : 'border-slate-700/90 bg-slate-800/80 text-slate-300 hover:border-cyan-500/40 hover:text-white'
+                    }`}
+                    title="Home Dashboard"
+                  >
+                    <Home className="h-3.5 w-3.5 shrink-0" />
+                    <span>Home</span>
+                  </button>
+                </div>
               <div className="grid grid-cols-3 gap-1.5">
                 <button
                   type="button"
@@ -4708,19 +4722,27 @@ export default function App() {
                 );
               })}
 
-              {/* Tabby-style New Localhost (+) and Command Palette buttons */}
+              {/* Tabby-style New Localhost (+), Home Dashboard, and Command Palette buttons */}
               <div className="flex shrink-0 items-center gap-0.5 pl-0.5">
+                <button
+                  type="button"
+                  onClick={() => openHostTerminal(false)}
+                  className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800/80 hover:text-white transition-colors"
+                  title={`New Localhost Tab (${shortcuts.newTab.label})`}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
                 <button
                   type="button"
                   onClick={() => setShowHomeOverlay((v) => (tabs.length === 0 ? true : !v))}
                   className={`flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
-                    showHomeOverlay && tabs.length > 0
-                      ? 'bg-indigo-600/30 text-indigo-200 ring-1 ring-indigo-500/50'
+                    tabs.length === 0 || showHomeOverlay
+                      ? 'bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-500/40'
                       : 'text-slate-400 hover:bg-slate-800/80 hover:text-white'
                   }`}
                   title="Home Dashboard"
                 >
-                  <Plus className="h-3.5 w-3.5" />
+                  <Home className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
@@ -6599,7 +6621,7 @@ export default function App() {
 
       {showAboutModal && (
         <AboutModal
-          version="0.8.11"
+          version="0.8.12"
           onUpdateBadgeChange={(hasUpd) => setUpdateBadgeCount(hasUpd ? 1 : 0)}
           onClose={() => setShowAboutModal(false)}
         />
