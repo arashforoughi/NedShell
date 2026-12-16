@@ -41,7 +41,7 @@ interface AboutModalProps {
 }
 
 export function AboutModal({
-  version = '0.8.10',
+  version = '0.8.11',
   onUpdateBadgeChange,
   onClose,
 }: AboutModalProps) {
@@ -60,6 +60,17 @@ export function AboutModal({
   });
 
   const repoUrl = 'https://github.com/arashforoughi/NedShell';
+  const openExternalLink = (e: React.MouseEvent, targetUrl: string) => {
+    e.preventDefault();
+    void api.openExternalURL(targetUrl).catch(() => {
+      const rt = (window as unknown as { runtime?: { BrowserOpenURL?: (u: string) => void } }).runtime;
+      if (rt?.BrowserOpenURL) {
+        rt.BrowserOpenURL(targetUrl);
+      } else {
+        window.open(targetUrl, '_blank', 'noopener,noreferrer');
+      }
+    });
+  };
   const githubProfileUrl = 'https://github.com/arashforoughi';
   const linkedinProfileUrl = 'https://www.linkedin.com/in/arashforoughi/';
 
@@ -321,13 +332,7 @@ export function AboutModal({
                   href={githubProfileUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  onClick={(e) => {
-                    const rt = (window as unknown as { runtime?: { BrowserOpenURL?: (u: string) => void } }).runtime;
-                    if (rt?.BrowserOpenURL) {
-                      e.preventDefault();
-                      rt.BrowserOpenURL(githubProfileUrl);
-                    }
-                  }}
+                  onClick={(e) => openExternalLink(e, githubProfileUrl)}
                   className="inline-flex items-center gap-2 rounded-lg border border-slate-700/90 bg-slate-950/90 px-3.5 py-2 text-xs font-semibold text-slate-100 shadow-sm transition-all hover:border-cyan-400/60 hover:bg-slate-800 hover:text-white"
                   title="Arash Foroughi on GitHub"
                 >
@@ -345,13 +350,7 @@ export function AboutModal({
                   href={linkedinProfileUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  onClick={(e) => {
-                    const rt = (window as unknown as { runtime?: { BrowserOpenURL?: (u: string) => void } }).runtime;
-                    if (rt?.BrowserOpenURL) {
-                      e.preventDefault();
-                      rt.BrowserOpenURL(linkedinProfileUrl);
-                    }
-                  }}
+                  onClick={(e) => openExternalLink(e, linkedinProfileUrl)}
                   className="inline-flex items-center gap-2 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3.5 py-2 text-xs font-semibold text-sky-200 shadow-sm transition-all hover:border-sky-400/70 hover:bg-sky-500/25 hover:text-white"
                   title="Arash Foroughi on LinkedIn"
                 >
@@ -369,13 +368,7 @@ export function AboutModal({
                 href={repoUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                onClick={(e) => {
-                  const rt = (window as unknown as { runtime?: { BrowserOpenURL?: (u: string) => void } }).runtime;
-                  if (rt?.BrowserOpenURL) {
-                    e.preventDefault();
-                    rt.BrowserOpenURL(repoUrl);
-                  }
-                }}
+                onClick={(e) => openExternalLink(e, repoUrl)}
                 className="truncate font-mono text-[11px] text-cyan-300/90 hover:text-cyan-200 hover:underline transition-colors"
               >
                 github.com/arashforoughi/NedShell

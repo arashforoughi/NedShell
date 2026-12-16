@@ -281,7 +281,7 @@ func validateConfig(cfg StorageConfig) error {
 	}
 }
 
-var syncedFilenames = []string{"sessions.json", "vault.enc"}
+var syncedFilenames = []string{"sessions.json", "vault.enc", "preferences.json"}
 
 func (m *StorageManager) Pull() error {
 	m.mu.RLock()

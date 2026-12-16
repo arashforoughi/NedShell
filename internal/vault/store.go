@@ -1076,19 +1076,55 @@ func (s *Store) ResolveHopsPassive(sessionID string) ([]ssh.Hop, error) {
 }
 
 // ReloadFromDisk reloads metadata files (sessions, snippets, tunnels) and updates initialization state after a remote pull.
-func (s *Store) Reload() error {
-	s.Lock()
+func (s *Store) ResolveDirectHop(host string, port int, username string, credentialID string) (ssh.Hop, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	data, err := os.ReadFile(filepath.Join(s.dataDir, "sessions.json"))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
+	if !s.unlocked {
+		return ssh.Hop{}, ErrVaultLocked
+	}
+	s.lastActivity = time.Now()
+	if port <= 0 {
+		port = 22
+	}
+	if strings.TrimSpace(username) == "" {
+		username = "root"
+	}
+	sess := model.Session{
+		Host:         strings.TrimSpace(host),
+		Port:         port,
+		Username:     strings.TrimSpace(username),
+		CredentialID: strings.TrimSpace(credentialID),
+	}
+	return s.buildHopForSessionLocked(sess, "", true)
+}
+
+func (s *Store) Reload() error {
+	s.mu.Lock()
+	if data, err := os.ReadFile(filepath.Join(s.dataDir, "sessions.json")); err == nil {
+		var next model.SessionsFile
+		if err := json.Unmarshal(data, &next); err != nil {
+			s.mu.Unlock()
+			return err
 		}
+		s.sessions = next
+	} else if !os.IsNotExist(err) {
+		s.mu.Unlock()
 		return err
 	}
-	return json.Unmarshal(data, &s.sessions)
+	wasUnlocked := s.unlocked
+	pw := s.masterPassword
+	vaultPath := filepath.Join(s.dataDir, "vault.enc")
+	s.mu.Unlock()
+
+	if wasUnlocked && pw != "" {
+		if _, err := os.Stat(vaultPath); err == nil {
+			if err := s.Unlock(pw); err != nil {
+				s.Lock()
+			}
+		}
+	}
+	return nil
 }
 
 type RemoteDesktopTarget struct {

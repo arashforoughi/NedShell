@@ -227,6 +227,7 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 			return
 		}
 		_ = store.Reload()
+		_ = prefsStore.Reload()
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
@@ -789,15 +790,62 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 		writeJSON(w, http.StatusOK, out)
 	})
 
+	resolveTunnelRuleHops := func(rule model.TunnelRule, passive bool) ([]ssh.Hop, error) {
+		if rule.SessionID == "__direct__" || (rule.SessionID == "" && strings.TrimSpace(rule.DirectHost) != "") {
+			hop, err := store.ResolveDirectHop(rule.DirectHost, rule.DirectPort, rule.DirectUser, rule.DirectCredentialID)
+			if err != nil {
+				return nil, err
+			}
+			return []ssh.Hop{hop}, nil
+		}
+		if passive {
+			return store.ResolveHopsPassive(rule.SessionID)
+		}
+		return store.ResolveHops(rule.SessionID)
+	}
+
+	mux.HandleFunc("POST /api/system/open-url", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			URL string `json:"url"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		target := strings.TrimSpace(req.URL)
+		if !strings.HasPrefix(target, "https://") && !strings.HasPrefix(target, "http://") {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("only http and https URLs are allowed"))
+			return
+		}
+		var cmd *exec.Cmd
+		switch runtime.GOOS {
+		case "darwin":
+			cmd = exec.Command("/usr/bin/open", target)
+		case "windows":
+			cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", target)
+		default:
+			cmd = exec.Command("xdg-open", target)
+		}
+		if err := cmd.Start(); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
 	mux.HandleFunc("POST /api/tunnels", func(w http.ResponseWriter, r *http.Request) {
 		var rule model.TunnelRule
 		if err := json.NewDecoder(r.Body).Decode(&rule); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		if strings.TrimSpace(rule.Name) == "" || rule.SessionID == "" || rule.LocalPort < 1 || rule.LocalPort > 65535 {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("name, session_id, and valid local_port are required"))
+		hasTarget := rule.SessionID != "" || strings.TrimSpace(rule.DirectHost) != ""
+		if strings.TrimSpace(rule.Name) == "" || !hasTarget || rule.LocalPort < 1 || rule.LocalPort > 65535 {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("name, target host/session, and valid local_port are required"))
 			return
+		}
+		if rule.SessionID == "" && strings.TrimSpace(rule.DirectHost) != "" {
+			rule.SessionID = "__direct__"
 		}
 		if rule.Type != "local" && rule.Type != "remote" && rule.Type != "socks5" {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("type must be 'local', 'remote', or 'socks5'"))
@@ -850,7 +898,7 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 		}
 		ruleCopy := *targetRule
 		if err := tunnelMgr.StartSupervised(ruleCopy, func() ([]ssh.Hop, error) {
-			return store.ResolveHops(ruleCopy.SessionID)
+			return resolveTunnelRuleHops(ruleCopy, false)
 		}); err != nil {
 			writeErr(w, http.StatusBadGateway, err)
 			return
@@ -1501,7 +1549,7 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 
 	// --- Activity & Connection Audit Log ---
 
-	const currentAppVersion = "0.8.10"
+	const currentAppVersion = "0.8.11"
 	initPreferenceRoutes(mux, prefsStore)
 	initRecordingRoutes(mux, recStore, prefsStore)
 	initUpdateRoutes(mux, currentAppVersion)
@@ -1575,6 +1623,7 @@ func readSystemClipboard() (string, error) {
 			{"wl-paste", "--no-newline"},
 			{"xclip", "-o", "-selection", "clipboard"},
 			{"xsel", "--clipboard", "--output"},
+			{"python3", "-c", "import tkinter as tk; r = tk.Tk(); r.withdraw(); print(r.clipboard_get(), end='')"},
 		}
 	}
 	var lastErr error

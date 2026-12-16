@@ -265,6 +265,11 @@ export const api = {
   deleteKnownHost: (id: string) =>
     request<{ deleted: string }>(`/api/known-hosts/${id}`, { method: 'DELETE' }),
 
+  openExternalURL: (url: string) =>
+    request<{ ok: boolean }>('/api/system/open-url', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    }),
   syncPull: () => request<{ status: string }>('/api/sync/pull', { method: 'POST' }),
   syncPush: () => request<{ status: string }>('/api/sync/push', { method: 'POST' }),
 
@@ -486,11 +491,13 @@ export const api = {
   getPreferences: () =>
     request<{
       terminal_settings?: Record<string, unknown>;
+      ui_state?: Record<string, unknown>;
       recording_history_limit?: number;
     }>('/api/preferences'),
 
   savePreferences: (payload: {
     terminal_settings?: Record<string, unknown>;
+    ui_state?: Record<string, unknown>;
     recording_history_limit?: number;
   }) =>
     request<{

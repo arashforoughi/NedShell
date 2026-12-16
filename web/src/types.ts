@@ -116,6 +116,10 @@ export interface TunnelRule {
   id: string;
   name: string;
   session_id: string;
+  direct_host?: string;
+  direct_port?: number;
+  direct_user?: string;
+  direct_credential_id?: string;
   type: 'local' | 'socks5' | 'remote' | 'remote';
   local_host?: string;
   local_port: number;

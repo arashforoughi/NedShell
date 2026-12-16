@@ -176,6 +176,37 @@ function getFolderStyle(folder: string) {
   }
   return FOLDER_PALETTES[hash % FOLDER_PALETTES.length];
 }
+
+const FOLDER_COLORS_KEY = 'nedshell_folder_colors_v1';
+const FOLDER_COLOR_LABELS = [
+  'Indigo',
+  'Cyan',
+  'Emerald',
+  'Amber',
+  'Rose',
+  'Violet',
+  'Orange',
+  'Teal',
+];
+
+function loadFolderColors(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(FOLDER_COLORS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function resolveFolderPalette(folder: string, customColors: Record<string, number>) {
+  const idx = customColors[folder];
+  if (typeof idx === 'number' && idx >= 0 && idx < FOLDER_PALETTES.length) {
+    return FOLDER_PALETTES[idx];
+  }
+  return getFolderStyle(folder);
+}
 const TELEMETRY_ENABLED_KEY = 'nedshell_telemetry_enabled';
 const SIDEBAR_PINNED_KEY = 'nedshell_sidebar_pinned';
 const SIDEBAR_OPEN_KEY = 'nedshell_sidebar_open';
@@ -549,12 +580,28 @@ export default function App() {
 
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>(() => {
     try {
-      const raw = localStorage.getItem(COLLAPSED_FOLDERS_KEY);
-      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+      localStorage.removeItem(COLLAPSED_FOLDERS_KEY);
     } catch {
-      return {};
+      // Ignore storage errors
     }
+    return {};
   });
+
+  const [folderColors, setFolderColors] = useState<Record<string, number>>(() =>
+    loadFolderColors()
+  );
+
+  const handleSetFolderColor = useCallback((folderName: string, paletteIndex: number) => {
+    setFolderColors((prev) => {
+      const next = { ...prev, [folderName]: paletteIndex };
+      try {
+        localStorage.setItem(FOLDER_COLORS_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
 
   const [recentSessionIds, setRecentSessionIds] = useState<string[]>(() => {
     try {
@@ -640,6 +687,7 @@ export default function App() {
 
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  const [showHomeOverlay, setShowHomeOverlay] = useState(false);
 
   useEffect(() => {
     const validIds = new Set(sessions.map((s) => s.id));
@@ -840,7 +888,7 @@ export default function App() {
   const [showExportModal, setShowExportModal] = useState(false);
   const [selectedSessionIds, setSelectedSessionIds] = useState<string[]>([]);
   const [multiSelectMode, setMultiSelectMode] = useState(false);
-  const [favoritesCollapsed, setFavoritesCollapsed] = useState(false);
+  const [favoritesCollapsed, setFavoritesCollapsed] = useState(true);
   const [openSessionMenuId, setOpenSessionMenuId] = useState<string | null>(null);
   const [sessionMenuUpward, setSessionMenuUpward] = useState(false);
   const [draggedSessionId, setDraggedSessionId] = useState<string | null>(null);
@@ -1167,12 +1215,13 @@ export default function App() {
               targetEl.tagName === 'SELECT' ||
               targetEl.isContentEditable)
         );
-        const isBareLetterOrDigit =
+        const isBarePrintable =
           !e.ctrlKey &&
           !e.altKey &&
           !e.metaKey &&
-          (/^Key[A-Z]$/.test(e.code) || /^Digit[0-9]$/.test(e.code));
-        if (isTypingTarget || isBareLetterOrDigit) {
+          (e.key.length === 1 || /^Key[A-Z]$/.test(e.code) || /^Digit[0-9]$/.test(e.code));
+        const inTerminal = Boolean(targetEl?.closest('.xterm'));
+        if (isTypingTarget || isBarePrintable || (inTerminal && !e.ctrlKey && !e.altKey && !e.metaKey && e.code !== 'F11')) {
           return;
         }
         e.preventDefault();
@@ -1181,7 +1230,7 @@ export default function App() {
         return;
       }
 
-      if (matchesShortcut(e, shortcuts.appZoomIn) || ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === '+' || e.code === 'NumpadAdd' || (e.shiftKey && e.code === 'Equal')))) {
+      if (matchesShortcut(e, shortcuts.appZoomIn) || ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && (e.code === 'Equal' || e.code === 'NumpadAdd' || e.key === '+'))) {
         e.preventDefault();
         e.stopPropagation();
         setTerminalSettings((prev) => {
@@ -1264,8 +1313,9 @@ export default function App() {
 
       // Terminal Font Zoom (Ctrl++ / Ctrl+= / Ctrl+- / Ctrl+0) — zoom terminal font only, never browser zoom
       const isZoomIn =
-        matchesShortcut(e, shortcuts.fontZoomIn) ||
+        (!e.shiftKey && matchesShortcut(e, shortcuts.fontZoomIn)) ||
         ((e.ctrlKey || e.metaKey) &&
+          !e.shiftKey &&
           !e.altKey &&
           (e.code === 'Equal' || e.code === 'NumpadAdd' || e.key === '+' || e.key === '='));
       if (isZoomIn) {
@@ -1281,8 +1331,9 @@ export default function App() {
       }
 
       const isZoomOut =
-        matchesShortcut(e, shortcuts.fontZoomOut) ||
+        (!e.shiftKey && matchesShortcut(e, shortcuts.fontZoomOut)) ||
         ((e.ctrlKey || e.metaKey) &&
+          !e.shiftKey &&
           !e.altKey &&
           (e.code === 'Minus' || e.code === 'NumpadSubtract' || e.key === '-' || e.key === '_'));
       if (isZoomOut) {
@@ -1361,15 +1412,7 @@ export default function App() {
   };
 
   const toggleFolder = (folder: string) => {
-    setCollapsedFolders((prev) => {
-      const next = { ...prev, [folder]: !prev[folder] };
-      try {
-        localStorage.setItem(COLLAPSED_FOLDERS_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore storage quota errors
-      }
-      return next;
-    });
+    setCollapsedFolders((prev) => ({ ...prev, [folder]: !prev[folder] }));
   };
 
   useEffect(() => {
@@ -1529,6 +1572,7 @@ export default function App() {
   };
 
   const selectTab = (tabId: string) => {
+    setShowHomeOverlay(false);
     setActiveTabId(tabId);
     clearTabAlert(tabId);
     if (layoutMode === 'single') {
@@ -1568,6 +1612,7 @@ export default function App() {
   };
 
   const openClusterSessions = (targetSessions: Session[], enableBroadcast = true) => {
+    setShowHomeOverlay(false);
     if (targetSessions.length === 0) return;
     const seenFolders = new Set<string>();
     for (const s of targetSessions) {
@@ -1609,6 +1654,7 @@ export default function App() {
   };
 
   const openHostTerminal = (_splitPane = false, initialCommand?: string, customTitle?: string) => {
+    setShowHomeOverlay(false);
     const session: Session = { id: '__local__', type: 'local', name: 'Localhost', host: 'localhost', port: 0, username: 'local', credential_id: '' };
     const tabId = `${session.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     setTabs((prev) => [...prev, { tabId, session, customTitle, initialCommand }]);
@@ -1626,6 +1672,7 @@ export default function App() {
   };
 
   const openSessionTab = (session: Session) => {
+    setShowHomeOverlay(false);
     if (session.type !== 'local') {
       recordRecentSession(session.id);
       recordRecentFolder(session.folder_id || 'General');
@@ -1974,11 +2021,50 @@ export default function App() {
     await refreshAll();
   };
 
+  const applyRemotePreferences = useCallback(async () => {
+    try {
+      const prefRes = await api.getPreferences();
+      if (prefRes?.terminal_settings) {
+        const parsedTs = parseTerminalSettingsObject(prefRes.terminal_settings);
+        setTerminalSettings(parsedTs);
+        saveTerminalSettings(parsedTs);
+      }
+      const ui = prefRes?.ui_state;
+      if (ui && typeof ui === 'object') {
+        if (ui.folder_colors && typeof ui.folder_colors === 'object') {
+          const fc = ui.folder_colors as Record<string, number>;
+          setFolderColors(fc);
+          try {
+            localStorage.setItem(FOLDER_COLORS_KEY, JSON.stringify(fc));
+          } catch {}
+        }
+        if (typeof ui.telemetry_enabled === 'boolean') {
+          setTelemetryEnabled(ui.telemetry_enabled);
+          try {
+            localStorage.setItem(TELEMETRY_ENABLED_KEY, String(ui.telemetry_enabled));
+          } catch {}
+        }
+        if (ui.shortcuts && typeof ui.shortcuts === 'object') {
+          const sc = ui.shortcuts as ShortcutMap;
+          setShortcuts(sc);
+          saveShortcuts(sc);
+        }
+        if (ui.tab_jump_mod === 'alt' || ui.tab_jump_mod === 'ctrl+alt' || ui.tab_jump_mod === 'off') {
+          setTabJumpMod(ui.tab_jump_mod);
+          saveTabJumpModifier(ui.tab_jump_mod);
+        }
+      }
+    } catch {
+      // Ignore if preferences.json is not present yet
+    }
+  }, []);
+
   const handlePull = async () => {
     try {
       await api.syncPull();
       await refreshAll();
-      notify('Pulled latest state from remote storage');
+      await applyRemotePreferences();
+      notify('Pulled latest state & personalization from remote storage');
     } catch (err) {
       notify((err as Error).message);
     }
@@ -2407,20 +2493,6 @@ export default function App() {
     return [sshCfg, ...copy];
   }, [rawRecentFolderEntries]);
 
-  const topTunnels = useMemo(() => {
-    const rankMap = new Map(recentTunnelIds.map((id, idx) => [id, idx]));
-    return [...tunnels]
-      .sort((a, b) => {
-        const aRank = rankMap.has(a.id) ? rankMap.get(a.id)! : Number.MAX_SAFE_INTEGER;
-        const bRank = rankMap.has(b.id) ? rankMap.get(b.id)! : Number.MAX_SAFE_INTEGER;
-        if (aRank !== bRank) return aRank - bRank;
-        if (a.running !== b.running) return a.running ? -1 : 1;
-        const aTraffic = (a.active_conns || 0) * 1_000_000 + (a.bytes_tx || 0) + (a.bytes_rx || 0);
-        const bTraffic = (b.active_conns || 0) * 1_000_000 + (b.bytes_tx || 0) + (b.bytes_rx || 0);
-        return bTraffic - aTraffic;
-      })
-      .slice(0, 2);
-  }, [tunnels, recentTunnelIds]);
 
   const unassignedTabs = useMemo(
     () => tabs.filter((t) => !visiblePaneIds.includes(t.tabId)),
@@ -3462,13 +3534,24 @@ export default function App() {
 
           <div className="p-3 space-y-2 border-b border-slate-800/80">
             <div className="relative">
-              <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-500" />
+              <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-500" />
               <input
                 placeholder="Filter servers..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                className="w-full rounded-lg border border-slate-800 bg-slate-950 pl-8 pr-3 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                className="w-full rounded-lg border border-slate-800 bg-slate-950 pl-8 pr-7 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
               />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  title="Clear filter"
+                  aria-label="Clear filter"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
             <div className="space-y-1.5">
               <div className="flex items-center gap-1.5">
@@ -3483,12 +3566,12 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setQuickConnectPrefill('')}
-                  className="flex shrink-0 items-center justify-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/20 transition-colors"
-                  title="Quick Connect (Ad-hoc SSH session)"
+                  onClick={() => openHostTerminal(false)}
+                  className="flex shrink-0 items-center justify-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 transition-colors"
+                  title="Open Localhost Terminal (Ctrl+T)"
                 >
-                  <Zap className="h-3.5 w-3.5 shrink-0" />
-                  <span>Quick</span>
+                  <TerminalIcon className="h-3.5 w-3.5 shrink-0" />
+                  <span>Localhost</span>
                 </button>
               </div>
               <div className="grid grid-cols-3 gap-1.5">
@@ -3959,7 +4042,7 @@ export default function App() {
                     </div>
                   )}
                   {Object.entries(groupedSessions).map(([folder, items]) => {
-                    const isCollapsed = !isSearching && !!collapsedFolders[folder];
+                    const isCollapsed = !isSearching && !collapsedFolders[folder];
                     const selectedInFolder = items.filter((s) =>
                       selectedSessionIds.includes(s.id)
                     ).length;
@@ -3971,7 +4054,7 @@ export default function App() {
                     const isFolderDragging = draggedFolder === folder;
                     const folderDropPos =
                       folderDropTarget?.folder === folder ? folderDropTarget.position : null;
-                    const folderStyle = getFolderStyle(folder);
+                    const folderStyle = resolveFolderPalette(folder, folderColors);
                     const isFolderMenuOpen = openFolderMenu === folder;
                     return (
                       <div key={folder} className="space-y-1">
@@ -4253,6 +4336,33 @@ export default function App() {
                                       <span>Rename Folder</span>
                                     </button>
                                     <div className="my-1 border-t border-slate-800" />
+                                    <div className="px-2.5 py-1.5 space-y-1">
+                                      <label className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                        Folder Color
+                                      </label>
+                                      <SearchableSelect
+                                        size="sm"
+                                        value={String(
+                                          typeof folderColors[folder] === 'number'
+                                            ? folderColors[folder]
+                                            : ''
+                                        )}
+                                        onChange={(val) => {
+                                          setOpenFolderMenu(null);
+                                          if (val !== '') {
+                                            handleSetFolderColor(folder, Number(val));
+                                          }
+                                        }}
+                                        options={FOLDER_PALETTES.map((_pal, idx) => ({
+                                          value: String(idx),
+                                          label: FOLDER_COLOR_LABELS[idx] || `Palette ${idx + 1}`,
+                                          sublabel: idx === folderColors[folder] ? 'Active color' : undefined,
+                                        }))}
+                                        placeholder="Default (Auto)"
+                                        searchPlaceholder="Search folder colors..."
+                                      />
+                                    </div>
+                                    <div className="my-1 border-t border-slate-800" />
                                     <button
                                       type="button"
                                       onClick={() => {
@@ -4392,11 +4502,13 @@ export default function App() {
               target="_blank"
               rel="noopener noreferrer"
               onClick={(e) => {
-                const rt = (window as unknown as { runtime?: { BrowserOpenURL?: (u: string) => void } }).runtime;
-                if (rt?.BrowserOpenURL) {
-                  e.preventDefault();
-                  rt.BrowserOpenURL('https://www.linkedin.com/in/arashforoughi/');
-                }
+                e.preventDefault();
+                const url = 'https://www.linkedin.com/in/arashforoughi/';
+                void api.openExternalURL(url).catch(() => {
+                  const rt = (window as unknown as { runtime?: { BrowserOpenURL?: (u: string) => void } }).runtime;
+                  if (rt?.BrowserOpenURL) rt.BrowserOpenURL(url);
+                  else window.open(url, '_blank', 'noopener,noreferrer');
+                });
               }}
               className="font-medium text-slate-400 underline-offset-2 transition-colors hover:text-cyan-300 hover:underline cursor-pointer"
               title="Visit Arash Foroughi on LinkedIn"
@@ -4461,7 +4573,7 @@ export default function App() {
               </button>
             )}
 
-            <div className="nedshell-tabs-scroll flex flex-1 items-center gap-1 overflow-x-auto min-w-0 py-0.5">
+            <div className="flex flex-1 items-center gap-1 overflow-hidden min-w-0 py-0.5">
               {tabs.map((t, idx) => {
                 const focused = t.tabId === activeTabId;
                 const inSplit = isSplit && visiblePaneIds.includes(t.tabId);
@@ -4518,7 +4630,7 @@ export default function App() {
                         ? `${label} — Alert: ${tabAlert.detail}`
                         : `${label} (${t.session.username}@${t.session.host}) — Right-click for tab options, drag to reorder`
                     }
-                    className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-xs cursor-pointer border transition-colors select-none ${isDropTarget ? 'border-l-2 border-l-cyan-400' : ''} ${
+                    className={`flex min-w-[68px] max-w-[190px] flex-1 basis-0 items-center gap-1.5 overflow-hidden rounded-md px-2 py-1 text-xs cursor-pointer border transition-colors select-none ${isDropTarget ? 'border-l-2 border-l-cyan-400' : ''} ${
                       draggedTabId === t.tabId ? 'opacity-50' : ''
                     } ${
                       broadcastMode
@@ -4563,7 +4675,7 @@ export default function App() {
                         }`}
                       />
                     )}
-                    <span className="font-medium whitespace-nowrap">{label}</span>
+                    <span className="min-w-0 flex-1 truncate font-medium">{label}</span>
                     {tabAlert && (
                       <span
                         className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0 font-mono text-[9px] font-bold animate-pulse ${
@@ -4600,9 +4712,13 @@ export default function App() {
               <div className="flex shrink-0 items-center gap-0.5 pl-0.5">
                 <button
                   type="button"
-                  onClick={() => openHostTerminal(false)}
-                  className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800/80 hover:text-white transition-colors"
-                  title="New Localhost Terminal"
+                  onClick={() => setShowHomeOverlay((v) => (tabs.length === 0 ? true : !v))}
+                  className={`flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
+                    showHomeOverlay && tabs.length > 0
+                      ? 'bg-indigo-600/30 text-indigo-200 ring-1 ring-indigo-500/50'
+                      : 'text-slate-400 hover:bg-slate-800/80 hover:text-white'
+                  }`}
+                  title="Home Dashboard"
                 >
                   <Plus className="h-3.5 w-3.5" />
                 </button>
@@ -5495,8 +5611,8 @@ export default function App() {
                 )}
               </div>
             )}
-            {tabs.length === 0 ? (
-              <div className="h-full overflow-y-auto px-6 py-8">
+            {(tabs.length === 0 || showHomeOverlay) && (
+              <div className="absolute inset-0 z-30 h-full overflow-y-auto bg-[#090d16] px-6 py-8">
                 <div className="mx-auto max-w-5xl space-y-7">
                   {/* Top Workspace Header */}
                   <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-800/90 bg-slate-900/55 px-6 py-5 shadow-xl shadow-black/25">
@@ -5747,7 +5863,7 @@ export default function App() {
 
                       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
                         {recentFolderEntries.map(([folderName, items]) => {
-                          const style = getFolderStyle(folderName);
+                          const style = resolveFolderPalette(folderName, folderColors);
                           return (
                             <div
                               key={`home-folder-${folderName}`}
@@ -5843,34 +5959,55 @@ export default function App() {
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                        {topTunnels.map((tun) => {
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                        {[...tunnels]
+                          .sort((a, b) => {
+                            if (Boolean(a.running) !== Boolean(b.running)) return a.running ? -1 : 1;
+                            const ai = recentTunnelIds.indexOf(a.id);
+                            const bi = recentTunnelIds.indexOf(b.id);
+                            if (ai !== -1 && bi !== -1) return ai - bi;
+                            if (ai !== -1) return -1;
+                            if (bi !== -1) return 1;
+                            return a.name.localeCompare(b.name);
+                          })
+                          .map((tun) => {
                           const targetSess = sessions.find((s) => s.id === tun.session_id);
                           const busy = togglingTunnelId === tun.id;
+                          const isConnecting = busy && !tun.running;
+                          const viaText =
+                            tun.session_id === '__direct__' || tun.direct_host
+                              ? `${tun.direct_user || 'root'}@${tun.direct_host}`
+                              : targetSess
+                              ? targetSess.name
+                              : '';
                           return (
                             <div
                               key={`home-tun-${tun.id}`}
-                              className="flex items-center justify-between gap-3 rounded-xl border border-slate-800/90 bg-slate-900/55 px-3.5 py-2.5"
+                              className="flex items-center justify-between gap-2 rounded-lg border border-slate-800/90 bg-slate-900/55 px-2.5 py-2"
                             >
                               <div className="min-w-0">
-                                <div className="flex items-center gap-2">
+                                <div className="flex items-center gap-1.5">
                                   <span
                                     className={`h-2 w-2 shrink-0 rounded-full ${
-                                      tun.running ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)]' : 'bg-slate-600'
+                                      isConnecting
+                                        ? 'bg-amber-400 animate-ping'
+                                        : tun.running
+                                        ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)]'
+                                        : 'bg-slate-600'
                                     }`}
                                   />
-                                  <span className="truncate text-xs font-semibold text-slate-100">
+                                  <span className="truncate text-[11px] font-semibold text-slate-100">
                                     {tun.name}
                                   </span>
-                                  <span className="rounded bg-slate-800 px-1.5 py-0.2 font-mono text-[9px] uppercase text-cyan-300">
-                                    {tun.type === 'socks5' ? 'SOCKS5 -D' : 'Local -L'}
+                                  <span className="shrink-0 rounded bg-slate-800 px-1 py-0 font-mono text-[8.5px] uppercase text-cyan-300">
+                                    {tun.type === 'socks5' ? '-D' : tun.type === 'remote' ? '-R' : '-L'}
                                   </span>
                                 </div>
-                                <p className="mt-0.5 truncate font-mono text-[11px] text-slate-400">
+                                <p className="mt-0.5 truncate font-mono text-[10px] text-slate-400">
                                   {tun.type === 'socks5'
                                     ? `${tun.local_host || '127.0.0.1'}:${tun.local_port}`
-                                    : `${tun.local_host || '127.0.0.1'}:${tun.local_port} → ${tun.remote_host}:${tun.remote_port}`}
-                                  {targetSess ? ` via ${targetSess.name}` : ''}
+                                    : `:${tun.local_port} → ${tun.remote_host}:${tun.remote_port}`}
+                                  {viaText ? ` · ${viaText}` : ''}
                                 </p>
                               </div>
 
@@ -5878,20 +6015,27 @@ export default function App() {
                                 type="button"
                                 disabled={busy}
                                 onClick={() => void handleQuickToggleTunnel(tun)}
-                                className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-50 ${
-                                  tun.running
+                                className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-semibold transition-colors ${
+                                  isConnecting
+                                    ? 'border-amber-500/40 bg-amber-500/15 text-amber-200 cursor-wait'
+                                    : tun.running
                                     ? 'border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
                                     : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
                                 }`}
                               >
-                                {tun.running ? (
+                                {isConnecting ? (
                                   <>
-                                    <Square className="h-3 w-3" />
+                                    <RefreshCw className="h-2.5 w-2.5 animate-spin" />
+                                    <span>Connecting...</span>
+                                  </>
+                                ) : tun.running ? (
+                                  <>
+                                    <Square className="h-2.5 w-2.5" />
                                     <span>Stop</span>
                                   </>
                                 ) : (
                                   <>
-                                    <Play className="h-3 w-3" />
+                                    <Play className="h-2.5 w-2.5" />
                                     <span>Start</span>
                                   </>
                                 )}
@@ -5904,7 +6048,8 @@ export default function App() {
                   )}
                 </div>
               </div>
-            ) : (
+            )}
+            {tabs.length > 0 && (
               <>
                 {emptySlots.map((slotIndex) => (
                   <div
@@ -6118,6 +6263,7 @@ export default function App() {
 
           {rightDrawer === 'tunnels' && (
             <TunnelsDrawer
+              credentials={credentials}
               sessions={sessions}
               tunnels={tunnels}
               onChanged={refreshAll}
@@ -6453,7 +6599,7 @@ export default function App() {
 
       {showAboutModal && (
         <AboutModal
-          version="0.8.10"
+          version="0.8.11"
           onUpdateBadgeChange={(hasUpd) => setUpdateBadgeCount(hasUpd ? 1 : 0)}
           onClose={() => setShowAboutModal(false)}
         />

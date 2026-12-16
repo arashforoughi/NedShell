@@ -602,41 +602,46 @@ return () => window.removeEventListener("keydown", onKey);
       };
 
       const pasteFromClipboard = async () => {
-        // 1. Read directly from native OS pasteboard (pbpaste / wl-paste / xclip) so external browser/app text pastes on right-click
-        try {
-          const res = await api.readClipboard();
-          if (res && typeof res.text === 'string' && res.text.length > 0) {
-            lastCopiedRef.current = res.text;
-            recordLocalClipboardHistory(res.text);
-            if (term.hasSelection()) {
-              term.clearSelection();
-            }
-            term.paste(res.text);
-            term.focus();
-            flashClipboardHint('Pasted');
-            return;
+        const applyPastedText = (text: string) => {
+          lastCopiedRef.current = text;
+          recordLocalClipboardHistory(text);
+          if (term.hasSelection()) {
+            term.clearSelection();
           }
-        } catch {
-          // Fall back to browser clipboard APIs if backend clipboard is unavailable
-        }
+          term.paste(text);
+          term.focus();
+          flashClipboardHint('Pasted');
+        };
+
+        // 1. Try browser/WebView clipboard immediately while transient user gesture is active
         try {
           if (navigator.clipboard?.readText) {
-            const text = await navigator.clipboard.readText();
-            if (text) {
-              if (term.hasSelection()) {
-                term.clearSelection();
-              }
-              term.paste(text);
-              term.focus();
+            const browserText = await navigator.clipboard.readText();
+            if (browserText && browserText.length > 0) {
+              applyPastedText(browserText);
               return;
             }
           }
         } catch {
-          // Browser or WKWebView may block navigator.clipboard.readText() on non-HTTPS origins
+          // Fall through to native OS pasteboard bridge
         }
-        // Fallback 1: Native textarea + execCommand("paste") inside user gesture (works in macOS WKWebView & Chromium)
+
+        // 2. Native OS pasteboard bridge (pbpaste / wl-paste / xclip / xsel / python3 tk)
+        try {
+          const res = await api.readClipboard();
+          if (res && typeof res.text === 'string' && res.text.length > 0) {
+            applyPastedText(res.text);
+            return;
+          }
+        } catch {
+          // Fall through to execCommand fallback
+        }
+
+        // 3. Hidden textarea + execCommand("paste")
         try {
           const ta = document.createElement('textarea');
+          ta.setAttribute('spellcheck', 'false');
+          ta.setAttribute('autocorrect', 'off');
           ta.style.position = 'fixed';
           ta.style.left = '-9999px';
           ta.style.top = '0';
@@ -647,19 +652,14 @@ return () => window.removeEventListener("keydown", onKey);
           const pastedVal = ta.value;
           document.body.removeChild(ta);
           if (ok && pastedVal) {
-            lastCopiedRef.current = pastedVal;
-            if (term.hasSelection()) {
-              term.clearSelection();
-            }
-            term.paste(pastedVal);
-            term.focus();
-            flashClipboardHint('Pasted');
+            applyPastedText(pastedVal);
             return;
           }
         } catch {
           // Ignore execCommand restriction
         }
-        // Fallback 2: Last selection copied inside NedShell
+
+        // 4. Last selection copied inside NedShell
         if (lastCopiedRef.current) {
           if (term.hasSelection()) {
             term.clearSelection();
@@ -668,9 +668,7 @@ return () => window.removeEventListener("keydown", onKey);
           term.focus();
           flashClipboardHint('Pasted selection');
         } else {
-          // Fallback 3: Open auto-focused Quick Paste box so native Cmd+V / Ctrl+V works on HTTP
-          setQuickPasteOpen(true);
-          window.setTimeout(() => quickPasteInputRef.current?.focus(), 20);
+          flashClipboardHint('Clipboard empty');
         }
       };
 
@@ -750,6 +748,53 @@ return () => window.removeEventListener("keydown", onKey);
           void pasteFromClipboard();
           return false;
         }
+        if (ev.type === 'keydown') {
+          const sendSeq = (seq: string) => {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(encoderRef.current.encode(seq));
+            }
+            if (broadcastRef.current && !broadcastMutedRef.current && onBroadcastRef.current) {
+              onBroadcastRef.current(seq);
+            }
+          };
+
+          // Home / End line start & end (macOS WKWebView & Linux)
+          if (ev.key === 'Home' && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+            ev.preventDefault();
+            sendSeq('\x1b[H');
+            return false;
+          }
+          if (ev.key === 'End' && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+            ev.preventDefault();
+            sendSeq('\x1b[F');
+            return false;
+          }
+
+          // Option + Left/Right (word-by-word navigation on macOS & Linux)
+          if (ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && ev.key === 'ArrowLeft') {
+            ev.preventDefault();
+            sendSeq('\x1bb');
+            return false;
+          }
+          if (ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && ev.key === 'ArrowRight') {
+            ev.preventDefault();
+            sendSeq('\x1bf');
+            return false;
+          }
+
+          // Cmd + Left/Right (beginning / end of command line on macOS)
+          if (ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.shiftKey && ev.key === 'ArrowLeft') {
+            ev.preventDefault();
+            sendSeq('\x01');
+            return false;
+          }
+          if (ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.shiftKey && ev.key === 'ArrowRight') {
+            ev.preventDefault();
+            sendSeq('\x05');
+            return false;
+          }
+        }
+
         if (matchesShortcut(ev, sc.deleteWordBackward)) {
           if (ev.type === 'keydown') {
             ev.preventDefault();
@@ -1240,7 +1285,7 @@ return () => window.removeEventListener("keydown", onKey);
           </div>
         )}
 
-        <div ref={containerRef} className="flex-1 min-h-0 min-w-0 px-2.5 pt-2 pb-3 box-border" />
+        <div ref={containerRef} className="flex-1 min-h-0 min-w-0 overflow-hidden px-2.5 pt-2 pb-2.5 box-border" />
 
         {/* Live Host Health Footer Bar (Themed & Resizable) */}
         {telemetryEnabled && (() => {
@@ -1249,6 +1294,10 @@ return () => window.removeEventListener("keydown", onKey);
           const barIconPx = Math.max(12, Math.min(19, Math.round(telemetryBarHeight * 0.5)));
           return (
             <div
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+              }}
               onClick={(e) => {
                 e.stopPropagation();
                 if (connected && !disconnected) fetchTelemetry();

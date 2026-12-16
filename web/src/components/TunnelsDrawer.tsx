@@ -2,19 +2,25 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useEscapeKey, useOutsideClick } from '../hooks/usePanelDismiss';
 import {
   ArrowLeftRight,
+  Check,
+  Edit2,
+  Loader2,
   Play,
   Plus,
   RefreshCw,
+  Server,
   Square,
   Trash2,
+  Wifi,
   X,
 } from 'lucide-react';
 import { api } from '../api';
 import { SearchableSelect } from './SearchableSelect';
-import type { Session, TunnelItem } from '../types';
+import type { CredentialMeta, Session, TunnelItem } from '../types';
 
 interface TunnelsDrawerProps {
   sessions: Session[];
+  credentials: CredentialMeta[];
   tunnels: TunnelItem[];
   onChanged: () => void;
   onClose: () => void;
@@ -28,6 +34,7 @@ function formatBytes(n: number): string {
 
 export function TunnelsDrawer({
   sessions,
+  credentials,
   tunnels,
   onChanged,
   onClose,
@@ -41,8 +48,17 @@ export function TunnelsDrawer({
     [sessions]
   );
 
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [targetMode, setTargetMode] = useState<'session' | 'direct'>('session');
+
   const [name, setName] = useState('');
   const [sessionId, setSessionId] = useState(sshSessions[0]?.id ?? '');
+
+  // Direct IP / Host fields
+  const [directHost, setDirectHost] = useState('');
+  const [directPort, setDirectPort] = useState('22');
+  const [directUser, setDirectUser] = useState('root');
+  const [directCredentialId, setDirectCredentialId] = useState(credentials[0]?.id ?? '');
 
   const [type, setType] = useState<'local' | 'remote' | 'socks5'>('local');
   const [localPort, setLocalPort] = useState('8081');
@@ -55,7 +71,8 @@ export function TunnelsDrawer({
   const [autoReconnect, setAutoReconnect] = useState(true);
 
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
+  const [startingIds, setStartingIds] = useState<Record<string, boolean>>({});
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -84,19 +101,93 @@ export function TunnelsDrawer({
     [sshSessions]
   );
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const credOptions = useMemo(
+    () => [
+      { value: '', label: 'Default / Auto Vault Credential' },
+      ...credentials.map((c) => ({
+        value: c.id,
+        label: c.name,
+        sublabel: c.type === 'key' ? 'SSH Key' : 'Password',
+      })),
+    ],
+    [credentials]
+  );
+
+  const resetForm = () => {
+    setEditingId(null);
+    setTargetMode('session');
+    setName('');
+    setSessionId(sshSessions[0]?.id ?? '');
+    setDirectHost('');
+    setDirectPort('22');
+    setDirectUser('root');
+    setDirectCredentialId(credentials[0]?.id ?? '');
+    setType('local');
+    setLocalPort('8081');
+    setRemoteHost('127.0.0.1');
+    setRemotePort('80');
+    setRemoteBindHost('127.0.0.1');
+    setLocalTargetHost('127.0.0.1');
+    setSocks5BindHost('127.0.0.1');
+    setAutoStart(false);
+    setAutoReconnect(true);
+    setError('');
+  };
+
+  const handleStartEdit = (t: TunnelItem) => {
+    setError('');
+    setEditingId(t.id);
+    setName(t.name);
+    setType(t.type);
+    setLocalPort(String(t.local_port || 8081));
+    setAutoStart(Boolean(t.auto_start));
+    setAutoReconnect(t.auto_reconnect !== false);
+
+    if (t.session_id === '__direct__' || t.direct_host) {
+      setTargetMode('direct');
+      setDirectHost(t.direct_host || '');
+      setDirectPort(String(t.direct_port || 22));
+      setDirectUser(t.direct_user || 'root');
+      setDirectCredentialId(t.direct_credential_id || '');
+    } else {
+      setTargetMode('session');
+      setSessionId(t.session_id);
+    }
+
+    if (t.type === 'local') {
+      setRemoteHost(t.remote_host || '127.0.0.1');
+      setRemotePort(String(t.remote_port || 80));
+    } else if (t.type === 'remote') {
+      setRemoteBindHost(t.remote_host || '127.0.0.1');
+      setRemotePort(String(t.remote_port || 80));
+      setLocalTargetHost(t.local_host || '127.0.0.1');
+    } else {
+      setSocks5BindHost(t.local_host || '127.0.0.1');
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!sessionId) {
-      setError('Select an SSH host first');
+    if (targetMode === 'session' && !sessionId) {
+      setError('Select an SSH host or switch to Direct IP / Host');
+      return;
+    }
+    if (targetMode === 'direct' && !directHost.trim()) {
+      setError('Enter the target SSH IP address or hostname');
       return;
     }
     setError('');
-    setCreating(true);
+    setSaving(true);
     try {
       await api.saveTunnel({
-        id: '',
+        id: editingId || '',
         name: name.trim(),
-        session_id: sessionId,
+        session_id: targetMode === 'direct' ? '__direct__' : sessionId,
+        direct_host: targetMode === 'direct' ? directHost.trim() : undefined,
+        direct_port: targetMode === 'direct' ? Number(directPort) || 22 : undefined,
+        direct_user: targetMode === 'direct' ? directUser.trim() || 'root' : undefined,
+        direct_credential_id:
+          targetMode === 'direct' && directCredentialId ? directCredentialId : undefined,
         type,
         local_host:
           type === 'remote'
@@ -115,20 +206,24 @@ export function TunnelsDrawer({
         auto_start: autoStart,
         auto_reconnect: autoReconnect,
       });
-      setName('');
+      resetForm();
       onChanged();
     } catch (err) {
       setError((err as Error).message);
     } finally {
-      setCreating(false);
+      setSaving(false);
     }
   };
 
   const handleToggle = async (t: TunnelItem) => {
     setBusyId(t.id);
     setError('');
+    const isStopping = t.running || Boolean(t.reconnecting);
+    if (!isStopping) {
+      setStartingIds((prev) => ({ ...prev, [t.id]: true }));
+    }
     try {
-      if (t.running || t.reconnecting) {
+      if (isStopping) {
         await api.stopTunnel(t.id);
       } else {
         await api.startTunnel(t.id);
@@ -138,12 +233,20 @@ export function TunnelsDrawer({
       setError((err as Error).message);
     } finally {
       setBusyId(null);
+      setStartingIds((prev) => {
+        const next = { ...prev };
+        delete next[t.id];
+        return next;
+      });
     }
   };
 
   const handleDelete = async (id: string) => {
     setBusyId(id);
     try {
+      if (editingId === id) {
+        resetForm();
+      }
       await api.deleteTunnel(id);
       onChanged();
     } finally {
@@ -174,9 +277,22 @@ export function TunnelsDrawer({
       </div>
 
       <form
-        onSubmit={handleCreate}
+        onSubmit={handleSubmit}
         className="space-y-3 border-b border-slate-800 bg-slate-950/60 p-3.5 text-xs"
       >
+        {editingId && (
+          <div className="flex items-center justify-between rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+            <span className="font-medium">Editing Tunnel Rule</span>
+            <button
+              type="button"
+              onClick={resetForm}
+              className="text-amber-300 underline hover:text-white"
+            >
+              Cancel Edit
+            </button>
+          </div>
+        )}
+
         <div className="grid grid-cols-3 gap-1.5">
           <button
             type="button"
@@ -213,26 +329,56 @@ export function TunnelsDrawer({
           </button>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
-          <div>
-            <label className="block text-[11px] text-slate-400 mb-1">Tunnel Label</label>
-            <input
-              required
-              placeholder={
-                type === 'local'
-                  ? 'Grafana / DB'
-                  : type === 'remote'
-                  ? 'Webhook / Local API'
-                  : 'Bastion SOCKS5'
-              }
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className={inputClass}
-            />
+        <div>
+          <label className="block text-[11px] text-slate-400 mb-1">Tunnel Label</label>
+          <input
+            required
+            placeholder={
+              type === 'local'
+                ? 'Grafana / DB'
+                : type === 'remote'
+                ? 'Webhook / Local API'
+                : 'Bastion SOCKS5'
+            }
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className={inputClass}
+          />
+        </div>
+
+        {/* SSH Gateway Source: Saved Session vs Direct IP */}
+        <div className="space-y-2 rounded-lg border border-slate-800/90 bg-slate-900/60 p-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-medium text-slate-300">SSH Gateway Host</span>
+            <div className="flex rounded-md border border-slate-800 bg-slate-950 p-0.5 text-[10px]">
+              <button
+                type="button"
+                onClick={() => setTargetMode('session')}
+                className={`flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors ${
+                  targetMode === 'session'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <Server className="h-2.5 w-2.5" />
+                <span>Saved Session</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTargetMode('direct')}
+                className={`flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors ${
+                  targetMode === 'direct'
+                    ? 'bg-cyan-600 text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <Wifi className="h-2.5 w-2.5" />
+                <span>Direct IP</span>
+              </button>
+            </div>
           </div>
 
-          <div>
-            <label className="block text-[11px] text-slate-400 mb-1">Via SSH Host</label>
+          {targetMode === 'session' ? (
             <SearchableSelect
               size="sm"
               value={sessionId}
@@ -240,9 +386,50 @@ export function TunnelsDrawer({
               options={sshHostOptions}
               placeholder="Select SSH host..."
               searchPlaceholder="Search SSH host..."
-              menuClassName="left-auto right-0 w-64"
+              menuClassName="left-0 right-0 w-full"
             />
-          </div>
+          ) : (
+            <div className="space-y-2">
+              <div className="grid grid-cols-12 gap-1.5">
+                <div className="col-span-5">
+                  <input
+                    placeholder="user (e.g. root)"
+                    value={directUser}
+                    onChange={(e) => setDirectUser(e.target.value)}
+                    className={`${inputClass} font-mono`}
+                  />
+                </div>
+                <div className="col-span-4">
+                  <input
+                    required
+                    placeholder="IP / Host"
+                    value={directHost}
+                    onChange={(e) => setDirectHost(e.target.value)}
+                    className={`${inputClass} font-mono`}
+                  />
+                </div>
+                <div className="col-span-3">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="22"
+                    value={directPort}
+                    onChange={(e) => setDirectPort(e.target.value.replace(/\D/g, ''))}
+                    className={`${inputClass} font-mono`}
+                  />
+                </div>
+              </div>
+              <SearchableSelect
+                size="sm"
+                value={directCredentialId}
+                onChange={setDirectCredentialId}
+                options={credOptions}
+                placeholder="Vault Credential (Key / Pass)"
+                searchPlaceholder="Search Vault credentials..."
+                menuClassName="left-0 right-0 w-full"
+              />
+            </div>
+          )}
         </div>
 
         {type === 'local' && (
@@ -392,14 +579,31 @@ export function TunnelsDrawer({
 
         {error && <p className="text-[11px] text-rose-400">{error}</p>}
 
-        <button
-          type="submit"
-          disabled={creating}
-          className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-indigo-600 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          {creating ? 'Adding...' : 'Add Tunnel Rule'}
-        </button>
+        <div className="flex gap-2">
+          {editingId && (
+            <button
+              type="button"
+              onClick={resetForm}
+              className="h-9 rounded-lg border border-slate-700 bg-slate-800 px-3 text-xs font-medium text-slate-200 hover:bg-slate-700"
+            >
+              Cancel
+            </button>
+          )}
+          <button
+            type="submit"
+            disabled={saving}
+            className="flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+          >
+            {editingId ? <Check className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+            {saving
+              ? editingId
+                ? 'Updating...'
+                : 'Adding...'
+              : editingId
+              ? 'Save Changes'
+              : 'Add Tunnel Rule'}
+          </button>
+        </div>
       </form>
 
       <div className="flex-1 overflow-y-auto p-3 space-y-2">
@@ -410,6 +614,7 @@ export function TunnelsDrawer({
         ) : (
           tunnels.map((t) => {
             const errMsg = t.last_error || t.error;
+            const isConnecting = Boolean(startingIds[t.id]);
             const active = t.running || Boolean(t.reconnecting);
             const badgeLabel =
               t.type === 'local'
@@ -424,44 +629,62 @@ export function TunnelsDrawer({
                 ? 'bg-amber-500/20 text-amber-300'
                 : 'bg-cyan-500/20 text-cyan-300';
 
+            const viaLabel =
+              t.session_id === '__direct__' || t.direct_host
+                ? `${t.direct_user || 'root'}@${t.direct_host}:${t.direct_port || 22}`
+                : sessionMap.get(t.session_id) ?? t.session_id;
+
             return (
               <div
                 key={t.id}
-                className="rounded-lg border border-slate-800 bg-slate-950/90 p-3 space-y-2"
+                className={`rounded-lg border p-3 space-y-2 ${
+                  editingId === t.id
+                    ? 'border-amber-500/60 bg-slate-900'
+                    : 'border-slate-800 bg-slate-950/90'
+                }`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div>
+                  <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       <span
-                        className={`h-2 w-2 rounded-full ${
-                          t.running
+                        className={`h-2 w-2 shrink-0 rounded-full ${
+                          isConnecting
+                            ? 'bg-amber-400 animate-ping'
+                            : t.running
                             ? 'bg-emerald-400 animate-pulse'
                             : t.reconnecting
                             ? 'bg-amber-400 animate-ping'
                             : 'bg-slate-600'
                         }`}
                       />
-                      <span className="text-xs font-semibold text-white">{t.name}</span>
-                      <span className={`rounded px-1.5 py-0.2 font-mono text-[10px] ${badgeColor}`}>
+                      <span className="truncate text-xs font-semibold text-white">{t.name}</span>
+                      <span className={`shrink-0 rounded px-1.5 py-0.2 font-mono text-[10px] ${badgeColor}`}>
                         {badgeLabel}
                       </span>
                     </div>
-                    <p className="mt-0.5 text-[11px] text-slate-400">
-                      via {sessionMap.get(t.session_id) ?? t.session_id}
+                    <p className="mt-0.5 truncate text-[11px] text-slate-400">
+                      via {viaLabel}
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-1">
+                  <div className="flex shrink-0 items-center gap-1">
                     <button
-                      disabled={busyId === t.id}
+                      type="button"
+                      disabled={busyId === t.id || isConnecting}
                       onClick={() => handleToggle(t)}
-                      className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium ${
-                        active
+                      className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                        isConnecting
+                          ? 'bg-amber-500/20 text-amber-200 cursor-wait'
+                          : active
                           ? 'bg-rose-500/20 text-rose-300 hover:bg-rose-500/30'
                           : 'bg-emerald-600 text-white hover:bg-emerald-500'
                       }`}
                     >
-                      {active ? (
+                      {isConnecting ? (
+                        <>
+                          <Loader2 className="h-3 w-3 animate-spin" /> Connecting...
+                        </>
+                      ) : active ? (
                         <>
                           <Square className="h-3 w-3" /> Stop
                         </>
@@ -472,8 +695,19 @@ export function TunnelsDrawer({
                       )}
                     </button>
                     <button
+                      type="button"
+                      disabled={busyId === t.id}
+                      onClick={() => handleStartEdit(t)}
+                      title="Edit tunnel rule"
+                      className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-indigo-300"
+                    >
+                      <Edit2 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
                       disabled={busyId === t.id}
                       onClick={() => handleDelete(t.id)}
+                      title="Delete tunnel rule"
                       className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
                     >
                       <Trash2 className="h-3.5 w-3.5" />

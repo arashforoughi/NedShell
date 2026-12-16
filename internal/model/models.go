@@ -37,7 +37,11 @@ type Snippet struct {
 type TunnelRule struct {
 	ID         string `json:"id"`
 	Name       string `json:"name"`
-	SessionID  string `json:"session_id"`
+	SessionID          string `json:"session_id"`
+        DirectHost         string `json:"direct_host,omitempty"`
+        DirectPort         int    `json:"direct_port,omitempty"`
+        DirectUser         string `json:"direct_user,omitempty"`
+        DirectCredentialID string `json:"direct_credential_id,omitempty"`
 	Type       string `json:"type"` // "local" (-L) or "socks5" (-D)
 	LocalPort  int    `json:"local_port"`
 	RemoteHost string `json:"remote_host,omitempty"`

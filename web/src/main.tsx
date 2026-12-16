@@ -16,3 +16,33 @@ if ('serviceWorker' in navigator) {
     });
   });
 }
+
+
+if (typeof document !== 'undefined') {
+  const disableAutocorrect = (root: ParentNode) => {
+    document.body?.setAttribute('spellcheck', 'false');
+    root.querySelectorAll('input, textarea, [contenteditable="true"]').forEach((el) => {
+      el.setAttribute('spellcheck', 'false');
+      el.setAttribute('autocorrect', 'off');
+      el.setAttribute('autocapitalize', 'off');
+      el.setAttribute('autocomplete', 'off');
+    });
+  };
+  disableAutocorrect(document);
+  const obs = new MutationObserver((mutations) => {
+    for (const m of mutations) {
+      m.addedNodes.forEach((node) => {
+        if (node instanceof HTMLElement) {
+          if (node.matches('input, textarea, [contenteditable="true"]')) {
+            node.setAttribute('spellcheck', 'false');
+            node.setAttribute('autocorrect', 'off');
+            node.setAttribute('autocapitalize', 'off');
+            node.setAttribute('autocomplete', 'off');
+          }
+          disableAutocorrect(node);
+        }
+      });
+    }
+  });
+  obs.observe(document.documentElement, { childList: true, subtree: true });
+}
