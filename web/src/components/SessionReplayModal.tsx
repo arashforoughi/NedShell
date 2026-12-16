@@ -255,7 +255,7 @@ export function SessionReplayModal({
         return;
       }
       if (!castData) return;
-      if ((e.key === 'f' || e.key === 'F') && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (e.key === 'F11' || e.code === 'F11') {
         e.preventDefault();
         e.stopPropagation();
         void handleToggleFullscreen();
