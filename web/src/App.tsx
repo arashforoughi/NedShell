@@ -761,6 +761,16 @@ export default function App() {
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
+    void api
+      .getWindowFullscreen()
+      .then((res) => {
+        const r = res as { supported?: boolean; fullscreen?: boolean };
+        if (!cancelled && r?.supported) {
+          setIsFullscreen(Boolean(r.fullscreen));
+        }
+      })
+      .catch(() => {});
     const syncFs = () => {
       const doc = document as Document & { webkitFullscreenElement?: Element | null };
       setIsFullscreen(Boolean(document.fullscreenElement || doc.webkitFullscreenElement));
@@ -768,6 +778,7 @@ export default function App() {
     document.addEventListener('fullscreenchange', syncFs);
     document.addEventListener('webkitfullscreenchange', syncFs);
     return () => {
+      cancelled = true;
       document.removeEventListener('fullscreenchange', syncFs);
       document.removeEventListener('webkitfullscreenchange', syncFs);
     };
@@ -775,28 +786,18 @@ export default function App() {
 
   const toggleAppFullscreen = useCallback(async () => {
     try {
-      const wailsRuntime = (window as unknown as {
-        runtime?: {
-          WindowToggleFullscreen?: () => void;
-          WindowIsFullscreen?: () => Promise<boolean>;
-        };
-      }).runtime;
-      if (wailsRuntime?.WindowToggleFullscreen) {
-        wailsRuntime.WindowToggleFullscreen();
-        if (wailsRuntime.WindowIsFullscreen) {
-          window.setTimeout(async () => {
-            try {
-              const fs = await wailsRuntime.WindowIsFullscreen!();
-              setIsFullscreen(Boolean(fs));
-            } catch {
-              setIsFullscreen((v) => !v);
-            }
-          }, 80);
-        } else {
-          setIsFullscreen((v) => !v);
-        }
+      const res = (await api.toggleWindowFullscreen()) as {
+        supported?: boolean;
+        fullscreen?: boolean;
+      };
+      if (res && res.supported) {
+        setIsFullscreen(Boolean(res.fullscreen));
         return;
       }
+    } catch {
+      // Fall back to DOM fullscreen only in regular browser mode
+    }
+    try {
       const doc = document as Document & {
         webkitFullscreenElement?: Element | null;
         webkitExitFullscreen?: () => Promise<void>;
@@ -6702,7 +6703,7 @@ export default function App() {
 
       {showAboutModal && (
         <AboutModal
-          version="0.8.17"
+          version="0.8.18"
           onUpdateBadgeChange={(hasUpd) => setUpdateBadgeCount(hasUpd ? 1 : 0)}
           onClose={() => setShowAboutModal(false)}
         />
