@@ -126,6 +126,7 @@ func initPreferenceRoutes(mux *http.ServeMux, prefs *PreferencesStore) {
 	mux.HandleFunc("PUT /api/preferences", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			TerminalSettings      map[string]any `json:"terminal_settings"`
+			UIState               map[string]any `json:"ui_state"`
 			RecordingHistoryLimit *int           `json:"recording_history_limit"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -134,6 +135,12 @@ func initPreferenceRoutes(mux *http.ServeMux, prefs *PreferencesStore) {
 		}
 		if req.TerminalSettings != nil {
 			if err := prefs.SetTerminalSettings(req.TerminalSettings); err != nil {
+				writeErr(w, http.StatusInternalServerError, err)
+				return
+			}
+		}
+		if req.UIState != nil {
+			if err := prefs.SetUIState(req.UIState); err != nil {
 				writeErr(w, http.StatusInternalServerError, err)
 				return
 			}

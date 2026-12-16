@@ -1432,20 +1432,36 @@ export default function App() {
   };
 
   useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const prefs = await api.getPreferences();
-        if (cancelled || !prefs?.terminal_settings) return;
-        const resolved = parseTerminalSettingsObject(
-          prefs.terminal_settings as Partial<TerminalSettings>
-        );
-        setTerminalSettings(resolved);
-        saveTerminalSettings(resolved, false);
-      } catch {
-        // Ignore if preferences are not initialized yet
-      }
-    })();
+      let cancelled = false;
+      void (async () => {
+        try {
+          const prefs = await api.getPreferences();
+          if (cancelled || !prefs) return;
+          if (prefs.terminal_settings) {
+            const resolved = parseTerminalSettingsObject(
+              prefs.terminal_settings as Partial<TerminalSettings>
+            );
+            setTerminalSettings(resolved);
+            saveTerminalSettings(resolved, false);
+          }
+          const ui = prefs.ui_state;
+          if (ui && typeof ui === 'object') {
+            if (ui.shortcuts && typeof ui.shortcuts === 'object') {
+              const sc = mergeShortcutsMap(ui.shortcuts);
+              setShortcuts(sc);
+              setDraftShortcuts(sc);
+              saveShortcuts(sc);
+            }
+            if (ui.tab_jump_mod === 'alt' || ui.tab_jump_mod === 'ctrl+alt' || ui.tab_jump_mod === 'off') {
+              setTabJumpMod(ui.tab_jump_mod);
+              setDraftTabJumpMod(ui.tab_jump_mod);
+              saveTabJumpModifier(ui.tab_jump_mod);
+            }
+          }
+        } catch {
+          // Ignore if preferences are not initialized yet
+        }
+      })();
     return () => {
       cancelled = true;
     };
@@ -6683,7 +6699,7 @@ export default function App() {
 
       {showAboutModal && (
         <AboutModal
-          version="0.8.13"
+          version="0.8.14"
           onUpdateBadgeChange={(hasUpd) => setUpdateBadgeCount(hasUpd ? 1 : 0)}
           onClose={() => setShowAboutModal(false)}
         />
