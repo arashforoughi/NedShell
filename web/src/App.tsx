@@ -3441,12 +3441,16 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowAboutModal(true)}
-                className="group flex items-center gap-3 min-w-0 text-left rounded-lg transition-transform hover:scale-[1.01] focus:outline-none"
+                className="group relative -mx-1.5 -my-1 flex min-w-0 cursor-pointer items-center gap-1.5 rounded-xl border border-transparent px-2 py-1 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-purple-400/35 hover:bg-slate-800/65 hover:shadow-lg hover:shadow-purple-950/35 active:translate-y-0 active:scale-[0.98] focus:outline-none focus-visible:ring-2 focus-visible:ring-purple-400/60"
                 title="About NedShell"
                 aria-label="About NedShell"
               >
-                <div className="relative shrink-0">
-                  <BrandLogo size={42} animated />
+                <span
+                  aria-hidden="true"
+                  className="nedshell-brand-sheen pointer-events-none absolute inset-0 overflow-hidden rounded-xl"
+                />
+                <div className="relative z-10 shrink-0 transition-transform duration-200 ease-out group-hover:scale-105 group-hover:-rotate-6">
+                  <BrandLogo size={54} animated />
                   {updateBadgeCount > 0 && (
                     <span
                       title="Update available — click to open About & update"
@@ -3456,16 +3460,13 @@ export default function App() {
                     </span>
                   )}
                 </div>
-                <div className="min-w-0">
-                  <div className="flex items-baseline gap-0.5 leading-none">
+                <div className="relative z-10 min-w-0 pr-0.5">
+                  <div className="flex items-baseline gap-0.5 leading-none transition-all duration-200 group-hover:brightness-110">
                     <span className="text-2xl font-extrabold tracking-tight text-white">Ned</span>
                     <span className="bg-gradient-to-r from-cyan-400 via-sky-400 to-indigo-400 bg-clip-text text-2xl font-extrabold tracking-tight text-transparent">
                       Shell
                     </span>
                   </div>
-                  <p className="mt-1 text-[9.5px] font-semibold uppercase tracking-[0.14em] text-slate-400 group-hover:text-cyan-300/80 transition-colors truncate">
-                    SSH &amp; Tunnel Workspace
-                  </p>
                 </div>
               </button>
 
@@ -5692,23 +5693,43 @@ export default function App() {
                 <div className="mx-auto max-w-5xl space-y-7">
                   {/* Top Workspace Header */}
                   <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-800/90 bg-slate-900/55 px-6 py-5 shadow-xl shadow-black/25">
-                    <div className="flex items-center gap-4">
+                    <div className="flex items-center gap-3.5">
                       <button
                         type="button"
                         onClick={() => setShowAboutModal(true)}
-                        className="shrink-0 rounded-xl transition-transform hover:scale-105 focus:outline-none"
+                        className="group relative -m-1.5 shrink-0 cursor-pointer rounded-xl border border-transparent p-1.5 transition-all duration-200 hover:-translate-y-0.5 hover:border-purple-400/35 hover:bg-slate-800/65 hover:shadow-lg hover:shadow-purple-950/35 active:translate-y-0 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-purple-400/60"
                         title="About NedShell"
                         aria-label="About NedShell"
                       >
-                        <BrandLogo size={54} />
+                        <span
+                          aria-hidden="true"
+                          className="nedshell-brand-sheen pointer-events-none absolute inset-0 overflow-hidden rounded-xl"
+                        />
+                        <span className="relative z-10 block transition-transform duration-200 ease-out group-hover:scale-105 group-hover:-rotate-6">
+                          <BrandLogo size={54} />
+                        </span>
                       </button>
                       <div>
-                        <div className="flex items-baseline gap-1">
-                          <span className="text-2xl font-extrabold tracking-tight text-white">Ned</span>
-                          <span className="bg-gradient-to-r from-cyan-400 via-sky-400 to-indigo-400 bg-clip-text text-2xl font-extrabold tracking-tight text-transparent">
-                            Shell
-                          </span>
-                          <span className="ml-2 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-indigo-300">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setShowAboutModal(true)}
+                            className="group relative -mx-1.5 -my-0.5 inline-flex cursor-pointer items-center rounded-lg border border-transparent px-1.5 py-0.5 transition-all duration-200 hover:-translate-y-0.5 hover:border-purple-400/35 hover:bg-slate-800/65 hover:shadow-md hover:shadow-purple-950/30 active:translate-y-0 active:scale-[0.98] focus:outline-none focus-visible:ring-2 focus-visible:ring-purple-400/60"
+                            title="About NedShell"
+                            aria-label="About NedShell"
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="nedshell-brand-sheen pointer-events-none absolute inset-0 overflow-hidden rounded-lg"
+                            />
+                            <span className="relative z-10 flex items-baseline gap-0.5 leading-none transition-all duration-200 group-hover:brightness-110">
+                              <span className="text-2xl font-extrabold tracking-tight text-white">Ned</span>
+                              <span className="bg-gradient-to-r from-cyan-400 via-sky-400 to-indigo-400 bg-clip-text text-2xl font-extrabold tracking-tight text-transparent">
+                                Shell
+                              </span>
+                            </span>
+                          </button>
+                          <span className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-indigo-300">
                             Quick Launch
                           </span>
                         </div>
@@ -6721,7 +6742,7 @@ export default function App() {
 
       {showAboutModal && (
         <AboutModal
-          version="0.8.20"
+          version="0.8.21"
           onUpdateBadgeChange={(hasUpd) => setUpdateBadgeCount(hasUpd ? 1 : 0)}
           onClose={() => setShowAboutModal(false)}
         />

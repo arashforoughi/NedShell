@@ -571,6 +571,9 @@ export function loadTerminalSettings(): TerminalSettings {
   }
 }
 
+let prefsSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingPrefsPayload: TerminalSettings | null = null;
+
 export function saveTerminalSettings(settings: TerminalSettings, syncBackend = true): void {
   applyAppThemeToDocument(settings.appTheme, settings.appZoom);
   try {
@@ -580,10 +583,18 @@ export function saveTerminalSettings(settings: TerminalSettings, syncBackend = t
     // Ignore storage quota errors
   }
   if (syncBackend && typeof fetch !== 'undefined') {
-    void fetch('/api/preferences', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ terminal_settings: settings }),
-    }).catch(() => {});
+    pendingPrefsPayload = settings;
+    if (prefsSyncTimer) clearTimeout(prefsSyncTimer);
+    prefsSyncTimer = setTimeout(() => {
+      prefsSyncTimer = null;
+      const payload = pendingPrefsPayload;
+      pendingPrefsPayload = null;
+      if (!payload) return;
+      void fetch('/api/preferences', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ terminal_settings: payload }),
+      }).catch(() => {});
+    }, 350);
   }
 }

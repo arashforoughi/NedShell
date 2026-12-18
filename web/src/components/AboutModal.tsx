@@ -1,4 +1,4 @@
-import { ArrowDownToLine, BellRing, Check, Copy, KeyRound, Lock, RefreshCw, Shield, Sparkles, X } from 'lucide-react';
+import { ArrowDownToLine, Check, Copy, KeyRound, Lock, RefreshCw, Shield, Sparkles, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { useEscapeKey } from '../hooks/usePanelDismiss';
@@ -41,7 +41,7 @@ interface AboutModalProps {
 }
 
 export function AboutModal({
-  version = '0.8.20',
+  version = '0.8.21',
   onUpdateBadgeChange,
   onClose,
 }: AboutModalProps) {
@@ -169,7 +169,7 @@ export function AboutModal({
       >
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -top-24 left-1/2 h-48 w-96 -translate-x-1/2 rounded-full bg-gradient-to-r from-cyan-500/20 via-sky-500/15 to-indigo-500/20 blur-3xl"
+          className="pointer-events-none absolute -top-24 left-1/2 h-48 w-96 -translate-x-1/2 rounded-full bg-gradient-to-r from-purple-500/22 via-indigo-500/15 to-cyan-500/15 blur-3xl"
         />
 
         <button
@@ -183,76 +183,123 @@ export function AboutModal({
         </button>
 
         {/* Hero Section */}
-        <div className="relative px-6 pt-7 pb-6 border-b border-slate-800/80">
-          <div className="flex flex-col sm:flex-row sm:items-center gap-5">
-            <div className="relative flex shrink-0 items-center justify-center drop-shadow-[0_6px_22px_rgba(44,230,245,0.2)]">
-              <BrandLogo size={96} animated />
+        <div className="relative border-b border-slate-800/80 px-6 py-5">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-4 pr-8">
+            <div className="relative flex shrink-0 items-center justify-center drop-shadow-[0_6px_22px_rgba(168,85,247,0.3)]">
+              <BrandLogo size={78} animated />
             </div>
 
             <div className="min-w-0 flex-1 space-y-2.5">
-              <div className="flex flex-wrap items-center gap-2.5 pr-7">
-                <h2 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white leading-none">
+              {/* Row 1: Brand & Version */}
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h2 className="text-3xl font-extrabold tracking-tight text-white leading-none">
                   Ned
                   <span className="bg-gradient-to-r from-cyan-400 via-sky-400 to-indigo-400 bg-clip-text text-transparent">
                     Shell
                   </span>
                 </h2>
-                <span className="rounded-full border border-cyan-500/35 bg-cyan-500/12 px-3 py-1 font-mono text-sm font-bold text-cyan-300">
+                <span className="rounded-full border border-purple-400/35 bg-purple-500/12 px-2.5 py-0.5 font-mono text-xs font-bold text-purple-200">
                   v{version}
                 </span>
+              </div>
 
+              {/* Row 2: Compact Update Status + Auto-Check Toggle */}
+              <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   type="button"
                   disabled={upd.checking || upd.installing}
                   onClick={() => void runCheckForUpdate()}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-800/90 px-3 py-1 text-xs font-semibold text-slate-200 hover:border-cyan-500/50 hover:text-cyan-200 transition-colors disabled:opacity-50"
-                  title="Check GitHub for the latest release"
+                  title="Click to check GitHub for the latest release"
+                  className="group inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-slate-700/80 bg-slate-800/75 px-3 py-1 text-xs font-medium text-slate-200 transition-all hover:border-purple-400/45 hover:bg-slate-800 hover:text-white active:scale-[0.98] disabled:cursor-default disabled:opacity-60"
                 >
-                  <RefreshCw className={`h-3.5 w-3.5 ${upd.checking ? 'animate-spin text-cyan-400' : 'text-cyan-400'}`} />
-                  <span>{upd.checking ? 'Checking...' : 'Check for Updates'}</span>
+                  {upd.checking || upd.installing ? (
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin text-cyan-400" />
+                  ) : upd.updateAvailable ? (
+                    <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]" />
+                  ) : upd.errorMessage ? (
+                    <span className="h-2 w-2 rounded-full bg-rose-400" />
+                  ) : (
+                    <Check className="h-3.5 w-3.5 text-emerald-400" />
+                  )}
+                  <span>
+                    {upd.installing
+                      ? 'Installing...'
+                      : upd.checking
+                      ? 'Checking...'
+                      : upd.updateAvailable
+                      ? `Update ${upd.tagName || `v${upd.latestVersion}`}`
+                      : upd.errorMessage
+                      ? 'Retry check'
+                      : 'Up to date'}
+                  </span>
+                  {!upd.checking && !upd.installing && (
+                    <RefreshCw className="ml-0.5 h-3 w-3 text-slate-400 transition-transform duration-300 group-hover:rotate-180 group-hover:text-cyan-300" />
+                  )}
                 </button>
 
-                {upd.updateAvailable && (
-                  <button
-                    type="button"
-                    disabled={upd.installing}
-                    onClick={() => void handleInstallUpdate()}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/50 bg-emerald-500/20 px-3 py-1 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/30 transition-colors disabled:opacity-50"
+                <label
+                  className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-slate-800/90 bg-slate-950/45 px-2.5 py-1 text-xs text-slate-400 transition-colors hover:border-slate-700 hover:text-slate-200 select-none"
+                  title="Always check for latest version on login"
+                >
+                  <input
+                    type="checkbox"
+                    checked={checkOnLogin}
+                    onChange={(e) => toggleCheckOnLogin(e.target.checked)}
+                    className="sr-only"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                      checkOnLogin ? 'bg-purple-500/85' : 'bg-slate-700'
+                    }`}
                   >
-                    <ArrowDownToLine className="h-3.5 w-3.5 text-emerald-300" />
-                    <span>
-                      {upd.installing
-                        ? 'Installing...'
-                        : `Install ${upd.tagName || `v${upd.latestVersion}`}`}
-                    </span>
-                  </button>
-                )}
+                    <span
+                      className={`inline-block h-3 w-3 transform rounded-full bg-white shadow transition-transform ${
+                        checkOnLogin ? 'translate-x-3.5' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </span>
+                  <span>Auto-check</span>
+                </label>
               </div>
 
-              {(upd.statusMessage || upd.errorMessage) && (
-                <p
-                  className={`text-sm font-semibold leading-snug ${
-                    upd.errorMessage
-                      ? 'text-rose-400'
-                      : upd.updateAvailable
-                      ? 'text-emerald-300'
-                      : 'text-cyan-300'
-                  }`}
-                >
-                  {upd.errorMessage || upd.statusMessage}
-                </p>
+              {/* Conditional Update / Status Banner */}
+              {(upd.updateAvailable || upd.errorMessage || (upd.installing && upd.statusMessage)) && (
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  {upd.updateAvailable && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={upd.installing}
+                        onClick={() => void handleInstallUpdate()}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-emerald-500/45 bg-emerald-500/18 px-3 py-1 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/28 disabled:opacity-50"
+                      >
+                        <ArrowDownToLine className="h-3.5 w-3.5 text-emerald-300" />
+                        <span>
+                          {upd.installing
+                            ? 'Installing...'
+                            : `Install ${upd.tagName || `v${upd.latestVersion}`}`}
+                        </span>
+                      </button>
+                      {upd.htmlUrl && (
+                        <a
+                          href={upd.htmlUrl}
+                          onClick={(e) => openExternalLink(e, upd.htmlUrl!)}
+                          className="text-xs font-medium text-cyan-300 hover:text-cyan-200 hover:underline"
+                        >
+                          Release notes
+                        </a>
+                      )}
+                    </>
+                  )}
+                  {upd.installing && upd.statusMessage && (
+                    <span className="text-xs text-cyan-300">{upd.statusMessage}</span>
+                  )}
+                  {upd.errorMessage && (
+                    <span className="text-xs text-rose-400">{upd.errorMessage}</span>
+                  )}
+                </div>
               )}
-
-              <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={checkOnLogin}
-                  onChange={(e) => toggleCheckOnLogin(e.target.checked)}
-                  className="rounded border-slate-700 bg-slate-950 text-indigo-500"
-                />
-                <BellRing className="h-3.5 w-3.5 text-amber-400" />
-                <span>Always check for latest version on login</span>
-              </label>
             </div>
           </div>
         </div>

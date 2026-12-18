@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/arashforoughi/NedShell/internal/appserver"
@@ -140,15 +141,24 @@ func main() {
 		Mac: &mac.Options{
 			TitleBar: mac.TitleBarDefault(),
 			About: &mac.AboutInfo{
-				Title:   "NedShell v0.8.20",
+				Title:   "NedShell v0.8.21",
 				Message: "Self-Hosted Web SSH Workspace, SFTP Browser & Encrypted Vault\nCreated by Arash Foroughi",
 				Icon:    appIcon,
 			},
 		},
 		Linux: &linux.Options{
-			Icon:             appIcon,
-			ProgramName:      "nedshell",
-			WebviewGpuPolicy: linux.WebviewGpuPolicyOnDemand,
+			Icon:        appIcon,
+			ProgramName: "nedshell",
+			WebviewGpuPolicy: func() linux.WebviewGpuPolicy {
+				switch strings.ToLower(strings.TrimSpace(os.Getenv("NEDSHELL_GPU_POLICY"))) {
+				case "never":
+					return linux.WebviewGpuPolicyNever
+				case "ondemand":
+					return linux.WebviewGpuPolicyOnDemand
+				default:
+					return linux.WebviewGpuPolicyAlways
+				}
+			}(),
 		},
 	})
 	if err != nil {

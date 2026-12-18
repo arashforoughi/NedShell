@@ -2,7 +2,7 @@ import { TmuxControlBar } from "./TmuxControlBar";
 import { stripAnsiForMatch, type AlertSettings } from "../alertConfig";
 import type { EnvironmentTag } from "../types";
 import { SessionRecorder } from "../sessionRecorder";
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type CSSProperties } from "react";
+import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useRef, useState, type CSSProperties } from "react";
 import {
   Activity,
   ArrowDown,
@@ -158,7 +158,7 @@ function metricColor(pct: number): string {
   return 'text-emerald-400';
 }
 
-export const TerminalTab = forwardRef<TerminalTabHandle, TerminalTabProps>(
+export const TerminalTab = memo(forwardRef<TerminalTabHandle, TerminalTabProps>(
   function TerminalTab(
     {
     onRecordingStateChange,
@@ -927,10 +927,44 @@ return () => window.removeEventListener("keydown", onKey);
       containerEl.addEventListener('mouseup', handleMouseUp);
       containerEl.addEventListener('contextmenu', handleContextMenu);
 
-      const resizeObserver = new ResizeObserver(() => sendResize());
+      let resizeRafId = 0;
+      let lastObservedW = 0;
+      let lastObservedH = 0;
+      let lastSentCols = term.cols;
+      let lastSentRows = term.rows;
+      let wsResizeTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const scheduleResize = () => {
+        if (resizeRafId) return;
+        resizeRafId = requestAnimationFrame(() => {
+          resizeRafId = 0;
+          const el = containerRef.current;
+          if (!el || el.offsetParent === null) return;
+          const w = el.clientWidth;
+          const h = el.clientHeight;
+          if (w <= 0 || h <= 0 || (w === lastObservedW && h === lastObservedH)) return;
+          lastObservedW = w;
+          lastObservedH = h;
+          fitAddon.fit();
+          if (term.cols === lastSentCols && term.rows === lastSentRows) return;
+          lastSentCols = term.cols;
+          lastSentRows = term.rows;
+          if (wsResizeTimer) clearTimeout(wsResizeTimer);
+          wsResizeTimer = setTimeout(() => {
+            wsResizeTimer = null;
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+            }
+          }, 45);
+        });
+      };
+
+      const resizeObserver = new ResizeObserver(() => scheduleResize());
       resizeObserver.observe(containerEl);
 
       return () => {
+        if (resizeRafId) cancelAnimationFrame(resizeRafId);
+        if (wsResizeTimer) clearTimeout(wsResizeTimer);
         containerEl.removeEventListener('mouseup', handleMouseUp);
         containerEl.removeEventListener('contextmenu', handleContextMenu);
         resizeObserver.disconnect();
@@ -940,42 +974,129 @@ return () => window.removeEventListener("keydown", onKey);
       };
     }, [sessionId, attempt, connectSeq]);
 
-    // Apply live theme, font, and cursor updates without reconnecting (including WebKitGTK glyph atlas reset)
+    const prevTermOptsRef = useRef<{
+      theme: string;
+      fontFamily: string;
+      fontSize: number;
+      cursorStyle: string;
+      cursorBlink: boolean;
+      appZoom: number;
+    } | null>(null);
+
+    // Apply live theme, font, and cursor updates without reconnecting (diff-only + RAF-coalesced)
     useEffect(() => {
       const term = termRef.current;
       const fitAddon = fitRef.current;
       if (!term || !fitAddon) return;
 
-      const preset = TERMINAL_THEMES[settings.theme] ?? TERMINAL_THEMES['deep-slate'];
-      const resolvedFont = resolveTerminalFontFamily(settings.fontFamily);
-      term.options.theme = preset.theme;
-      term.options.fontFamily = resolvedFont;
-      term.options.fontSize = settings.fontSize;
-      term.options.cursorStyle = settings.cursorStyle;
-      term.options.cursorBlink = settings.cursorBlink;
+      const prev = prevTermOptsRef.current;
+      const themeChanged = !prev || prev.theme !== settings.theme;
+      const fontFamilyChanged = !prev || prev.fontFamily !== settings.fontFamily;
+      const fontSizeChanged = !prev || prev.fontSize !== settings.fontSize;
+      const cursorStyleChanged = !prev || prev.cursorStyle !== settings.cursorStyle;
+      const cursorBlinkChanged = !prev || prev.cursorBlink !== settings.cursorBlink;
+      const appZoomChanged = !prev || prev.appZoom !== settings.appZoom;
 
-      const applyFitAndAtlas = () => {
-        if (typeof (term as unknown as { clearTextureAtlas?: () => void }).clearTextureAtlas === 'function') {
-          (term as unknown as { clearTextureAtlas: () => void }).clearTextureAtlas();
-        }
-        if (containerRef.current && containerRef.current.offsetParent !== null) {
-          fitAddon.fit();
-          if (wsRef.current?.readyState === WebSocket.OPEN) {
-            wsRef.current.send(
-              JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows })
-            );
-          }
-        }
+      prevTermOptsRef.current = {
+        theme: settings.theme,
+        fontFamily: settings.fontFamily,
+        fontSize: settings.fontSize,
+        cursorStyle: settings.cursorStyle,
+        cursorBlink: settings.cursorBlink,
+        appZoom: settings.appZoom,
       };
 
-      applyFitAndAtlas();
-      if (typeof document !== 'undefined' && 'fonts' in document) {
+      if (
+        !themeChanged &&
+        !fontFamilyChanged &&
+        !fontSizeChanged &&
+        !cursorStyleChanged &&
+        !cursorBlinkChanged &&
+        !appZoomChanged
+      ) {
+        return;
+      }
+
+      const resolvedFont = resolveTerminalFontFamily(settings.fontFamily);
+      if (themeChanged) {
+        const preset = TERMINAL_THEMES[settings.theme] ?? TERMINAL_THEMES['deep-slate'];
+        term.options.theme = preset.theme;
+      }
+      if (fontFamilyChanged) {
+        term.options.fontFamily = resolvedFont;
+      }
+      if (fontSizeChanged) {
+        term.options.fontSize = settings.fontSize;
+      }
+      if (cursorStyleChanged) {
+        term.options.cursorStyle = settings.cursorStyle;
+      }
+      if (cursorBlinkChanged) {
+        term.options.cursorBlink = settings.cursorBlink;
+      }
+
+      if (!fontFamilyChanged && !fontSizeChanged && !appZoomChanged && !themeChanged) {
+        return;
+      }
+
+      let cancelled = false;
+      let rafId = 0;
+      let wsTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const scheduleFit = (clearAtlas: boolean) => {
+        if (rafId) cancelAnimationFrame(rafId);
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          if (cancelled) return;
+          if (
+            clearAtlas &&
+            typeof (term as unknown as { clearTextureAtlas?: () => void }).clearTextureAtlas === 'function'
+          ) {
+            (term as unknown as { clearTextureAtlas: () => void }).clearTextureAtlas();
+          }
+          if (containerRef.current && containerRef.current.offsetParent !== null) {
+            const prevCols = term.cols;
+            const prevRows = term.rows;
+            fitAddon.fit();
+            if (term.cols !== prevCols || term.rows !== prevRows) {
+              if (wsTimer) clearTimeout(wsTimer);
+              wsTimer = setTimeout(() => {
+                wsTimer = null;
+                if (!cancelled && wsRef.current?.readyState === WebSocket.OPEN) {
+                  wsRef.current.send(
+                    JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows })
+                  );
+                }
+              }, 45);
+            }
+          }
+        });
+      };
+
+      scheduleFit(fontFamilyChanged || themeChanged);
+
+      if (fontFamilyChanged && typeof document !== 'undefined' && 'fonts' in document) {
         document.fonts
           .load(`${settings.fontSize}px ${resolvedFont}`)
-          .then(applyFitAndAtlas)
+          .then(() => {
+            if (!cancelled) scheduleFit(true);
+          })
           .catch(() => {});
       }
-    }, [settings]);
+
+      return () => {
+        cancelled = true;
+        if (rafId) cancelAnimationFrame(rafId);
+        if (wsTimer) clearTimeout(wsTimer);
+      };
+    }, [
+      settings.theme,
+      settings.fontFamily,
+      settings.fontSize,
+      settings.cursorStyle,
+      settings.cursorBlink,
+      settings.appZoom,
+    ]);
 
     // Refit PTY dimensions whenever visibility or telemetry footer changes
     useEffect(() => {
@@ -1530,4 +1651,4 @@ return () => window.removeEventListener("keydown", onKey);
     </div>
     );
   }
-);
+));
