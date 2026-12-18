@@ -145,6 +145,7 @@ Icon=nedshell
 Terminal=false
 Categories=Network;System;Utility;
 Keywords=ssh;sftp;terminal;vault;rdp;vnc;
+StartupWMClass=nedshell
 DESKEOF
   chmod 0644 "${pkg_root}/usr/share/applications/nedshell.desktop"
 
@@ -196,6 +197,12 @@ if [ "$1" = "configure" ]; then
     systemctl daemon-reload || true
     systemctl enable nedshell.service >/dev/null 2>&1 || true
     systemctl restart nedshell.service || true
+  fi
+  if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+  fi
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
   fi
 fi
 

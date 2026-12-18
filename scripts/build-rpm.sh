@@ -185,6 +185,7 @@ Icon=nedshell
 Terminal=false
 Categories=Network;System;Utility;
 Keywords=ssh;sftp;terminal;vault;rdp;vnc;
+StartupWMClass=nedshell
 DESKEOF
   chmod 0644 "${payload_dir}/usr/share/applications/nedshell.desktop"
 
@@ -253,6 +254,12 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     systemctl try-restart nedshell.service >/dev/null 2>&1 || true
   fi
 fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+fi
 
 %preun
 if [ "\$1" -eq 0 ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
@@ -263,6 +270,12 @@ fi
 %postun
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
 fi
 
 %files

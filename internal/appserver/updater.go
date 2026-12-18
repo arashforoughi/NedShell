@@ -386,6 +386,14 @@ while kill -0 "$OLD_PID" 2>/dev/null && [ $i -lt 50 ]; do
   i=$((i + 1))
 done
 
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}"
+rm -f "$CACHE_DIR"/icon-cache.kcache "$CACHE_DIR"/plasma_theme_*.kcache 2>/dev/null || true
+if command -v kbuildsycoca6 >/dev/null 2>&1; then
+  kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
+elif command -v kbuildsycoca5 >/dev/null 2>&1; then
+  kbuildsycoca5 --noincremental >/dev/null 2>&1 || true
+fi
+
 nohup "$EXE_PATH" >/dev/null 2>&1 &
 rm -f "$SCRIPT_PATH"
 `
