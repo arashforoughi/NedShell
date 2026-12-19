@@ -21,7 +21,12 @@ export type AppThemeId =
   | 'dracula'
   | 'nord'
   | 'gruvbox-dark'
-  | 'daylight-light';
+  | 'daylight-light'
+  | 'ios-glassy'
+  | 'one-ui-9'
+  | 'macos-liquid-glass'
+  | 'kde-breeze-dark'
+  | 'catppuccin-mocha';
 
 export type CursorStyleOption = 'block' | 'underline' | 'bar';
 
@@ -242,6 +247,41 @@ export const APP_THEMES: Record<AppThemeId, AppThemePreset> = {
     swatches: ['#f1f5f9', '#ffffff', '#4f46e5'],
     pairedTerminalTheme: 'daylight-light',
     isLight: true,
+  },
+  'ios-glassy': {
+    id: 'ios-glassy',
+    name: 'iOS Glassy',
+    description: 'Translucent frosted slate surfaces with ice-cyan and violet accents',
+    swatches: ['#0d1424', '#7dd3fc', '#c084fc'],
+    pairedTerminalTheme: 'ios-glassy',
+  },
+  'one-ui-9': {
+    id: 'one-ui-9',
+    name: 'Android One UI 9',
+    description: 'Contoured midnight iris chrome with soft lavender and sky highlights',
+    swatches: ['#11121d', '#a5b4fc', '#c4b5fd'],
+    pairedTerminalTheme: 'one-ui-9',
+  },
+  'macos-liquid-glass': {
+    id: 'macos-liquid-glass',
+    name: 'macOS Liquid Glass',
+    description: 'Deep optical navy glass with luminous aqua and indigo reflections',
+    swatches: ['#0a101d', '#22d3ee', '#a855f7'],
+    pairedTerminalTheme: 'macos-liquid-glass',
+  },
+  'kde-breeze-dark': {
+    id: 'kde-breeze-dark',
+    name: 'KDE Breeze Dark',
+    description: 'Plasma charcoal-slate panels with crisp Breeze blue controls',
+    swatches: ['#1b1e24', '#3daee9', '#1abc9c'],
+    pairedTerminalTheme: 'kde-breeze-dark',
+  },
+  'catppuccin-mocha': {
+    id: 'catppuccin-mocha',
+    name: 'Catppuccin Mocha',
+    description: 'Warm pastel dark surfaces with mauve, sapphire, and teal tones',
+    swatches: ['#1e1e2e', '#89b4fa', '#f5c2e7'],
+    pairedTerminalTheme: 'catppuccin-mocha',
   },
 };
 
