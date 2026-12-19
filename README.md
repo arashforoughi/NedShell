@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/logo.png" alt="NedShell Logo" width="25%" />
+  <img src="web/public/logo.png" alt="NedShell Logo" width="128" height="128" />
   <h1> </h1>
   <p><strong>Self-Hosted Web SSH Workspace, SFTP Browser &amp; Port-Forwarding Controller</strong></p>
 
