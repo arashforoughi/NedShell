@@ -3944,7 +3944,7 @@ export default function App() {
                   aria-hidden="true"
                   className="nedshell-brand-sheen pointer-events-none absolute inset-0 overflow-hidden rounded-2xl"
                 />
-                <div className="nedshell-pulse-sweep relative z-10 shrink-0 overflow-hidden rounded-[15px] transition-transform duration-300 ease-out group-hover:scale-[1.04]">
+                <div className="nedshell-pulse-sweep nedshell-3d-pop relative z-10 shrink-0 overflow-hidden rounded-[15px]">
                   <BrandLogo size={58} animated />
                   {updateBadgeCount > 0 && (
                     <span
@@ -6368,7 +6368,7 @@ export default function App() {
                           aria-hidden="true"
                           className="nedshell-brand-sheen pointer-events-none absolute inset-0 overflow-hidden rounded-xl"
                         />
-                        <span className="nedshell-pulse-sweep relative z-10 block overflow-hidden rounded-[15px] transition-transform duration-300 ease-out group-hover:scale-[1.04]">
+                        <span className="nedshell-pulse-sweep nedshell-3d-pop relative z-10 block overflow-hidden rounded-[15px]">
                           <BrandLogo size={54} />
                         </span>
                       </button>
