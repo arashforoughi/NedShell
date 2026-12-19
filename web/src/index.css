@@ -453,24 +453,3 @@ html, body, #root {
   animation: nedshell-glass-icon-sweep 0.72s cubic-bezier(0.22, 1, 0.36, 1) 1;
 }
 
-/* Paired Application Theme surface overrides */
-[data-app-theme="ios-glassy"] {
-  --nedshell-surface-bg: #0d1424;
-  --nedshell-accent: #7dd3fc;
-}
-[data-app-theme="one-ui-9"] {
-  --nedshell-surface-bg: #11121d;
-  --nedshell-accent: #a5b4fc;
-}
-[data-app-theme="macos-liquid-glass"] {
-  --nedshell-surface-bg: #0a101d;
-  --nedshell-accent: #22d3ee;
-}
-[data-app-theme="kde-breeze-dark"] {
-  --nedshell-surface-bg: #1b1e24;
-  --nedshell-accent: #3daee9;
-}
-[data-app-theme="catppuccin-mocha"] {
-  --nedshell-surface-bg: #1e1e2e;
-  --nedshell-accent: #89b4fa;
-}

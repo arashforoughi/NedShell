@@ -7,12 +7,7 @@ export type TerminalThemeId =
   | 'dracula'
   | 'nord'
   | 'gruvbox-dark'
-  | 'daylight-light'
-  | 'ios-glassy'
-  | 'one-ui-9'
-  | 'macos-liquid-glass'
-  | 'kde-breeze-dark'
-  | 'catppuccin-mocha';
+  | 'daylight-light';
 
 export type AppThemeId =
   | 'midnight-slate'
@@ -21,12 +16,7 @@ export type AppThemeId =
   | 'dracula'
   | 'nord'
   | 'gruvbox-dark'
-  | 'daylight-light'
-  | 'ios-glassy'
-  | 'one-ui-9'
-  | 'macos-liquid-glass'
-  | 'kde-breeze-dark'
-  | 'catppuccin-mocha';
+  | 'daylight-light';
 
 export type CursorStyleOption = 'block' | 'underline' | 'bar';
 
@@ -165,7 +155,7 @@ export const TELEMETRY_THEMES: Record<TelemetryThemeId, TelemetryThemePreset> = 
     rxClass: 'text-slate-300',
     txClass: 'text-slate-400',
     pillClass: '',
-  },
+  }
 };
 
 export interface TerminalThemePreset {
@@ -247,42 +237,7 @@ export const APP_THEMES: Record<AppThemeId, AppThemePreset> = {
     swatches: ['#f1f5f9', '#ffffff', '#4f46e5'],
     pairedTerminalTheme: 'daylight-light',
     isLight: true,
-  },
-  'ios-glassy': {
-    id: 'ios-glassy',
-    name: 'iOS Glassy',
-    description: 'Translucent frosted slate surfaces with ice-cyan and violet accents',
-    swatches: ['#0d1424', '#7dd3fc', '#c084fc'],
-    pairedTerminalTheme: 'ios-glassy',
-  },
-  'one-ui-9': {
-    id: 'one-ui-9',
-    name: 'Android One UI 9',
-    description: 'Contoured midnight iris chrome with soft lavender and sky highlights',
-    swatches: ['#11121d', '#a5b4fc', '#c4b5fd'],
-    pairedTerminalTheme: 'one-ui-9',
-  },
-  'macos-liquid-glass': {
-    id: 'macos-liquid-glass',
-    name: 'macOS Liquid Glass',
-    description: 'Deep optical navy glass with luminous aqua and indigo reflections',
-    swatches: ['#0a101d', '#22d3ee', '#a855f7'],
-    pairedTerminalTheme: 'macos-liquid-glass',
-  },
-  'kde-breeze-dark': {
-    id: 'kde-breeze-dark',
-    name: 'KDE Breeze Dark',
-    description: 'Plasma charcoal-slate panels with crisp Breeze blue controls',
-    swatches: ['#1b1e24', '#3daee9', '#1abc9c'],
-    pairedTerminalTheme: 'kde-breeze-dark',
-  },
-  'catppuccin-mocha': {
-    id: 'catppuccin-mocha',
-    name: 'Catppuccin Mocha',
-    description: 'Warm pastel dark surfaces with mauve, sapphire, and teal tones',
-    swatches: ['#1e1e2e', '#89b4fa', '#f5c2e7'],
-    pairedTerminalTheme: 'catppuccin-mocha',
-  },
+  }
 };
 
 export const FONT_OPTIONS: { label: string; value: string }[] = [
@@ -512,147 +467,7 @@ export const TERMINAL_THEMES: Record<TerminalThemeId, TerminalThemePreset> = {
       brightCyan: '#06b6d4',
       brightWhite: '#0f172a',
     },
-  },
-  'ios-glassy': {
-    id: 'ios-glassy',
-    name: 'iOS Glassy',
-    swatches: ['#0d1424', '#7dd3fc', '#c084fc'],
-    theme: {
-      background: '#0d1424',
-      foreground: '#eef6ff',
-      cursor: '#7dd3fc',
-      cursorAccent: '#0d1424',
-      selectionBackground: 'rgba(125, 211, 252, 0.28)',
-      black: '#162033',
-      red: '#ff6b81',
-      green: '#34d399',
-      yellow: '#fbbf24',
-      blue: '#38bdf8',
-      magenta: '#c084fc',
-      cyan: '#67e8f9',
-      white: '#e2e8f0',
-      brightBlack: '#475569',
-      brightRed: '#fda4af',
-      brightGreen: '#6ee7b7',
-      brightYellow: '#fde68a',
-      brightBlue: '#7dd3fc',
-      brightMagenta: '#d8b4fe',
-      brightCyan: '#a5f3fc',
-      brightWhite: '#ffffff',
-    },
-  },
-  'one-ui-9': {
-    id: 'one-ui-9',
-    name: 'Android One UI 9',
-    swatches: ['#11121d', '#a5b4fc', '#c4b5fd'],
-    theme: {
-      background: '#11121d',
-      foreground: '#eceeff',
-      cursor: '#a5b4fc',
-      cursorAccent: '#11121d',
-      selectionBackground: 'rgba(165, 180, 252, 0.26)',
-      black: '#1a1c2b',
-      red: '#f87171',
-      green: '#4ade80',
-      yellow: '#facc15',
-      blue: '#60a5fa',
-      magenta: '#c4b5fd',
-      cyan: '#38bdf8',
-      white: '#e2e8f0',
-      brightBlack: '#525875',
-      brightRed: '#fca5a5',
-      brightGreen: '#86efac',
-      brightYellow: '#fef08a',
-      brightBlue: '#93c5fd',
-      brightMagenta: '#ddd6fe',
-      brightCyan: '#7dd3fc',
-      brightWhite: '#ffffff',
-    },
-  },
-  'macos-liquid-glass': {
-    id: 'macos-liquid-glass',
-    name: 'macOS Liquid Glass',
-    swatches: ['#0a101d', '#22d3ee', '#a855f7'],
-    theme: {
-      background: '#0a101d',
-      foreground: '#f1f5f9',
-      cursor: '#22d3ee',
-      cursorAccent: '#0a101d',
-      selectionBackground: 'rgba(34, 211, 238, 0.24)',
-      black: '#111827',
-      red: '#fb7185',
-      green: '#2dd4bf',
-      yellow: '#eab308',
-      blue: '#3b82f6',
-      magenta: '#a855f7',
-      cyan: '#22d3ee',
-      white: '#cbd5e1',
-      brightBlack: '#334155',
-      brightRed: '#fda4af',
-      brightGreen: '#5eead4',
-      brightYellow: '#fde047',
-      brightBlue: '#60a5fa',
-      brightMagenta: '#c084fc',
-      brightCyan: '#67e8f9',
-      brightWhite: '#f8fafc',
-    },
-  },
-  'kde-breeze-dark': {
-    id: 'kde-breeze-dark',
-    name: 'KDE Breeze Dark',
-    swatches: ['#1b1e24', '#3daee9', '#1abc9c'],
-    theme: {
-      background: '#1b1e24',
-      foreground: '#eff0f1',
-      cursor: '#3daee9',
-      cursorAccent: '#1b1e24',
-      selectionBackground: 'rgba(61, 174, 233, 0.28)',
-      black: '#232629',
-      red: '#da4453',
-      green: '#27ae60',
-      yellow: '#f67400',
-      blue: '#3daee9',
-      magenta: '#9b59b6',
-      cyan: '#1abc9c',
-      white: '#fcfcfc',
-      brightBlack: '#7f8c8d',
-      brightRed: '#ed1515',
-      brightGreen: '#1cdc9a',
-      brightYellow: '#fdbc4b',
-      brightBlue: '#1d99f3',
-      brightMagenta: '#c0392b',
-      brightCyan: '#16a085',
-      brightWhite: '#ffffff',
-    },
-  },
-  'catppuccin-mocha': {
-    id: 'catppuccin-mocha',
-    name: 'Catppuccin Mocha',
-    swatches: ['#1e1e2e', '#89b4fa', '#f5c2e7'],
-    theme: {
-      background: '#1e1e2e',
-      foreground: '#cdd6f4',
-      cursor: '#f5e0dc',
-      cursorAccent: '#1e1e2e',
-      selectionBackground: 'rgba(137, 180, 250, 0.25)',
-      black: '#45475a',
-      red: '#f38ba8',
-      green: '#a6e3a1',
-      yellow: '#f9e2af',
-      blue: '#89b4fa',
-      magenta: '#f5c2e7',
-      cyan: '#94e2d5',
-      white: '#bac2de',
-      brightBlack: '#585b70',
-      brightRed: '#f38ba8',
-      brightGreen: '#a6e3a1',
-      brightYellow: '#f9e2af',
-      brightBlue: '#89b4fa',
-      brightMagenta: '#f5c2e7',
-      brightCyan: '#94e2d5',
-      brightWhite: '#a6adc8',
-    },
-  },
+  }
 };
 
 export const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
@@ -665,7 +480,7 @@ export const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
   fontSize: 14,
   appZoom: 100,
   cursorStyle: 'block',
-  cursorBlink: true,
+  cursorBlink: true
 };
 
 const STORAGE_KEY = 'nedshell_terminal_settings';
