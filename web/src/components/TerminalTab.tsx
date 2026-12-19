@@ -274,7 +274,7 @@ return () => window.removeEventListener("keydown", onKey);
       initialCommandSentRef.current = true;
       const t = window.setTimeout(() => {
         if (wsRef.current?.readyState === WebSocket.OPEN) {
-          wsRef.current.send(JSON.stringify({ type: "input", data: `${initialCommand}\r` }));
+          wsRef.current.send(encoderRef.current.encode(`${initialCommand}\r`));
         }
       }, 260);
       return () => window.clearTimeout(t);
@@ -527,6 +527,7 @@ return () => window.removeEventListener("keydown", onKey);
       const preset = TERMINAL_THEMES[initCfg.theme] ?? TERMINAL_THEMES['deep-slate'];
 
       const term = new Terminal({
+        scrollback: 1000000,
         cursorBlink: initCfg.cursorBlink,
         cursorStyle: initCfg.cursorStyle,
         fontFamily: resolveTerminalFontFamily(initCfg.fontFamily),

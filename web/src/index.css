@@ -388,3 +388,37 @@ html, body, #root {
     0 0 12px -4px rgba(139, 92, 246, 0.28);
   animation: nedshell-glass-sweep 0.68s ease-out 1;
 }
+
+/* Energy Ring hover animation for BrandLogo */
+@keyframes nedshell-ring-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.nedshell-energy-ring::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 18px;
+  background: conic-gradient(
+    from 0deg,
+    #22d3ee,
+    #3b82f6,
+    #a855f7,
+    #22d3ee
+  );
+  opacity: 0;
+  filter: blur(5px);
+  z-index: 0;
+  pointer-events: none;
+  transition: opacity 280ms ease;
+}
+
+.group:hover .nedshell-energy-ring::before {
+  opacity: 0.78;
+  animation: nedshell-ring-spin 2.4s linear infinite;
+}
