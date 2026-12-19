@@ -16,8 +16,10 @@ func TestPreferencesPersistAndMergeUIState(t *testing.T) {
 	}
 
 	if err := store.SetUIState(map[string]any{
-		"fs_hide_topbar":  true,
-		"fs_hide_sidebar": true,
+		"fs_hide_topbar":          true,
+		"fs_hide_sidebar":         true,
+		"restore_tabs_on_startup": true,
+		"saved_tabs":              map[string]any{"activeTabId": "tab-1", "layoutMode": "cols", "paneTabIds": []string{"tab-1"}, "tabs": []map[string]any{{"tabId": "tab-1", "sessionId": "srv-1", "type": "ssh"}}},
 	}); err != nil {
 		t.Fatalf("SetUIState fullscreen chrome failed: %v", err)
 	}
@@ -27,6 +29,12 @@ func TestPreferencesPersistAndMergeUIState(t *testing.T) {
 
 	if got["toolbar_locked"] != true {
 		t.Fatalf("expected toolbar_locked=true after reload, got %#v", got["toolbar_locked"])
+	}
+	if got["restore_tabs_on_startup"] != true {
+		t.Fatalf("expected restore_tabs_on_startup=true after reload, got %#v", got["restore_tabs_on_startup"])
+	}
+	if saved, ok := got["saved_tabs"].(map[string]any); !ok || saved["activeTabId"] != "tab-1" {
+		t.Fatalf("expected saved_tabs persisted after reload, got %#v", got["saved_tabs"])
 	}
 	if got["fs_hide_topbar"] != true || got["fs_hide_sidebar"] != true {
 		t.Fatalf("expected fullscreen flags preserved after reload, got %#v", got)

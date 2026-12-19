@@ -1,5 +1,6 @@
 import {
   useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import {
   DEFAULT_SHORTCUTS,
   SHORTCUT_DEFINITIONS,
@@ -222,6 +223,20 @@ const PINNED_TOOLBAR_KEY = 'nedshell_pinned_toolbar';
 const TOOLBAR_LOCKED_KEY = 'nedshell_toolbar_locked_v1';
 const FS_HIDE_TOPBAR_KEY = 'nedshell_fs_hide_topbar';
 const FS_HIDE_SIDEBAR_KEY = 'nedshell_fs_hide_sidebar';
+const RESTORE_TABS_KEY = 'nedshell_restore_tabs_v1';
+const SAVED_TABS_KEY = 'nedshell_saved_tabs_v1';
+
+interface PersistedTabSnapshot {
+  tabs: Array<{
+    tabId: string;
+    sessionId: string;
+    type?: Session['type'];
+    customTitle?: string;
+  }>;
+  activeTabId: string | null;
+  layoutMode: LayoutMode;
+  paneTabIds: string[];
+}
 
 type LayoutMode = 'single' | 'cols' | 'rows' | 'grid';
 
@@ -552,6 +567,11 @@ export default function App() {
   const [fsHideSidebar, setFsHideSidebar] = useState<boolean>(() =>
     loadBoolStorage(FS_HIDE_SIDEBAR_KEY, false)
   );
+  const [restoreTabsOnStartup, setRestoreTabsOnStartup] = useState<boolean>(() =>
+    loadBoolStorage(RESTORE_TABS_KEY, true)
+  );
+  const restoredTabsOnceRef = useRef(false);
+  const tabsReadyToPersistRef = useRef(false);
   const [showTopologyModal, setShowTopologyModal] = useState(false);
 
   const toggleFsHideTopBar = useCallback(() => {
@@ -572,6 +592,17 @@ export default function App() {
         localStorage.setItem(FS_HIDE_SIDEBAR_KEY, String(next));
       } catch {}
       void api.savePreferences({ ui_state: { fs_hide_sidebar: next } }).catch(() => {});
+      return next;
+    });
+  }, []);
+
+  const toggleRestoreTabsOnStartup = useCallback(() => {
+    setRestoreTabsOnStartup((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(RESTORE_TABS_KEY, String(next));
+      } catch {}
+      void api.savePreferences({ ui_state: { restore_tabs_on_startup: next } }).catch(() => {});
       return next;
     });
   }, []);
@@ -1586,6 +1617,12 @@ export default function App() {
                 localStorage.setItem(FS_HIDE_SIDEBAR_KEY, String(ui.fs_hide_sidebar));
               } catch {}
             }
+            if (typeof ui.restore_tabs_on_startup === 'boolean') {
+              setRestoreTabsOnStartup(ui.restore_tabs_on_startup);
+              try {
+                localStorage.setItem(RESTORE_TABS_KEY, String(ui.restore_tabs_on_startup));
+              } catch {}
+            }
           }
         } catch {
           // Ignore if preferences are not initialized yet
@@ -1638,6 +1675,140 @@ export default function App() {
   useEffect(() => {
     refreshAll();
   }, [refreshAll]);
+
+  // Reset restore flags on logout so next login restores cleanly
+  useEffect(() => {
+    if (!status.authenticated) {
+      restoredTabsOnceRef.current = false;
+      tabsReadyToPersistRef.current = false;
+    }
+  }, [status.authenticated]);
+
+  // Restore last open tabs & split layout once vault is unlocked
+  useEffect(() => {
+    if (!initialStatusLoaded || !status.authenticated || !status.unlocked) return;
+    if (restoredTabsOnceRef.current) return;
+    restoredTabsOnceRef.current = true;
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const [prefsRes, sessRes] = await Promise.all([
+          api.getPreferences().catch(() => null),
+          api.getSessions().catch(() => null),
+        ]);
+        if (cancelled) return;
+
+        const ui = prefsRes?.ui_state as Record<string, unknown> | undefined;
+        const shouldRestore =
+          typeof ui?.restore_tabs_on_startup === 'boolean'
+            ? ui.restore_tabs_on_startup
+            : restoreTabsOnStartup;
+
+        if (!shouldRestore) return;
+
+        let snap: PersistedTabSnapshot | null = null;
+        const remote = ui?.saved_tabs as PersistedTabSnapshot | undefined;
+        if (remote && Array.isArray(remote.tabs)) {
+          snap = remote;
+        }
+        if (!snap) {
+          try {
+            const raw = localStorage.getItem(SAVED_TABS_KEY);
+            if (raw) snap = JSON.parse(raw) as PersistedTabSnapshot;
+          } catch {}
+        }
+        if (!snap || !Array.isArray(snap.tabs) || snap.tabs.length === 0) return;
+
+        const liveSessions: Session[] = Array.isArray(sessRes)
+          ? sessRes
+          : Array.isArray((sessRes as { sessions?: Session[] } | null)?.sessions)
+          ? (sessRes as { sessions: Session[] }).sessions
+          : sessions;
+        const byId = new Map(liveSessions.map((s) => [s.id, s]));
+        const reopened: OpenTab[] = [];
+        const seenTabIds = new Set<string>();
+
+        for (const item of snap.tabs) {
+          if (!item || !item.tabId || seenTabIds.has(item.tabId)) continue;
+          seenTabIds.add(item.tabId);
+          if (item.type === 'local' || item.sessionId === '__local__') {
+            reopened.push({
+              tabId: item.tabId,
+              session: {
+                id: '__local__',
+                type: 'local',
+                name: 'Localhost',
+                host: 'localhost',
+                port: 0,
+                username: 'local',
+                credential_id: '',
+              },
+              customTitle: item.customTitle,
+            });
+          } else {
+            const sess = byId.get(item.sessionId);
+            if (sess) {
+              reopened.push({
+                tabId: item.tabId,
+                session: sess,
+                customTitle: item.customTitle,
+              });
+            }
+          }
+        }
+
+        if (reopened.length === 0) return;
+        const validIds = new Set(reopened.map((t) => t.tabId));
+        const nextActive =
+          snap.activeTabId && validIds.has(snap.activeTabId)
+            ? snap.activeTabId
+            : reopened[0].tabId;
+        const nextPanes = (snap.paneTabIds || []).filter((id) => validIds.has(id));
+        const nextLayout: LayoutMode = snap.layoutMode || 'single';
+
+        setTabs((prev) => {
+          if (prev.length > 0) return prev;
+          setActiveTabId(nextActive);
+          setLayoutMode(nextLayout);
+          setPaneTabIds(nextPanes.length > 0 ? nextPanes : [nextActive]);
+          setShowHomeOverlay(false);
+          return reopened;
+        });
+      } finally {
+        if (!cancelled) {
+          tabsReadyToPersistRef.current = true;
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [initialStatusLoaded, status.authenticated, status.unlocked, restoreTabsOnStartup, sessions]);
+
+  // Persist open tabs & layout to preferences.json so desktop restarts resume where you left off
+  useEffect(() => {
+    if (!status.authenticated || !status.unlocked || !tabsReadyToPersistRef.current) return;
+    const snapshot: PersistedTabSnapshot = {
+      tabs: tabs.map((t) => ({
+        tabId: t.tabId,
+        sessionId: t.session.id,
+        type: t.session.type,
+        customTitle: t.customTitle,
+      })),
+      activeTabId,
+      layoutMode,
+      paneTabIds,
+    };
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(SAVED_TABS_KEY, JSON.stringify(snapshot));
+      } catch {}
+      void api.savePreferences({ ui_state: { saved_tabs: snapshot } }).catch(() => {});
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [status.authenticated, status.unlocked, tabs, activeTabId, layoutMode, paneTabIds]);
   useEffect(() => {
     if (!status.authenticated || !loadCheckUpdateOnLogin()) return;
     let cancelled = false;
@@ -2316,6 +2487,12 @@ export default function App() {
             localStorage.setItem(FS_HIDE_SIDEBAR_KEY, String(ui.fs_hide_sidebar));
           } catch {}
         }
+        if (typeof ui.restore_tabs_on_startup === 'boolean') {
+          setRestoreTabsOnStartup(ui.restore_tabs_on_startup);
+          try {
+            localStorage.setItem(RESTORE_TABS_KEY, String(ui.restore_tabs_on_startup));
+          } catch {}
+        }
       }
     } catch {
       // Ignore if preferences.json is not present yet
@@ -2400,6 +2577,13 @@ export default function App() {
         subtitle: 'Choose whether the left sidebar & rail hide automatically in fullscreen',
         keywords: 'fullscreen zen hide left sidebar panel chrome',
         onSelect: toggleFsHideSidebar,
+      },
+      {
+        id: 'toggle-restore-tabs',
+        label: restoreTabsOnStartup ? 'Startup: Disable Restore Last Tabs' : 'Startup: Enable Restore Last Tabs',
+        subtitle: 'Reopen your last open terminal tabs and split layout automatically on launch',
+        keywords: 'restore reopen last tabs session startup resume workspace',
+        onSelect: toggleRestoreTabsOnStartup,
       },
       {
         id: 'open-topology-map',
@@ -4583,6 +4767,7 @@ export default function App() {
 
                           <div
                             data-folder-menu="true"
+                            data-folder-anchor={folder}
                             className="relative flex items-center gap-1 shrink-0 ml-1"
                             onClick={(e) => e.stopPropagation()}
                           >
@@ -4592,12 +4777,44 @@ export default function App() {
                               {items.length}
                             </span>
 
-                            {isFolderMenuOpen && (
-                              <div
-                                className={`absolute right-0 z-50 ${folder === '~/.ssh/config' ? 'w-72 p-2' : 'w-48 p-1'} rounded-lg border border-slate-700/90 bg-slate-900/98 text-xs shadow-xl shadow-black/80 backdrop-blur-md ${
-                                  folderMenuUpward ? 'bottom-7' : 'top-7'
-                                }`}
-                              >
+                            {isFolderMenuOpen && (() => {
+                              const anchorEl = document.querySelector(`[data-folder-anchor="${CSS.escape(folder)}"]`) as HTMLElement | null;
+                              const rect = anchorEl?.getBoundingClientRect();
+                              const menuW = folder === '~/.ssh/config' ? 288 : 204;
+                              const left = rect
+                                ? Math.max(8, Math.min(window.innerWidth - menuW - 8, rect.right - menuW))
+                                : 16;
+                              const posStyle: CSSProperties = rect
+                                ? folderMenuUpward
+                                  ? {
+                                      position: 'fixed',
+                                      left: `${left}px`,
+                                      bottom: `${Math.max(8, window.innerHeight - rect.top + 6)}px`,
+                                      width: `${menuW}px`,
+                                      backgroundColor: 'var(--color-slate-900, #0f172a)',
+                                    }
+                                  : {
+                                      position: 'fixed',
+                                      left: `${left}px`,
+                                      top: `${Math.min(window.innerHeight - 60, rect.bottom + 6)}px`,
+                                      width: `${menuW}px`,
+                                      backgroundColor: 'var(--color-slate-900, #0f172a)',
+                                    }
+                                : {
+                                    position: 'fixed',
+                                    left: '16px',
+                                    top: '80px',
+                                    width: `${menuW}px`,
+                                    backgroundColor: 'var(--color-slate-900, #0f172a)',
+                                  };
+                              return createPortal(
+                                <div
+                                  data-folder-menu="true"
+                                  style={posStyle}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onMouseEnter={isFullscreen && fsHideSidebar ? handleFsSidebarEnter : undefined}
+                                  className={`z-[9999] ${folder === '~/.ssh/config' ? 'p-2' : 'p-1'} rounded-lg border border-slate-700 bg-slate-900 text-xs shadow-2xl shadow-black`}
+                                >
                                 <button
                                   type="button"
                                   disabled={items.length === 0}
@@ -4724,8 +4941,10 @@ export default function App() {
                                     </button>
                                   </>
                                 )}
-                              </div>
-                            )}
+                              </div>,
+                                document.body
+                              );
+                            })()}
                           </div>
                         </div>
 
@@ -5653,6 +5872,23 @@ export default function App() {
                     <span>Hide Left</span>
                   </button>
                 </div>
+              </div>
+              <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/45 px-3.5 py-2">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  On Launch
+                </span>
+                <button
+                  type="button"
+                  onClick={toggleRestoreTabsOnStartup}
+                  title="Automatically reopen your last open tabs and split layout when NedShell launches"
+                  className={`flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                    restoreTabsOnStartup
+                      ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-200'
+                      : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <span>Restore Tabs: {restoreTabsOnStartup ? 'On' : 'Off'}</span>
+                </button>
               </div>
               <div className="flex-1 overflow-y-auto divide-y divide-slate-800/80">
                 {menuSections.map((section) => (
@@ -7225,7 +7461,7 @@ export default function App() {
 
       {showAboutModal && (
         <AboutModal
-          version="0.8.23"
+          version="0.8.24"
           onUpdateBadgeChange={(hasUpd) => setUpdateBadgeCount(hasUpd ? 1 : 0)}
           onClose={() => setShowAboutModal(false)}
         />

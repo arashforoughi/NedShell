@@ -20,6 +20,29 @@
   </head>
   <body>
     <div id="root"></div>
+    <script id="nedshell-webkit-videodecoder-guard">
+      // Guard WebCodecs VideoDecoder probing on Linux WebKitGTK where DMABUF/GL context is disabled.
+      (function () {
+        if (typeof window === 'undefined' || !('VideoDecoder' in window)) return;
+        var vd = window.VideoDecoder;
+        if (!vd || typeof vd.isConfigSupported !== 'function') return;
+        var orig = vd.isConfigSupported.bind(vd);
+        var ua = navigator.userAgent || '';
+        var isLinuxWebKit = /Linux/i.test(ua) && !/Chrome|Chromium|Edg|Firefox/i.test(ua);
+        vd.isConfigSupported = function (config) {
+          if (isLinuxWebKit) {
+            return Promise.resolve({ supported: false, config: config });
+          }
+          try {
+            return Promise.resolve(orig(config)).catch(function () {
+              return { supported: false, config: config };
+            });
+          } catch (_) {
+            return Promise.resolve({ supported: false, config: config });
+          }
+        };
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -1628,7 +1628,7 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 
 	// --- Activity & Connection Audit Log ---
 
-	const currentAppVersion = "0.8.23"
+	const currentAppVersion = "0.8.24"
 	initPreferenceRoutes(mux, prefsStore)
 	initRecordingRoutes(mux, recStore, prefsStore)
 	initUpdateRoutes(mux, currentAppVersion)
@@ -1865,6 +1865,9 @@ func deleteClipboardHistory(id string) {
 
 func ensureClipboardWatcher() {
 	clipWatcherOnce.Do(func() {
+		if runtime.GOOS == "linux" && os.Getenv("NEDSHELL_WATCH_CLIPBOARD") != "1" {
+			return
+		}
 		if text, err := readSystemClipboard(); err == nil && text != "" {
 			recordClipboardEntry(text)
 		}
