@@ -73,6 +73,8 @@ import {
   Keyboard,
   MonitorDown,
   Home,
+  Network,
+  PanelTop,
 } from 'lucide-react';
 import { loadAlertSettings, saveAlertSettings, type AlertSettings } from './alertConfig';
 import { api } from './api';
@@ -99,6 +101,7 @@ import { RdpTab } from './components/RdpTab';
 import { TerminalTab, type TerminalTabHandle } from './components/TerminalTab';
 import { VncTab } from './components/VncTab';
 import { TunnelsDrawer } from './components/TunnelsDrawer';
+import { TopologyMapModal } from './components/TopologyMapModal';
 import { VaultModal } from './components/VaultModal';
 import { parseSessionTags, resolveSessionTabTheme } from './envTheme';
 import { formatDuration } from './sessionRecorder';
@@ -217,6 +220,8 @@ const MIN_SIDEBAR_WIDTH = 220;
 const MAX_SIDEBAR_WIDTH = 560;
 const PINNED_TOOLBAR_KEY = 'nedshell_pinned_toolbar';
 const TOOLBAR_LOCKED_KEY = 'nedshell_toolbar_locked_v1';
+const FS_HIDE_TOPBAR_KEY = 'nedshell_fs_hide_topbar';
+const FS_HIDE_SIDEBAR_KEY = 'nedshell_fs_hide_sidebar';
 
 type LayoutMode = 'single' | 'cols' | 'rows' | 'grid';
 
@@ -228,6 +233,7 @@ type ToolbarItemId =
   | 'snippets'
   | 'sftp'
   | 'tunnels'
+  | 'topology'
   | 'broadcast'
   | 'recording'
   | 'replay'
@@ -247,6 +253,7 @@ const ALL_TOOLBAR_IDS: ToolbarItemId[] = [
   'snippets',
   'sftp',
   'tunnels',
+  'topology',
   'broadcast',
   'recording',
   'replay',
@@ -291,21 +298,28 @@ function loadBoolStorage(key: string, fallback: boolean): boolean {
   }
 }
 
+function sanitizePinnedToolbarList(input: unknown): ToolbarItemId[] | null {
+  if (!Array.isArray(input)) return null;
+  const seen = new Set<ToolbarItemId>();
+  const valid: ToolbarItemId[] = [];
+  for (const raw of input) {
+    if (typeof raw === 'string' && ALL_TOOLBAR_IDS.includes(raw as ToolbarItemId)) {
+      const id = raw as ToolbarItemId;
+      if (!seen.has(id)) {
+        seen.add(id);
+        valid.push(id);
+      }
+    }
+  }
+  return valid;
+}
+
 function loadPinnedToolbar(): ToolbarItemId[] {
   try {
     const raw = localStorage.getItem(PINNED_TOOLBAR_KEY);
     if (!raw) return DEFAULT_PINNED_ITEMS;
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return DEFAULT_PINNED_ITEMS;
-    const valid = parsed.filter((id): id is ToolbarItemId =>
-      ALL_TOOLBAR_IDS.includes(id as ToolbarItemId)
-    );
-    if (!localStorage.getItem('nedshell_pinned_toolbar_v3')) {
-      localStorage.setItem('nedshell_pinned_toolbar_v3', '1');
-      localStorage.setItem(PINNED_TOOLBAR_KEY, JSON.stringify(DEFAULT_PINNED_ITEMS));
-      return DEFAULT_PINNED_ITEMS;
-    }
-    return valid;
+    const valid = sanitizePinnedToolbarList(JSON.parse(raw));
+    return valid ?? DEFAULT_PINNED_ITEMS;
   } catch {
     return DEFAULT_PINNED_ITEMS;
   }
@@ -316,71 +330,58 @@ function maxPanesForLayout(mode: LayoutMode): number {
   return Number.POSITIVE_INFINITY;
 }
 
+function normalizeSplitWeights(weights: number[] | undefined, count: number): number[] {
+  if (count <= 0) return [];
+  if (weights && weights.length === count) {
+    const sum = weights.reduce((acc, v) => acc + v, 0);
+    if (sum > 0) return weights.map((v) => (v / sum) * 100);
+  }
+  return Array.from({ length: count }, () => 100 / count);
+}
+
 function getSlotStyle(
   mode: LayoutMode,
   slotIndex: number,
   colSplitPct: number,
   rowSplitPct: number,
-  totalVisible = 2
+  totalVisible = 2,
+  colWeights?: number[],
+  rowWeights?: number[]
 ): CSSProperties {
   if (mode === 'single' || totalVisible <= 1) {
     return { position: 'absolute', inset: 0 };
   }
   if (mode === 'cols' || (mode === 'grid' && totalVisible === 2)) {
-    if (totalVisible === 2) {
-      return slotIndex === 0
-        ? {
-            position: 'absolute',
-            top: 0,
-            bottom: 0,
-            left: 0,
-            width: `calc(${colSplitPct}% - 3px)`,
-          }
-        : {
-            position: 'absolute',
-            top: 0,
-            bottom: 0,
-            right: 0,
-            width: `calc(${100 - colSplitPct}% - 3px)`,
-          };
-    }
-    const wPct = 100 / totalVisible;
-    const leftPad = slotIndex > 0 ? 1 : 0;
-    const rightPad = slotIndex < totalVisible - 1 ? 1 : 0;
+    const weights =
+      totalVisible === 2
+        ? [colSplitPct, 100 - colSplitPct]
+        : normalizeSplitWeights(colWeights, totalVisible);
+    const leftPct = weights.slice(0, slotIndex).reduce((acc, v) => acc + v, 0);
+    const wPct = weights[slotIndex] ?? 100 / totalVisible;
+    const leftPad = slotIndex > 0 ? 3 : 0;
+    const rightPad = slotIndex < totalVisible - 1 ? 3 : 0;
     return {
       position: 'absolute',
       top: 0,
       bottom: 0,
-      left: `calc(${slotIndex * wPct}% + ${leftPad}px)`,
+      left: `calc(${leftPct}% + ${leftPad}px)`,
       width: `calc(${wPct}% - ${leftPad + rightPad}px)`,
     };
   }
   if (mode === 'rows') {
-    if (totalVisible === 2) {
-      return slotIndex === 0
-        ? {
-            position: 'absolute',
-            left: 0,
-            right: 0,
-            top: 0,
-            height: `calc(${rowSplitPct}% - 3px)`,
-          }
-        : {
-            position: 'absolute',
-            left: 0,
-            right: 0,
-            bottom: 0,
-            height: `calc(${100 - rowSplitPct}% - 3px)`,
-          };
-    }
-    const hPct = 100 / totalVisible;
-    const topPad = slotIndex > 0 ? 1 : 0;
-    const bottomPad = slotIndex < totalVisible - 1 ? 1 : 0;
+    const weights =
+      totalVisible === 2
+        ? [rowSplitPct, 100 - rowSplitPct]
+        : normalizeSplitWeights(rowWeights, totalVisible);
+    const topPct = weights.slice(0, slotIndex).reduce((acc, v) => acc + v, 0);
+    const hPct = weights[slotIndex] ?? 100 / totalVisible;
+    const topPad = slotIndex > 0 ? 3 : 0;
+    const bottomPad = slotIndex < totalVisible - 1 ? 3 : 0;
     return {
       position: 'absolute',
       left: 0,
       right: 0,
-      top: `calc(${slotIndex * hPct}% + ${topPad}px)`,
+      top: `calc(${topPct}% + ${topPad}px)`,
       height: `calc(${hPct}% - ${topPad + bottomPad}px)`,
     };
   }
@@ -545,6 +546,36 @@ export default function App() {
   const [hoveredRailServer, setHoveredRailServer] = useState<{ session: Session; top: number } | null>(null);
   const [showToolsMenu, setShowToolsMenu] = useState(false);
 
+  const [fsHideTopBar, setFsHideTopBar] = useState<boolean>(() =>
+    loadBoolStorage(FS_HIDE_TOPBAR_KEY, false)
+  );
+  const [fsHideSidebar, setFsHideSidebar] = useState<boolean>(() =>
+    loadBoolStorage(FS_HIDE_SIDEBAR_KEY, false)
+  );
+  const [showTopologyModal, setShowTopologyModal] = useState(false);
+
+  const toggleFsHideTopBar = useCallback(() => {
+    setFsHideTopBar((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(FS_HIDE_TOPBAR_KEY, String(next));
+      } catch {}
+      void api.savePreferences({ ui_state: { fs_hide_topbar: next } }).catch(() => {});
+      return next;
+    });
+  }, []);
+
+  const toggleFsHideSidebar = useCallback(() => {
+    setFsHideSidebar((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(FS_HIDE_SIDEBAR_KEY, String(next));
+      } catch {}
+      void api.savePreferences({ ui_state: { fs_hide_sidebar: next } }).catch(() => {});
+      return next;
+    });
+  }, []);
+
   const toggleToolbarLock = () => {
     setToolbarLocked((prev) => {
       const next = !prev;
@@ -555,6 +586,7 @@ export default function App() {
       } catch {
         // Ignore storage quota errors
       }
+      void api.savePreferences({ ui_state: { toolbar_locked: next } }).catch(() => {});
       return next;
     });
   };
@@ -731,6 +763,9 @@ export default function App() {
   const [paneTabIds, setPaneTabIds] = useState<string[]>([]);
   const [colSplitPct, setColSplitPct] = useState(50);
   const [rowSplitPct, setRowSplitPct] = useState(50);
+  const [colWeights, setColWeights] = useState<number[]>([50, 50]);
+  const [rowWeights, setRowWeights] = useState<number[]>([50, 50]);
+  const [activeSplitDrag, setActiveSplitDrag] = useState<'col' | 'row' | null>(null);
 
   // Tab drag-and-drop & context menu state
   const [draggedTabId, setDraggedTabId] = useState<string | null>(null);
@@ -760,6 +795,66 @@ export default function App() {
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const [showClipboardHistory, setShowClipboardHistory] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fsTopBarHovered, setFsTopBarHovered] = useState(false);
+  const [fsSidebarHovered, setFsSidebarHovered] = useState(false);
+  const fsTopBarTimerRef = useRef<number | null>(null);
+  const fsSidebarTimerRef = useRef<number | null>(null);
+
+  const handleFsTopBarEnter = useCallback(() => {
+    if (fsTopBarTimerRef.current !== null) {
+      window.clearTimeout(fsTopBarTimerRef.current);
+      fsTopBarTimerRef.current = null;
+    }
+    setFsTopBarHovered(true);
+  }, []);
+
+  const handleFsTopBarLeave = useCallback(() => {
+    if (fsTopBarTimerRef.current !== null) {
+      window.clearTimeout(fsTopBarTimerRef.current);
+    }
+    fsTopBarTimerRef.current = window.setTimeout(() => {
+      setFsTopBarHovered(false);
+      fsTopBarTimerRef.current = null;
+    }, 240);
+  }, []);
+
+  const handleFsSidebarEnter = useCallback(() => {
+    if (fsSidebarTimerRef.current !== null) {
+      window.clearTimeout(fsSidebarTimerRef.current);
+      fsSidebarTimerRef.current = null;
+    }
+    setFsSidebarHovered(true);
+  }, []);
+
+  const handleFsSidebarLeave = useCallback(() => {
+    if (fsSidebarTimerRef.current !== null) {
+      window.clearTimeout(fsSidebarTimerRef.current);
+    }
+    fsSidebarTimerRef.current = window.setTimeout(() => {
+      setFsSidebarHovered(false);
+      fsSidebarTimerRef.current = null;
+    }, 240);
+  }, []);
+
+  useEffect(() => {
+    if (!isFullscreen) {
+      setFsTopBarHovered(false);
+      setFsSidebarHovered(false);
+    }
+    if (isFullscreen && fsHideTopBar) {
+      setShowToolsMenu(false);
+    }
+    const raf = window.requestAnimationFrame(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    const timer = window.setTimeout(() => {
+      window.dispatchEvent(new Event('resize'));
+    }, 160);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [isFullscreen, fsHideTopBar, fsHideSidebar]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1041,6 +1136,7 @@ export default function App() {
       } catch {
         // Ignore storage quota errors
       }
+      void api.savePreferences({ ui_state: { pinned_toolbar_items: next } }).catch(() => {});
       return next;
     });
   };
@@ -1052,6 +1148,7 @@ export default function App() {
     } catch {
       // Ignore storage quota errors
     }
+    void api.savePreferences({ ui_state: { pinned_toolbar_items: DEFAULT_PINNED_ITEMS } }).catch(() => {});
     notify('Reset top bar pins to defaults');
   };
 
@@ -1464,6 +1561,31 @@ export default function App() {
               setDraftTabJumpMod(ui.tab_jump_mod);
               saveTabJumpModifier(ui.tab_jump_mod);
             }
+            const persistedPins = sanitizePinnedToolbarList(ui.pinned_toolbar_items);
+            if (persistedPins !== null) {
+              setPinnedItems(persistedPins);
+              try {
+                localStorage.setItem(PINNED_TOOLBAR_KEY, JSON.stringify(persistedPins));
+              } catch {}
+            }
+            if (typeof ui.toolbar_locked === 'boolean') {
+              setToolbarLocked(ui.toolbar_locked);
+              try {
+                localStorage.setItem(TOOLBAR_LOCKED_KEY, String(ui.toolbar_locked));
+              } catch {}
+            }
+            if (typeof ui.fs_hide_topbar === 'boolean') {
+              setFsHideTopBar(ui.fs_hide_topbar);
+              try {
+                localStorage.setItem(FS_HIDE_TOPBAR_KEY, String(ui.fs_hide_topbar));
+              } catch {}
+            }
+            if (typeof ui.fs_hide_sidebar === 'boolean') {
+              setFsHideSidebar(ui.fs_hide_sidebar);
+              try {
+                localStorage.setItem(FS_HIDE_SIDEBAR_KEY, String(ui.fs_hide_sidebar));
+              } catch {}
+            }
           }
         } catch {
           // Ignore if preferences are not initialized yet
@@ -1698,6 +1820,7 @@ export default function App() {
     const tabId = `${session.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     setTabs((prev) => [...prev, { tabId, session, customTitle, initialCommand }]);
     setActiveTabId(tabId);
+    window.setTimeout(() => tabRefs.current[tabId]?.focus(), 120);
     if (!sidebarPinned) updateSidebarOpen(false);
     if (layoutMode === 'single') { setPaneTabIds([tabId]); return; }
     const cap = maxPanesForLayout(layoutMode);
@@ -1927,8 +2050,16 @@ export default function App() {
     setTabContextMenu(null);
   };
 
+  const triggerWorkspaceResize = () => {
+    window.requestAnimationFrame(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+  };
+
   const startResizeDrag = (axis: 'col' | 'row', e: React.MouseEvent) => {
     e.preventDefault();
+    e.stopPropagation();
+    setActiveSplitDrag(axis);
     document.body.style.cursor = axis === 'col' ? 'col-resize' : 'row-resize';
     document.body.style.userSelect = 'none';
 
@@ -1937,18 +2068,85 @@ export default function App() {
       const rect = workspaceRef.current.getBoundingClientRect();
       if (axis === 'col' && rect.width > 0) {
         const pct = ((ev.clientX - rect.left) / rect.width) * 100;
-        setColSplitPct(Math.min(80, Math.max(20, Math.round(pct * 10) / 10)));
+        const clamped = Math.min(85, Math.max(15, Math.round(pct * 10) / 10));
+        setColSplitPct(clamped);
+        setColWeights([clamped, 100 - clamped]);
+        triggerWorkspaceResize();
       } else if (axis === 'row' && rect.height > 0) {
         const pct = ((ev.clientY - rect.top) / rect.height) * 100;
-        setRowSplitPct(Math.min(80, Math.max(20, Math.round(pct * 10) / 10)));
+        const clamped = Math.min(85, Math.max(15, Math.round(pct * 10) / 10));
+        setRowSplitPct(clamped);
+        setRowWeights([clamped, 100 - clamped]);
+        triggerWorkspaceResize();
       }
     };
 
     const onUp = () => {
+      setActiveSplitDrag(null);
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      triggerWorkspaceResize();
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const startBorderResizeDrag = (
+    axis: 'col' | 'row',
+    borderIndex: number,
+    totalCount: number,
+    e: React.MouseEvent
+  ) => {
+    if (totalCount <= 2) {
+      startResizeDrag(axis, e);
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    setActiveSplitDrag(axis);
+    document.body.style.cursor = axis === 'col' ? 'col-resize' : 'row-resize';
+    document.body.style.userSelect = 'none';
+
+    const startWeights = normalizeSplitWeights(
+      axis === 'col' ? colWeights : rowWeights,
+      totalCount
+    );
+    const prefixPct = startWeights.slice(0, borderIndex).reduce((a, b) => a + b, 0);
+    const pairTotal = startWeights[borderIndex] + startWeights[borderIndex + 1];
+    const minPanePct = Math.min(15, pairTotal / 3);
+
+    const onMove = (ev: MouseEvent) => {
+      if (!workspaceRef.current) return;
+      const rect = workspaceRef.current.getBoundingClientRect();
+      const span = axis === 'col' ? rect.width : rect.height;
+      if (span <= 0) return;
+      const pointerPct =
+        ((axis === 'col' ? ev.clientX - rect.left : ev.clientY - rect.top) / span) * 100;
+      const leftSize = Math.min(
+        pairTotal - minPanePct,
+        Math.max(minPanePct, Math.round((pointerPct - prefixPct) * 10) / 10)
+      );
+      const next = [...startWeights];
+      next[borderIndex] = leftSize;
+      next[borderIndex + 1] = Math.round((pairTotal - leftSize) * 10) / 10;
+      if (axis === 'col') {
+        setColWeights(next);
+      } else {
+        setRowWeights(next);
+      }
+      triggerWorkspaceResize();
+    };
+
+    const onUp = () => {
+      setActiveSplitDrag(null);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      triggerWorkspaceResize();
     };
 
     window.addEventListener('mousemove', onMove);
@@ -2093,6 +2291,31 @@ export default function App() {
           setTabJumpMod(ui.tab_jump_mod);
           saveTabJumpModifier(ui.tab_jump_mod);
         }
+        const persistedPins = sanitizePinnedToolbarList(ui.pinned_toolbar_items);
+        if (persistedPins !== null) {
+          setPinnedItems(persistedPins);
+          try {
+            localStorage.setItem(PINNED_TOOLBAR_KEY, JSON.stringify(persistedPins));
+          } catch {}
+        }
+        if (typeof ui.toolbar_locked === 'boolean') {
+          setToolbarLocked(ui.toolbar_locked);
+          try {
+            localStorage.setItem(TOOLBAR_LOCKED_KEY, String(ui.toolbar_locked));
+          } catch {}
+        }
+        if (typeof ui.fs_hide_topbar === 'boolean') {
+          setFsHideTopBar(ui.fs_hide_topbar);
+          try {
+            localStorage.setItem(FS_HIDE_TOPBAR_KEY, String(ui.fs_hide_topbar));
+          } catch {}
+        }
+        if (typeof ui.fs_hide_sidebar === 'boolean') {
+          setFsHideSidebar(ui.fs_hide_sidebar);
+          try {
+            localStorage.setItem(FS_HIDE_SIDEBAR_KEY, String(ui.fs_hide_sidebar));
+          } catch {}
+        }
       }
     } catch {
       // Ignore if preferences.json is not present yet
@@ -2163,6 +2386,27 @@ export default function App() {
         subtitle: `Toggle fullscreen workspace (${shortcuts.toggleFullscreen.label})`,
         keywords: 'fullscreen maximize window f11',
         onSelect: () => void toggleAppFullscreen(),
+      },
+      {
+        id: 'fs-hide-topbar',
+        label: fsHideTopBar ? 'Fullscreen: Show Top Bar' : 'Fullscreen: Hide Top Bar',
+        subtitle: 'Choose whether the top tab/tool bar hides automatically in fullscreen',
+        keywords: 'fullscreen zen hide top bar header chrome',
+        onSelect: toggleFsHideTopBar,
+      },
+      {
+        id: 'fs-hide-sidebar',
+        label: fsHideSidebar ? 'Fullscreen: Show Left Sidebar' : 'Fullscreen: Hide Left Sidebar',
+        subtitle: 'Choose whether the left sidebar & rail hide automatically in fullscreen',
+        keywords: 'fullscreen zen hide left sidebar panel chrome',
+        onSelect: toggleFsHideSidebar,
+      },
+      {
+        id: 'open-topology-map',
+        label: 'Interactive Bastion & Tunnel Topology Map',
+        subtitle: 'Visualize jump-host chains, active SSH sessions, and port forwarding tunnels',
+        keywords: 'topology map graph bastion jump host tunnel network visual',
+        onSelect: () => setShowTopologyModal(true),
       },
       {
         id: 'pin-sidebar',
@@ -2687,6 +2931,17 @@ export default function App() {
           },
         },
         {
+          id: 'topology',
+          label: 'Bastion & Tunnel Topology Map',
+          subtitle: 'Interactive graph of jump chains, servers & active tunnels',
+          icon: <Network className="h-4 w-4 text-indigo-400" />,
+          active: showTopologyModal,
+          onTrigger: () => {
+            setShowToolsMenu(false);
+            setShowTopologyModal(true);
+          },
+        },
+        {
           id: 'snippets',
           label: 'Command Snippets',
           subtitle: 'Saved multi-line commands & {{var}} templates',
@@ -3137,7 +3392,7 @@ export default function App() {
   return (
     <div className="relative flex h-screen w-screen overflow-hidden nedshell-canvas-bg text-slate-200">
       {/* Gemini-style slim left rail when Session Manager is collapsed */}
-      {!sidebarOpen && status.authenticated && status.unlocked && (() => {
+      {!(isFullscreen && fsHideSidebar) && !sidebarOpen && status.authenticated && status.unlocked && (() => {
         const connectedIds = new Set(tabs.map((t) => t.session.id));
         const recentRank = new Map<string, number>();
         recentSessionIds.forEach((id, idx) => recentRank.set(id, idx));
@@ -3411,8 +3666,30 @@ export default function App() {
         );
       })()}
 
+      {/* Left-edge hover trigger when Left Sidebar is hidden in Fullscreen */}
+      {isFullscreen && fsHideSidebar && !fsSidebarHovered && status.authenticated && status.unlocked && (
+        <div
+          onMouseEnter={handleFsSidebarEnter}
+          onMouseMove={handleFsSidebarEnter}
+          className={`fixed left-0 bottom-0 z-40 w-3 group ${fsHideTopBar ? 'top-7' : 'top-0'}`}
+          title="Hover left edge to reveal Session Manager"
+        >
+          <div className="h-full w-[2px] bg-transparent transition-colors group-hover:bg-cyan-400/70" />
+        </div>
+      )}
+
       {/* Session Manager Sidebar */}
-      {sidebarOpen && (
+      {((!(isFullscreen && fsHideSidebar) && sidebarOpen) ||
+        (isFullscreen && fsHideSidebar && (fsSidebarHovered || Boolean(openFolderMenu)) && status.authenticated && status.unlocked)) && (
+        <div
+          onMouseEnter={isFullscreen && fsHideSidebar ? handleFsSidebarEnter : undefined}
+          onMouseLeave={isFullscreen && fsHideSidebar ? handleFsSidebarLeave : undefined}
+          className={
+            isFullscreen && fsHideSidebar
+              ? 'fixed inset-y-0 left-0 z-50 flex bg-slate-900 shadow-2xl shadow-black'
+              : 'contents'
+          }
+        >
         <aside
           style={{ width: `${sidebarWidth}px` }}
           onMouseLeave={() => {
@@ -3431,12 +3708,14 @@ export default function App() {
             }
           }}
           className={
-            sidebarPinned
-              ? 'relative flex shrink-0 flex-col border-r border-slate-800 bg-slate-900/70'
-              : 'fixed inset-y-0 left-0 z-40 flex flex-col border-r border-slate-700/90 bg-slate-900/98 shadow-2xl shadow-black/80 backdrop-blur-md'
+            isFullscreen && fsHideSidebar
+              ? 'relative flex h-full shrink-0 flex-col border-r border-slate-700 bg-slate-900 shadow-2xl shadow-black'
+              : sidebarPinned
+              ? 'relative flex shrink-0 flex-col border-r border-slate-800 bg-slate-900'
+              : 'fixed inset-y-0 left-0 z-40 flex flex-col border-r border-slate-700 bg-slate-900 shadow-2xl shadow-black'
           }
         >
-          <div className="border-b border-slate-800 bg-gradient-to-b from-slate-900 to-slate-900/40 px-4 pt-3.5 pb-2.5">
+          <div className="border-b border-slate-800 bg-slate-900 px-4 pt-3.5 pb-2.5">
             <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
@@ -3474,7 +3753,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={toggleSidebarPin}
-                  className={`rounded-md p-1.5 transition-colors ${
+                  className={`nedshell-glass-btn rounded-md border border-transparent p-1.5 hover:border-purple-400/35 ${
                     sidebarPinned
                       ? 'bg-indigo-500/20 text-indigo-300 hover:bg-indigo-500/30'
                       : 'text-slate-400 hover:bg-slate-800 hover:text-white'
@@ -3490,7 +3769,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => updateSidebarOpen(false)}
-                  className="rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
+                  className="nedshell-glass-btn rounded-md border border-transparent p-1.5 text-slate-400 hover:border-purple-400/35 hover:bg-slate-800 hover:text-white"
                   title={`Hide Session Manager (${shortcuts.toggleSidebar.label})`}
                 >
                   <PanelLeftClose className="h-3.5 w-3.5" />
@@ -3520,7 +3799,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handlePull}
-                    className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-800/90 bg-slate-950/75 px-2 py-1.5 text-[11px] font-medium text-slate-300 transition-all hover:border-sky-500/40 hover:bg-slate-800/90 hover:text-white active:scale-[0.98]"
+                    className="nedshell-glass-btn flex items-center justify-center gap-1.5 rounded-lg border border-slate-800/90 bg-slate-950/85 px-2 py-1.5 text-[11px] font-medium text-slate-300 hover:border-sky-400/50 hover:bg-slate-800/90 hover:text-white"
                     title="Pull from Remote Storage"
                   >
                     <CloudDownload className="h-3.5 w-3.5 shrink-0 text-sky-400" />
@@ -3529,7 +3808,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handlePush}
-                    className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-800/90 bg-slate-950/75 px-2 py-1.5 text-[11px] font-medium text-slate-300 transition-all hover:border-sky-500/40 hover:bg-slate-800/90 hover:text-white active:scale-[0.98]"
+                    className="nedshell-glass-btn flex items-center justify-center gap-1.5 rounded-lg border border-slate-800/90 bg-slate-950/85 px-2 py-1.5 text-[11px] font-medium text-slate-300 hover:border-sky-400/50 hover:bg-slate-800/90 hover:text-white"
                     title="Push to Remote Storage"
                   >
                     <CloudUpload className="h-3.5 w-3.5 shrink-0 text-sky-400" />
@@ -3540,7 +3819,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowStorageModal(true)}
-                className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-800/90 bg-slate-950/75 px-2 py-1.5 text-[11px] font-medium text-slate-300 transition-all hover:border-emerald-500/40 hover:bg-slate-800/90 hover:text-white active:scale-[0.98]"
+                className="nedshell-glass-btn flex items-center justify-center gap-1.5 rounded-lg border border-slate-800/90 bg-slate-950/85 px-2 py-1.5 text-[11px] font-medium text-slate-300 hover:border-emerald-400/50 hover:bg-slate-800/90 hover:text-white"
                 title="Configure Vault & Sessions Storage (Git / S3 / WebDAV)"
               >
                 <CloudCog className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
@@ -3549,7 +3828,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowKnownHosts(true)}
-                className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-800/90 bg-slate-950/75 px-2 py-1.5 text-[11px] font-medium text-slate-300 transition-all hover:border-cyan-500/40 hover:bg-slate-800/90 hover:text-white active:scale-[0.98]"
+                className="nedshell-glass-btn flex items-center justify-center gap-1.5 rounded-lg border border-slate-800/90 bg-slate-950/85 px-2 py-1.5 text-[11px] font-medium text-slate-300 hover:border-cyan-400/50 hover:bg-slate-800/90 hover:text-white"
                 title="Trusted SSH Hosts (known_hosts)"
               >
                 <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
@@ -3558,7 +3837,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowVaultModal(true)}
-                className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-800/90 bg-slate-950/75 px-2 py-1.5 text-[11px] font-medium text-slate-300 transition-all hover:border-indigo-500/40 hover:bg-slate-800/90 hover:text-white active:scale-[0.98]"
+                className="nedshell-glass-btn flex items-center justify-center gap-1.5 rounded-lg border border-slate-800/90 bg-slate-950/85 px-2 py-1.5 text-[11px] font-medium text-slate-300 hover:border-indigo-400/50 hover:bg-slate-800/90 hover:text-white"
                 title="Manage Vault Keys & Passwords"
               >
                 <KeyRound className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
@@ -3567,7 +3846,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleLock}
-                className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-800/90 bg-slate-950/75 px-2 py-1.5 text-[11px] font-medium text-slate-300 transition-all hover:border-amber-500/40 hover:bg-slate-800/90 hover:text-white active:scale-[0.98]"
+                className="nedshell-glass-btn flex items-center justify-center gap-1.5 rounded-lg border border-slate-800/90 bg-slate-950/85 px-2 py-1.5 text-[11px] font-medium text-slate-300 hover:border-amber-400/50 hover:bg-slate-800/90 hover:text-white"
                 title="Lock Vault"
               >
                 <Lock className="h-3.5 w-3.5 shrink-0 text-amber-400" />
@@ -3577,7 +3856,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleLogout}
-                  className={`flex items-center justify-center gap-1.5 rounded-lg border border-slate-800/90 bg-slate-950/75 px-2 py-1.5 text-[11px] font-medium text-slate-300 transition-all hover:border-rose-500/40 hover:bg-slate-800/90 hover:text-white active:scale-[0.98] ${
+                  className={`nedshell-glass-btn flex items-center justify-center gap-1.5 rounded-lg border border-slate-800/90 bg-slate-950/85 px-2 py-1.5 text-[11px] font-medium text-slate-300 hover:border-rose-400/50 hover:bg-slate-800/90 hover:text-white ${
                     status.sync_enabled ? 'col-span-3' : 'col-span-2'
                   }`}
                   title="Sign Out"
@@ -3615,7 +3894,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setEditingSession(null)}
-                    className="flex flex-1 min-w-0 items-center justify-center gap-1 rounded-lg bg-indigo-600 px-2 py-1.5 text-xs font-medium text-white shadow-sm hover:bg-indigo-500 transition-colors"
+                    className="nedshell-glass-btn flex flex-1 min-w-0 items-center justify-center gap-1 rounded-lg border border-indigo-400/35 bg-indigo-600 px-2 py-1.5 text-xs font-medium text-white shadow-sm hover:border-indigo-300/60 hover:bg-indigo-500"
                     title="New Server"
                   >
                     <Plus className="h-3.5 w-3.5 shrink-0" />
@@ -3624,7 +3903,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => openHostTerminal(false)}
-                    className="flex shrink-0 items-center justify-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 transition-colors"
+                    className="nedshell-glass-btn flex shrink-0 items-center justify-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2 py-1.5 text-xs font-medium text-emerald-300 hover:border-emerald-400/60 hover:bg-emerald-500/20 hover:text-emerald-100"
                     title="Open Localhost Terminal (Ctrl+T)"
                   >
                     <TerminalIcon className="h-3.5 w-3.5 shrink-0" />
@@ -3633,7 +3912,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setShowHomeOverlay((v) => (tabs.length === 0 ? true : !v))}
-                    className={`flex shrink-0 items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors ${
+                    className={`nedshell-glass-btn flex shrink-0 items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium ${
                       tabs.length === 0 || showHomeOverlay
                         ? 'border-cyan-500/50 bg-cyan-500/20 text-cyan-200'
                         : 'border-slate-700/90 bg-slate-800/80 text-slate-300 hover:border-cyan-500/40 hover:text-white'
@@ -3650,7 +3929,7 @@ export default function App() {
                     setCreatingFolder((v) => !v);
                     setNewFolderName('');
                   }}
-                  className={`flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-[11px] font-medium transition-colors ${
+                  className={`nedshell-glass-btn flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-[11px] font-medium ${
                     creatingFolder
                       ? 'border-cyan-500 bg-cyan-500/20 text-cyan-200'
                       : 'border-slate-700/90 bg-slate-800/80 text-slate-200 hover:bg-slate-700 hover:text-white'
@@ -3663,7 +3942,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setShowImportModal(true)}
-                  className="flex items-center justify-center gap-1 rounded-lg border border-slate-700/90 bg-slate-800/80 px-2 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700 hover:text-white transition-colors"
+                  className="nedshell-glass-btn flex items-center justify-center gap-1 rounded-lg border border-slate-700/90 bg-slate-800/80 px-2 py-1.5 text-[11px] font-medium text-slate-200 hover:border-purple-400/40 hover:bg-slate-700/90 hover:text-white"
                   title="Import OpenSSH ~/.ssh/config"
                 >
                   <FileUp className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
@@ -3672,7 +3951,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setShowExportModal(true)}
-                  className="flex items-center justify-center gap-1 rounded-lg border border-slate-700/90 bg-slate-800/80 px-2 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700 hover:text-white transition-colors"
+                  className="nedshell-glass-btn flex items-center justify-center gap-1 rounded-lg border border-slate-700/90 bg-slate-800/80 px-2 py-1.5 text-[11px] font-medium text-slate-200 hover:border-purple-400/40 hover:bg-slate-700/90 hover:text-white"
                   title="Export Sessions (Excel, SSH Config, Ansible, CSV, JSON, Markdown)"
                 >
                   <Download className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
@@ -3789,7 +4068,7 @@ export default function App() {
                         draggingSessionRef.current = false;
                       }, 50);
                     }}
-                    className={`group relative flex items-center justify-between gap-1.5 rounded-lg px-2 py-2 cursor-pointer transition-colors ${
+                    className={`nedshell-glass-row group relative flex items-center justify-between gap-1.5 rounded-lg px-2 py-2 cursor-pointer transition-colors ${
                       isDragging ? 'opacity-45' : ''
                     } ${
                       dropPos === 'before'
@@ -4215,7 +4494,7 @@ export default function App() {
                             setFolderMenuUpward(e.clientY > window.innerHeight - 175);
                             setOpenFolderMenu(folder);
                           }}
-                          className={`group/folder relative flex items-center justify-between rounded-lg border px-2 py-1.5 transition-colors ${
+                          className={`nedshell-glass-row group/folder relative flex items-center justify-between rounded-lg border px-2 py-1.5 transition-colors ${
                             isFolderDragging ? 'opacity-45' : ''
                           } ${
                             folderDropPos === 'before'
@@ -4614,10 +4893,75 @@ export default function App() {
             />
           </div>
         </aside>
+        </div>
       )}
 
-      <main className="flex flex-1 flex-col min-w-0">
-        <header className="relative flex h-10 items-center justify-between border-b border-slate-800 bg-slate-900/40 px-2 gap-2">
+      <main className="relative flex flex-1 flex-col min-w-0">
+        {/* Always-visible compact tab strip when Top Bar is hidden in Fullscreen (hover reveals full top bar) */}
+        {isFullscreen && fsHideTopBar && (
+          <div
+            onMouseEnter={handleFsTopBarEnter}
+            onMouseMove={handleFsTopBarEnter}
+            className="flex h-7 shrink-0 items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/95 px-2 select-none"
+          >
+            <div className="flex flex-1 items-center gap-1 overflow-x-auto min-w-0">
+              {tabs.map((t) => {
+                const focused = t.tabId === activeTabId;
+                const inSplit = isSplit && visiblePaneIds.includes(t.tabId);
+                const isRec = !!recordingByTab[t.tabId]?.isRecording;
+                const tabAlert = tabAlerts[t.tabId];
+                const label = t.customTitle || t.session.name;
+                return (
+                  <button
+                    key={t.tabId}
+                    type="button"
+                    onClick={() => selectTab(t.tabId)}
+                    className={`flex max-w-[190px] items-center gap-1.5 rounded px-2 py-0.5 text-[11px] transition-colors shrink-0 ${
+                      focused
+                        ? 'bg-indigo-500/25 text-white ring-1 ring-indigo-500/50 font-medium'
+                        : inSplit
+                        ? 'bg-slate-800/80 text-slate-200'
+                        : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
+                    }`}
+                    title={label}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                        isRec
+                          ? 'bg-rose-400 animate-pulse'
+                          : tabAlert
+                          ? 'bg-amber-400 animate-pulse'
+                          : focused
+                          ? 'bg-cyan-400'
+                          : 'bg-slate-600'
+                      }`}
+                    />
+                    <span className="truncate">{label}</span>
+                  </button>
+                );
+              })}
+              {tabs.length === 0 && (
+                <span className="px-1.5 text-[11px] text-slate-500">Home Dashboard</span>
+              )}
+            </div>
+            <span className="shrink-0 text-[10px] text-slate-500">
+              Hover top for toolbar
+            </span>
+          </div>
+        )}
+        <header
+          onMouseEnter={isFullscreen && fsHideTopBar ? handleFsTopBarEnter : undefined}
+          onMouseLeave={isFullscreen && fsHideTopBar ? handleFsTopBarLeave : undefined}
+          className={
+            isFullscreen && fsHideTopBar
+              ? `absolute inset-x-0 top-0 z-50 flex h-10 items-center justify-between border-b border-slate-700/90 bg-slate-900 shadow-2xl shadow-black px-2 gap-2 transition-all duration-150 ${
+                  fsTopBarHovered || showToolsMenu || Boolean(tabContextMenu)
+                    ? 'translate-y-0 opacity-100 pointer-events-auto'
+                    : '-translate-y-full opacity-0 pointer-events-none'
+                }`
+              : 'relative flex h-10 items-center justify-between border-b border-slate-800 bg-slate-900/40 px-2 gap-2'
+          }
+        >
           {/* Left: Sidebar reveal button + Draggable Single-Line Tabs */}
           <div className="flex flex-1 items-center gap-1.5 min-w-0">
             {sidebarOpen && !sidebarPinned && (
@@ -4827,7 +5171,7 @@ export default function App() {
           </div>
 
           {/* Right: Pinned Toolbar Items + Active State Auto-Pills + 3-Line Menu */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="nedshell-toolbar-glass flex items-center gap-1.5 shrink-0">
 
             {(() => {
               const orderedToolbarIds: ToolbarItemId[] = [...pinnedItems];
@@ -5095,6 +5439,22 @@ export default function App() {
                         {activeTunnelCount > 0 ? `Tunnels (${activeTunnelCount})` : 'Tunnels'}
                       </button>
                     );
+                  case 'topology':
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setShowTopologyModal(true)}
+                        className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
+                          showTopologyModal
+                            ? 'border-indigo-500 bg-indigo-500/20 text-indigo-200'
+                            : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:border-indigo-500/50 hover:text-white'
+                        }`}
+                        title="Open Interactive Bastion & Tunnel Topology Map"
+                      >
+                        <Network className="h-3.5 w-3.5 text-indigo-400" />
+                        Topology
+                      </button>
+                    );
                   case 'clipboard-history':
                     return (
                       <button
@@ -5167,6 +5527,7 @@ export default function App() {
                         } catch {
                           // Ignore storage quota errors
                         }
+                        void api.savePreferences({ ui_state: { pinned_toolbar_items: next } }).catch(() => {});
                         return next;
                       });
                     }}
@@ -5260,6 +5621,39 @@ export default function App() {
                 </div>
               </div>
 
+              <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/55 px-3.5 py-2">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Fullscreen
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={toggleFsHideTopBar}
+                    title="Hide top tab & toolbar panel while in Fullscreen (hover top edge to reveal)"
+                    className={`flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                      fsHideTopBar
+                        ? 'border-cyan-500/50 bg-cyan-500/20 text-cyan-200'
+                        : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <PanelTop className="h-3 w-3" />
+                    <span>Hide Top</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleFsHideSidebar}
+                    title="Hide left sidebar & rail while in Fullscreen"
+                    className={`flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                      fsHideSidebar
+                        ? 'border-indigo-500/50 bg-indigo-500/20 text-indigo-200'
+                        : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <PanelLeft className="h-3 w-3" />
+                    <span>Hide Left</span>
+                  </button>
+                </div>
+              </div>
               <div className="flex-1 overflow-y-auto divide-y divide-slate-800/80">
                 {menuSections.map((section) => (
                   <div key={section.title} className="p-2">
@@ -6011,25 +6405,7 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    const hostSession: Session = {
-                                      id: '__local__',
-                                      type: 'local',
-                                      name: 'Localhost (~/.ssh/config)',
-                                      host: 'localhost',
-                                      port: 0,
-                                      username: 'local',
-                                      credential_id: '',
-                                    };
-                                    const createdTabId = `__local___${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-                                    setTabs((prev) => [...prev, { tabId: createdTabId, session: hostSession }]);
-                                    setActiveTabId(createdTabId);
-                                    if (layoutMode === 'single') {
-                                      setPaneTabIds([createdTabId]);
-                                    }
-                                    window.setTimeout(() => {
-                                      tabRefs.current[createdTabId]?.sendRaw('sudo vim ~/.ssh/config\r');
-                                      tabRefs.current[createdTabId]?.focus();
-                                    }, 350);
+                                    openHostTerminal(false, 'sudo vim ~/.ssh/config', '~/.ssh/config (vim)');
                                   }}
                                   className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/12 px-2.5 py-1.5 font-mono text-[11px] font-semibold text-amber-200 transition-colors hover:border-amber-400/60 hover:bg-amber-500/20 hover:text-white"
                                 >
@@ -6177,29 +6553,117 @@ export default function App() {
                   </div>
                 ))}
 
-                {(layoutMode === 'cols' || (layoutMode === 'grid' && visiblePaneIds.length + emptySlots.length >= 2 && visiblePaneIds.length + emptySlots.length <= 4)) && (
+                {activeSplitDrag && (
                   <div
-                    onMouseDown={(e) => startResizeDrag('col', e)}
-                    onDoubleClick={() => setColSplitPct(50)}
-                    title="Drag to resize columns (double-click to reset)"
-                    style={
-                      layoutMode === 'grid' && visiblePaneIds.length + emptySlots.length === 3
-                        ? { left: `calc(${colSplitPct}% - 3px)`, top: 0, height: `calc(${rowSplitPct}% - 3px)` }
-                        : { left: `calc(${colSplitPct}% - 3px)`, top: 0, bottom: 0 }
-                    }
-                    className="absolute z-20 w-1.5 cursor-col-resize bg-slate-800/90 hover:bg-indigo-500 transition-colors"
+                    className={`fixed inset-0 z-50 ${
+                      activeSplitDrag === 'col' ? 'cursor-col-resize' : 'cursor-row-resize'
+                    }`}
                   />
                 )}
 
-                {(layoutMode === 'rows' || (layoutMode === 'grid' && visiblePaneIds.length + emptySlots.length >= 3 && visiblePaneIds.length + emptySlots.length <= 4)) && (
-                  <div
-                    onMouseDown={(e) => startResizeDrag('row', e)}
-                    onDoubleClick={() => setRowSplitPct(50)}
-                    title="Drag to resize rows (double-click to reset)"
-                    style={{ top: `calc(${rowSplitPct}% - 3px)` }}
-                    className="absolute left-0 right-0 z-20 h-1.5 cursor-row-resize bg-slate-800/90 hover:bg-indigo-500 transition-colors"
-                  />
-                )}
+                {(() => {
+                  const totalSlots = visiblePaneIds.length + emptySlots.length;
+                  if (totalSlots < 2) return null;
+
+                  if (layoutMode === 'cols' || (layoutMode === 'grid' && totalSlots === 2)) {
+                    const weights =
+                      totalSlots === 2
+                        ? [colSplitPct, 100 - colSplitPct]
+                        : normalizeSplitWeights(colWeights, totalSlots);
+                    let accPct = 0;
+                    return weights.slice(0, -1).map((w, borderIdx) => {
+                      accPct += w;
+                      const leftPct = accPct;
+                      return (
+                        <div
+                          key={`col-divider-${borderIdx}`}
+                          onMouseDown={(e) => startBorderResizeDrag('col', borderIdx, totalSlots, e)}
+                          onDoubleClick={() => {
+                            setColSplitPct(50);
+                            setColWeights(Array.from({ length: totalSlots }, () => 100 / totalSlots));
+                            triggerWorkspaceResize();
+                          }}
+                          title="Drag border to resize panes (double-click to reset)"
+                          style={{ left: `calc(${leftPct}% - 6px)`, top: 0, bottom: 0 }}
+                          className="group absolute z-30 flex w-3 cursor-col-resize items-center justify-center"
+                        >
+                          <div className="h-full w-[3px] bg-slate-800/90 transition-colors group-hover:bg-indigo-500 group-active:bg-cyan-400" />
+                          <div className="pointer-events-none absolute h-8 w-1 rounded-full bg-slate-500/70 opacity-0 transition-opacity group-hover:opacity-100 group-hover:bg-indigo-300" />
+                        </div>
+                      );
+                    });
+                  }
+
+                  if (layoutMode === 'rows') {
+                    const weights =
+                      totalSlots === 2
+                        ? [rowSplitPct, 100 - rowSplitPct]
+                        : normalizeSplitWeights(rowWeights, totalSlots);
+                    let accPct = 0;
+                    return weights.slice(0, -1).map((h, borderIdx) => {
+                      accPct += h;
+                      const topPct = accPct;
+                      return (
+                        <div
+                          key={`row-divider-${borderIdx}`}
+                          onMouseDown={(e) => startBorderResizeDrag('row', borderIdx, totalSlots, e)}
+                          onDoubleClick={() => {
+                            setRowSplitPct(50);
+                            setRowWeights(Array.from({ length: totalSlots }, () => 100 / totalSlots));
+                            triggerWorkspaceResize();
+                          }}
+                          title="Drag border to resize panes (double-click to reset)"
+                          style={{ top: `calc(${topPct}% - 6px)`, left: 0, right: 0 }}
+                          className="group absolute z-30 flex h-3 cursor-row-resize items-center justify-center"
+                        >
+                          <div className="w-full h-[3px] bg-slate-800/90 transition-colors group-hover:bg-indigo-500 group-active:bg-cyan-400" />
+                          <div className="pointer-events-none absolute w-8 h-1 rounded-full bg-slate-500/70 opacity-0 transition-opacity group-hover:opacity-100 group-hover:bg-indigo-300" />
+                        </div>
+                      );
+                    });
+                  }
+
+                  if (layoutMode === 'grid' && totalSlots >= 3 && totalSlots <= 4) {
+                    return (
+                      <>
+                        <div
+                          onMouseDown={(e) => startResizeDrag('col', e)}
+                          onDoubleClick={() => {
+                            setColSplitPct(50);
+                            setColWeights([50, 50]);
+                            triggerWorkspaceResize();
+                          }}
+                          title="Drag border to resize columns (double-click to reset)"
+                          style={
+                            totalSlots === 3
+                              ? { left: `calc(${colSplitPct}% - 6px)`, top: 0, height: `calc(${rowSplitPct}% - 3px)` }
+                              : { left: `calc(${colSplitPct}% - 6px)`, top: 0, bottom: 0 }
+                          }
+                          className="group absolute z-30 flex w-3 cursor-col-resize items-center justify-center"
+                        >
+                          <div className="h-full w-[3px] bg-slate-800/90 transition-colors group-hover:bg-indigo-500 group-active:bg-cyan-400" />
+                          <div className="pointer-events-none absolute h-8 w-1 rounded-full bg-slate-500/70 opacity-0 transition-opacity group-hover:opacity-100 group-hover:bg-indigo-300" />
+                        </div>
+                        <div
+                          onMouseDown={(e) => startResizeDrag('row', e)}
+                          onDoubleClick={() => {
+                            setRowSplitPct(50);
+                            setRowWeights([50, 50]);
+                            triggerWorkspaceResize();
+                          }}
+                          title="Drag border to resize rows (double-click to reset)"
+                          style={{ top: `calc(${rowSplitPct}% - 6px)`, left: 0, right: 0 }}
+                          className="group absolute z-30 flex h-3 cursor-row-resize items-center justify-center"
+                        >
+                          <div className="w-full h-[3px] bg-slate-800/90 transition-colors group-hover:bg-indigo-500 group-active:bg-cyan-400" />
+                          <div className="pointer-events-none absolute w-8 h-1 rounded-full bg-slate-500/70 opacity-0 transition-opacity group-hover:opacity-100 group-hover:bg-indigo-300" />
+                        </div>
+                      </>
+                    );
+                  }
+
+                  return null;
+                })()}
 
                 {tabs.map((t) => {
                   const paneIndex = visiblePaneIds.indexOf(t.tabId);
@@ -6211,7 +6675,9 @@ export default function App() {
                         paneIndex,
                         colSplitPct,
                         rowSplitPct,
-                        visiblePaneIds.length + emptySlots.length
+                        visiblePaneIds.length + emptySlots.length,
+                        colWeights,
+                        rowWeights
                       )
                     : undefined;
 
@@ -6364,6 +6830,10 @@ export default function App() {
               sessions={sessions}
               tunnels={tunnels}
               onChanged={refreshAll}
+              onOpenTopology={() => {
+                setRightDrawer('none');
+                setShowTopologyModal(true);
+              }}
               onClose={() => setRightDrawer('none')}
             />
           )}
@@ -6740,9 +7210,22 @@ export default function App() {
 
       {status.auth_enabled && !status.authenticated && <LoginModal onLoggedIn={refreshAll} />}
 
+      {showTopologyModal && (
+        <TopologyMapModal
+          sessions={sessions}
+          tunnels={tunnels}
+          tabs={tabs}
+          onConnectSession={(sess) => openSessionTab(sess)}
+          onConnectSessionSplit={(sess) => openSessionInSplit(sess, 'top-right')}
+          onOpenTunnelsDrawer={() => setRightDrawer('tunnels')}
+          onRefresh={() => void refreshAll()}
+          onClose={() => setShowTopologyModal(false)}
+        />
+      )}
+
       {showAboutModal && (
         <AboutModal
-          version="0.8.22"
+          version="0.8.23"
           onUpdateBadgeChange={(hasUpd) => setUpdateBadgeCount(hasUpd ? 1 : 0)}
           onClose={() => setShowAboutModal(false)}
         />

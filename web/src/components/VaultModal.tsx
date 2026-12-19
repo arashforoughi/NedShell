@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useEscapeKey } from '../hooks/usePanelDismiss';
-import { Check, Copy, Hash, KeyRound, Lock, Plus, Shield, ShieldCheck, Trash2, X } from 'lucide-react';
+import { Check, Copy, Edit2, Hash, KeyRound, Lock, Plus, Shield, ShieldCheck, Trash2, X } from 'lucide-react';
 import { api } from '../api';
 import type { CredentialMeta } from '../types';
 import { BrandLogo } from './BrandLogo';
@@ -151,12 +151,37 @@ export function VaultModal({
   const [securityNotice, setSecurityNotice] = useState('');
 
   // Credentials form state
+  const [editingCredId, setEditingCredId] = useState<string | null>(null);
+  const [editingOrigType, setEditingOrigType] = useState<'key' | 'password' | null>(null);
   const [name, setName] = useState('');
   const [mode, setMode] = useState<'key' | 'password'>('key');
   const [password, setPassword] = useState('');
   const [privateKey, setPrivateKey] = useState('');
   const [passphrase, setPassphrase] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const resetCredentialForm = () => {
+    setEditingCredId(null);
+    setEditingOrigType(null);
+    setName('');
+    setMode('key');
+    setPassword('');
+    setPrivateKey('');
+    setPassphrase('');
+    setError('');
+  };
+
+  const handleStartEditCredential = (c: CredentialMeta) => {
+    const nextMode: 'key' | 'password' = c.type === 'password' ? 'password' : 'key';
+    setEditingCredId(c.id);
+    setEditingOrigType(nextMode);
+    setName(c.name);
+    setMode(nextMode);
+    setPassword('');
+    setPrivateKey('');
+    setPassphrase('');
+    setError('');
+  };
 
   const copyText = async (id: string, text: string) => {
     try {
@@ -297,21 +322,27 @@ export function VaultModal({
   const handleCreateCredential = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
+    const changingType = Boolean(editingCredId && editingOrigType && editingOrigType !== mode);
+    if ((!editingCredId || changingType) && mode === 'password' && !password) {
+      setError('Enter an SSH password');
+      return;
+    }
+    if ((!editingCredId || changingType) && mode === 'key' && !privateKey.trim()) {
+      setError('Paste a private key');
+      return;
+    }
     setError('');
 
     try {
       await api.saveCredential({
-        id: '',
+        id: editingCredId || '',
         name: name.trim(),
         type: mode,
-        password: mode === 'password' ? password : undefined,
-        private_key: mode === 'key' ? privateKey : undefined,
+        password: mode === 'password' && password ? password : undefined,
+        private_key: mode === 'key' && privateKey.trim() ? privateKey : undefined,
         passphrase: mode === 'key' && passphrase ? passphrase : undefined,
       });
-      setName('');
-      setPassword('');
-      setPrivateKey('');
-      setPassphrase('');
+      resetCredentialForm();
       onCredentialsChanged();
     } catch (err) {
       setError((err as Error).message);
@@ -320,6 +351,9 @@ export function VaultModal({
 
   const handleDelete = async (id: string) => {
     try {
+      if (editingCredId === id) {
+        resetCredentialForm();
+      }
       await api.deleteCredential(id);
       onCredentialsChanged();
     } catch (err) {
@@ -708,7 +742,11 @@ export function VaultModal({
                   {credentials.map((c) => (
                     <li
                       key={c.id}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2"
+                      className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 transition-colors ${
+                        editingCredId === c.id
+                          ? 'border-amber-500/60 bg-amber-500/10'
+                          : 'border-slate-800 bg-slate-950/60'
+                      }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <KeyRound
@@ -760,14 +798,24 @@ export function VaultModal({
                             <Lock className="h-3.5 w-3.5" />
                           </span>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(c.id)}
-                            className="text-slate-500 hover:text-rose-400 p-1"
-                            title="Delete credential"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditCredential(c)}
+                              className="text-slate-400 hover:text-indigo-300 p-1"
+                              title="Edit credential"
+                            >
+                              <Edit2 className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDelete(c.id)}
+                              className="text-slate-500 hover:text-rose-400 p-1"
+                              title="Delete credential"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </>
                         )}
                       </div>
                     </li>
@@ -777,9 +825,25 @@ export function VaultModal({
             </div>
 
             <form onSubmit={handleCreateCredential} className="p-5 space-y-3">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Add Secret to Vault
-              </h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  {editingCredId ? 'Edit Vault Credential' : 'Add Secret to Vault'}
+                </h3>
+                {editingCredId && (
+                  <button
+                    type="button"
+                    onClick={resetCredentialForm}
+                    className="text-[11px] text-amber-300 underline hover:text-white"
+                  >
+                    Cancel Edit
+                  </button>
+                )}
+              </div>
+              {editingCredId && (
+                <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+                  Leave secret fields blank to keep the existing {editingOrigType === 'password' ? 'password' : 'private key'}.
+                </div>
+              )}
               <input
                 type="text"
                 required
@@ -814,16 +878,24 @@ export function VaultModal({
               {mode === 'key' ? (
                 <>
                   <textarea
-                    required
+                    required={!editingCredId || editingOrigType !== 'key'}
                     rows={5}
-                    placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                    placeholder={
+                      editingCredId && editingOrigType === 'key'
+                        ? 'Leave blank to keep existing private key, or paste a new key...'
+                        : '-----BEGIN OPENSSH PRIVATE KEY-----'
+                    }
                     value={privateKey}
                     onChange={(e) => setPrivateKey(e.target.value)}
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 p-2.5 font-mono text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
                   />
                   <input
                     type="password"
-                    placeholder="Key passphrase (optional)"
+                    placeholder={
+                      editingCredId && editingOrigType === 'key'
+                        ? 'New key passphrase (leave blank to keep existing)'
+                        : 'Key passphrase (optional)'
+                    }
                     value={passphrase}
                     onChange={(e) => setPassphrase(e.target.value)}
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
@@ -832,8 +904,12 @@ export function VaultModal({
               ) : (
                 <input
                   type="password"
-                  required
-                  placeholder="SSH Password"
+                  required={!editingCredId || editingOrigType !== 'password'}
+                  placeholder={
+                    editingCredId && editingOrigType === 'password'
+                      ? 'Leave blank to keep existing password, or enter new password'
+                      : 'SSH Password'
+                  }
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
@@ -842,12 +918,31 @@ export function VaultModal({
 
               {error && <p className="text-xs text-rose-400">{error}</p>}
 
-              <button
-                type="submit"
-                className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-indigo-600 py-2 text-sm font-medium text-white hover:bg-indigo-500"
-              >
-                <Plus className="h-4 w-4" /> Encrypt &amp; Save
-              </button>
+              <div className="flex items-center gap-2">
+                {editingCredId && (
+                  <button
+                    type="button"
+                    onClick={resetCredentialForm}
+                    className="rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-sm font-medium text-slate-200 hover:bg-slate-700"
+                  >
+                    Cancel
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 py-2 text-sm font-medium text-white hover:bg-indigo-500"
+                >
+                  {editingCredId ? (
+                    <>
+                      <Check className="h-4 w-4" /> Save Changes
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="h-4 w-4" /> Encrypt &amp; Save
+                    </>
+                  )}
+                </button>
+              </div>
             </form>
           </div>
         )}

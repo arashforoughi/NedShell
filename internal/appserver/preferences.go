@@ -10,7 +10,7 @@ import (
 
 type UserPreferences struct {
 	TerminalSettings      map[string]any `json:"terminal_settings,omitempty"`
-        UIState               map[string]any `json:"ui_state,omitempty"`
+	UIState               map[string]any `json:"ui_state,omitempty"`
 	RecordingHistoryLimit int            `json:"recording_history_limit,omitempty"`
 }
 
@@ -57,36 +57,36 @@ func (p *PreferencesStore) saveLocked() error {
 }
 
 func (p *PreferencesStore) Reload() error {
-        p.mu.Lock()
-        defer p.mu.Unlock()
-        raw, err := os.ReadFile(p.path)
-        if err != nil {
-                if os.IsNotExist(err) {
-                        return nil
-                }
-                return err
-        }
-        var next UserPreferences
-        if err := json.Unmarshal(raw, &next); err != nil {
-                return err
-        }
-        if next.RecordingHistoryLimit <= 0 {
-                next.RecordingHistoryLimit = 20
-        }
-        p.data = next
-        return nil
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	raw, err := os.ReadFile(p.path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var next UserPreferences
+	if err := json.Unmarshal(raw, &next); err != nil {
+		return err
+	}
+	if next.RecordingHistoryLimit <= 0 {
+		next.RecordingHistoryLimit = 20
+	}
+	p.data = next
+	return nil
 }
 
 func (p *PreferencesStore) SetUIState(ui map[string]any) error {
-        p.mu.Lock()
-        defer p.mu.Unlock()
-        if p.data.UIState == nil {
-                p.data.UIState = make(map[string]any)
-        }
-        for k, v := range ui {
-                p.data.UIState[k] = v
-        }
-        return p.saveLocked()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.data.UIState == nil {
+		p.data.UIState = make(map[string]any)
+	}
+	for k, v := range ui {
+		p.data.UIState[k] = v
+	}
+	return p.saveLocked()
 }
 
 func (p *PreferencesStore) SetTerminalSettings(ts map[string]any) error {

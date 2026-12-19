@@ -97,6 +97,7 @@ func NewStorageManager(dataDir string) *StorageManager {
 }
 
 func (m *StorageManager) load() {
+	hardenDataDirPermissions(m.dataDir)
 	if raw, err := os.ReadFile(m.cfgPath); err == nil {
 		var saved StorageConfig
 		if json.Unmarshal(raw, &saved) == nil {
@@ -108,6 +109,15 @@ func (m *StorageManager) load() {
 			}
 			if saved.S3Region == "" {
 				saved.S3Region = "us-east-1"
+			}
+			hadPlaintext := hasStorageSecrets(saved)
+			m.loadSecretsEncrypted(&saved)
+			if hadPlaintext {
+				if m.saveSecretsEncrypted(saved) == nil {
+					if cleanRaw, mErr := json.MarshalIndent(sanitizeStorageConfigForDisk(saved), "", "  "); mErr == nil {
+						_ = os.WriteFile(m.cfgPath, cleanRaw, 0o600)
+					}
+				}
 			}
 			m.cfg = saved
 			return
@@ -228,14 +238,17 @@ func (m *StorageManager) SaveConfig(in StorageConfig) (PublicStorageConfig, erro
 		return PublicStorageConfig{}, err
 	}
 
-	raw, err := json.MarshalIndent(next, "", "  ")
+	if err := os.MkdirAll(m.dataDir, 0o700); err != nil {
+		return PublicStorageConfig{}, err
+	}
+	if err := m.saveSecretsEncrypted(next); err != nil {
+		return PublicStorageConfig{}, err
+	}
+	diskRaw, err := json.MarshalIndent(sanitizeStorageConfigForDisk(next), "", "  ")
 	if err != nil {
 		return PublicStorageConfig{}, err
 	}
-	if err := os.MkdirAll(m.dataDir, 0700); err != nil {
-		return PublicStorageConfig{}, err
-	}
-	if err := os.WriteFile(m.cfgPath, raw, 0600); err != nil {
+	if err := os.WriteFile(m.cfgPath, diskRaw, 0o600); err != nil {
 		return PublicStorageConfig{}, err
 	}
 
@@ -257,10 +270,13 @@ func (m *StorageManager) DisconnectConfig() (PublicStorageConfig, error) {
 	if err != nil {
 		return PublicStorageConfig{}, err
 	}
-	if err := os.MkdirAll(m.dataDir, 0700); err != nil {
+	if err := os.MkdirAll(m.dataDir, 0o700); err != nil {
 		return PublicStorageConfig{}, err
 	}
-	if err := os.WriteFile(m.cfgPath, raw, 0600); err != nil {
+	if err := m.saveSecretsEncrypted(clean); err != nil {
+		return PublicStorageConfig{}, err
+	}
+	if err := os.WriteFile(m.cfgPath, raw, 0o600); err != nil {
 		return PublicStorageConfig{}, err
 	}
 	m.mu.Lock()

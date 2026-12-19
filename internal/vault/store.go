@@ -781,6 +781,36 @@ func (s *Store) UpsertCredential(cred model.Credential) error {
 	if !s.unlocked {
 		return ErrVaultLocked
 	}
+	if existing, ok := s.vault.Credentials[cred.ID]; ok {
+		if existing.ReadOnly || existing.Source == "local_ssh" {
+			return ErrReadOnlyCredential
+		}
+		if cred.Type == existing.Type {
+			if cred.Type == "password" && cred.Password == "" {
+				cred.Password = existing.Password
+			}
+			if cred.Type == "key" {
+				if strings.TrimSpace(cred.PrivateKey) == "" {
+					cred.PrivateKey = existing.PrivateKey
+					if cred.Passphrase == "" {
+						cred.Passphrase = existing.Passphrase
+					}
+				}
+				if cred.PublicKey == "" {
+					cred.PublicKey = existing.PublicKey
+				}
+				if cred.Fingerprint == "" {
+					cred.Fingerprint = existing.Fingerprint
+				}
+			}
+		}
+	}
+	if cred.Type == "key" && strings.TrimSpace(cred.PrivateKey) != "" {
+		if pubKey, fp := DerivePublicKeyInfo(cred.PrivateKey, cred.Passphrase); pubKey != "" || fp != "" {
+			cred.PublicKey = pubKey
+			cred.Fingerprint = fp
+		}
+	}
 	s.lastActivity = time.Now()
 	s.vault.Credentials[cred.ID] = cred
 	return s.saveVaultLocked()

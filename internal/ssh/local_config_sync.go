@@ -191,14 +191,14 @@ func DiscoverLocalSSHPrivateKeys() []LocalSSHKeyFile {
 	}
 
 	ignoredNames := map[string]bool{
-		"config":          true,
-		"known_hosts":     true,
-		"known_hosts.old": true,
-		"authorized_keys": true,
+		"config":           true,
+		"known_hosts":      true,
+		"known_hosts.old":  true,
+		"authorized_keys":  true,
 		"authorized_keys2": true,
-		"environment":     true,
-		"rc":              true,
-		".ds_store":       true,
+		"environment":      true,
+		"rc":               true,
+		".ds_store":        true,
 	}
 
 	if entries, err := os.ReadDir(sshDir); err == nil {

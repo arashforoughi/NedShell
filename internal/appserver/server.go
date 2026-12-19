@@ -1052,6 +1052,10 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 			cred.ID = fmt.Sprintf("cred_%d", time.Now().UnixNano())
 		}
 		if err := store.UpsertCredential(cred); err != nil {
+			if errors.Is(err, vault.ErrReadOnlyCredential) {
+				writeErr(w, http.StatusForbidden, err)
+				return
+			}
 			writeErr(w, http.StatusLocked, err)
 			return
 		}
@@ -1624,7 +1628,7 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 
 	// --- Activity & Connection Audit Log ---
 
-	const currentAppVersion = "0.8.22"
+	const currentAppVersion = "0.8.23"
 	initPreferenceRoutes(mux, prefsStore)
 	initRecordingRoutes(mux, recStore, prefsStore)
 	initUpdateRoutes(mux, currentAppVersion)

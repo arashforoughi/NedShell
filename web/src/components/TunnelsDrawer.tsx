@@ -4,7 +4,9 @@ import {
   ArrowLeftRight,
   Check,
   Edit2,
+  KeyRound,
   Loader2,
+  Network,
   Play,
   Plus,
   RefreshCw,
@@ -23,6 +25,7 @@ interface TunnelsDrawerProps {
   credentials: CredentialMeta[];
   tunnels: TunnelItem[];
   onChanged: () => void;
+  onOpenTopology?: () => void;
   onClose: () => void;
 }
 
@@ -37,6 +40,7 @@ export function TunnelsDrawer({
   credentials,
   tunnels,
   onChanged,
+  onOpenTopology,
   onClose,
 }: TunnelsDrawerProps) {
   useEscapeKey(onClose);
@@ -48,8 +52,20 @@ export function TunnelsDrawer({
     [sessions]
   );
 
+  const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [targetMode, setTargetMode] = useState<'session' | 'direct'>('session');
+
+  // Inline quick-add Vault credential for Direct IP mode
+  const [showQuickVault, setShowQuickVault] = useState(false);
+  const [quickVaultName, setQuickVaultName] = useState('');
+  const [quickVaultMode, setQuickVaultMode] = useState<'password' | 'key'>('password');
+  const [quickVaultPassword, setQuickVaultPassword] = useState('');
+  const [quickVaultKey, setQuickVaultKey] = useState('');
+  const [quickVaultPassphrase, setQuickVaultPassphrase] = useState('');
+  const [quickVaultSaving, setQuickVaultSaving] = useState(false);
+  const [quickVaultError, setQuickVaultError] = useState('');
+  const [localAddedCreds, setLocalAddedCreds] = useState<CredentialMeta[]>([]);
 
   const [name, setName] = useState('');
   const [sessionId, setSessionId] = useState(sshSessions[0]?.id ?? '');
@@ -101,20 +117,77 @@ export function TunnelsDrawer({
     [sshSessions]
   );
 
+  const mergedCredentials = useMemo(() => {
+    const map = new Map<string, CredentialMeta>();
+    for (const c of credentials) map.set(c.id, c);
+    for (const c of localAddedCreds) {
+      if (!map.has(c.id)) map.set(c.id, c);
+    }
+    return Array.from(map.values());
+  }, [credentials, localAddedCreds]);
+
   const credOptions = useMemo(
     () => [
       { value: '', label: 'Default / Auto Vault Credential' },
-      ...credentials.map((c) => ({
+      ...mergedCredentials.map((c) => ({
         value: c.id,
         label: c.name,
         sublabel: c.type === 'key' ? 'SSH Key' : 'Password',
       })),
     ],
-    [credentials]
+    [mergedCredentials]
   );
 
-  const resetForm = () => {
+  const resetQuickVault = () => {
+    setShowQuickVault(false);
+    setQuickVaultName('');
+    setQuickVaultMode('password');
+    setQuickVaultPassword('');
+    setQuickVaultKey('');
+    setQuickVaultPassphrase('');
+    setQuickVaultError('');
+  };
+
+  const handleQuickAddVault = async () => {
+    const label = quickVaultName.trim() || (directHost.trim() ? `${directUser.trim() || 'root'}@${directHost.trim()}` : '');
+    if (!label) {
+      setQuickVaultError('Enter a Vault label (or fill in the target IP first)');
+      return;
+    }
+    if (quickVaultMode === 'password' && !quickVaultPassword) {
+      setQuickVaultError('Enter an SSH password');
+      return;
+    }
+    if (quickVaultMode === 'key' && !quickVaultKey.trim()) {
+      setQuickVaultError('Paste a private key');
+      return;
+    }
+    setQuickVaultError('');
+    setQuickVaultSaving(true);
+    try {
+      const created = await api.saveCredential({
+        id: '',
+        name: label,
+        type: quickVaultMode,
+        password: quickVaultMode === 'password' ? quickVaultPassword : undefined,
+        private_key: quickVaultMode === 'key' ? quickVaultKey : undefined,
+        passphrase: quickVaultMode === 'key' && quickVaultPassphrase ? quickVaultPassphrase : undefined,
+      });
+      setLocalAddedCreds((prev) => [...prev, created]);
+      setDirectCredentialId(created.id);
+      resetQuickVault();
+      onChanged();
+    } catch (err) {
+      setQuickVaultError((err as Error).message);
+    } finally {
+      setQuickVaultSaving(false);
+    }
+  };
+
+  const resetForm = (closeForm = true) => {
+    if (closeForm) setShowForm(false);
     setEditingId(null);
+    resetQuickVault();
     setTargetMode('session');
     setName('');
     setSessionId(sshSessions[0]?.id ?? '');
@@ -136,6 +209,8 @@ export function TunnelsDrawer({
 
   const handleStartEdit = (t: TunnelItem) => {
     setError('');
+    setShowForm(true);
+    resetQuickVault();
     setEditingId(t.id);
     setName(t.name);
     setType(t.type);
@@ -271,63 +346,117 @@ export function TunnelsDrawer({
             SSH Port Forwarding &amp; SOCKS5
           </h3>
         </div>
-        <button onClick={onClose} className="text-slate-400 hover:text-white">
-          <X className="h-4 w-4" />
-        </button>
+        <div className="flex items-center gap-1.5">
+          {onOpenTopology && (
+            <button
+              type="button"
+              onClick={onOpenTopology}
+              title="Open Interactive Bastion & Tunnel Topology Map"
+              className="flex items-center gap-1 rounded-md border border-cyan-500/35 bg-cyan-500/10 px-2 py-1 text-[10px] font-medium text-cyan-300 hover:bg-cyan-500/20 hover:text-white"
+            >
+              <Network className="h-3 w-3" />
+              <span>Map</span>
+            </button>
+          )}
+          <button onClick={onClose} className="text-slate-400 hover:text-white">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
       </div>
 
+      <div className="border-b border-slate-800 bg-slate-950/70 p-3 text-xs space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+            {showForm ? (editingId ? 'Edit Tunnel Rule' : 'New Tunnel Rule') : 'Create New Tunnel'}
+          </span>
+          {showForm && (
+            <button
+              type="button"
+              onClick={() => resetForm(true)}
+              className="text-[11px] text-slate-400 hover:text-white"
+            >
+              Hide
+            </button>
+          )}
+        </div>
+        <div className="grid grid-cols-3 gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              if (showForm && !editingId && type === 'local') {
+                resetForm(true);
+              } else {
+                setType('local');
+                setShowForm(true);
+                setError('');
+              }
+            }}
+            className={`h-8 rounded-lg border font-medium transition-colors ${
+              showForm && type === 'local'
+                ? 'border-indigo-500 bg-indigo-500/20 text-indigo-300'
+                : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-indigo-500/50 hover:text-indigo-200'
+            }`}
+          >
+            + Local (-L)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (showForm && !editingId && type === 'remote') {
+                resetForm(true);
+              } else {
+                setType('remote');
+                setShowForm(true);
+                setError('');
+              }
+            }}
+            className={`h-8 rounded-lg border font-medium transition-colors ${
+              showForm && type === 'remote'
+                ? 'border-amber-500 bg-amber-500/20 text-amber-300'
+                : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-amber-500/50 hover:text-amber-200'
+            }`}
+          >
+            + Remote (-R)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (showForm && !editingId && type === 'socks5') {
+                resetForm(true);
+              } else {
+                setType('socks5');
+                setShowForm(true);
+                setError('');
+              }
+            }}
+            className={`h-8 rounded-lg border font-medium transition-colors ${
+              showForm && type === 'socks5'
+                ? 'border-cyan-500 bg-cyan-500/20 text-cyan-300'
+                : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-cyan-500/50 hover:text-cyan-200'
+            }`}
+          >
+            + SOCKS5 (-D)
+          </button>
+        </div>
+      </div>
+
+      {showForm && (
       <form
         onSubmit={handleSubmit}
-        className="space-y-3 border-b border-slate-800 bg-slate-950/60 p-3.5 text-xs"
+        className="space-y-3 border-b border-slate-800 bg-slate-950/60 p-3.5 text-xs max-h-[62vh] overflow-y-auto"
       >
         {editingId && (
           <div className="flex items-center justify-between rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
             <span className="font-medium">Editing Tunnel Rule</span>
             <button
               type="button"
-              onClick={resetForm}
+              onClick={() => resetForm(true)}
               className="text-amber-300 underline hover:text-white"
             >
               Cancel Edit
             </button>
           </div>
         )}
-
-        <div className="grid grid-cols-3 gap-1.5">
-          <button
-            type="button"
-            onClick={() => setType('local')}
-            className={`h-8 rounded-lg border font-medium ${
-              type === 'local'
-                ? 'border-indigo-500 bg-indigo-500/20 text-indigo-300'
-                : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-white'
-            }`}
-          >
-            Local (-L)
-          </button>
-          <button
-            type="button"
-            onClick={() => setType('remote')}
-            className={`h-8 rounded-lg border font-medium ${
-              type === 'remote'
-                ? 'border-amber-500 bg-amber-500/20 text-amber-300'
-                : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-white'
-            }`}
-          >
-            Remote (-R)
-          </button>
-          <button
-            type="button"
-            onClick={() => setType('socks5')}
-            className={`h-8 rounded-lg border font-medium ${
-              type === 'socks5'
-                ? 'border-cyan-500 bg-cyan-500/20 text-cyan-300'
-                : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-white'
-            }`}
-          >
-            SOCKS5 (-D)
-          </button>
-        </div>
 
         <div>
           <label className="block text-[11px] text-slate-400 mb-1">Tunnel Label</label>
@@ -419,15 +548,137 @@ export function TunnelsDrawer({
                   />
                 </div>
               </div>
-              <SearchableSelect
-                size="sm"
-                value={directCredentialId}
-                onChange={setDirectCredentialId}
-                options={credOptions}
-                placeholder="Vault Credential (Key / Pass)"
-                searchPlaceholder="Search Vault credentials..."
-                menuClassName="left-0 right-0 w-full"
-              />
+              <div className="flex items-center gap-1.5">
+                <div className="min-w-0 flex-1">
+                  <SearchableSelect
+                    size="sm"
+                    value={directCredentialId}
+                    onChange={setDirectCredentialId}
+                    options={credOptions}
+                    placeholder="Vault Credential (Key / Pass)"
+                    searchPlaceholder="Search Vault credentials..."
+                    menuClassName="left-0 right-0 w-full"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (showQuickVault) {
+                      resetQuickVault();
+                    } else {
+                      setQuickVaultName(
+                        directHost.trim() ? `${directUser.trim() || 'root'}@${directHost.trim()}` : ''
+                      );
+                      setShowQuickVault(true);
+                      setQuickVaultError('');
+                    }
+                  }}
+                  title="Add a new password or SSH key to Vault"
+                  className={`flex h-9 shrink-0 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition-colors ${
+                    showQuickVault
+                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                      : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
+                  }`}
+                >
+                  <KeyRound className="h-3 w-3" />
+                  <span>Add to Vault</span>
+                </button>
+              </div>
+
+              {showQuickVault && (
+                <div className="space-y-2 rounded-lg border border-emerald-500/35 bg-slate-950/90 p-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-emerald-300">
+                      Quick Add to Vault
+                    </span>
+                    <button
+                      type="button"
+                      onClick={resetQuickVault}
+                      className="text-slate-400 hover:text-white"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    placeholder="Label (e.g., Bastion Root)"
+                    value={quickVaultName}
+                    onChange={(e) => setQuickVaultName(e.target.value)}
+                    className={inputClass}
+                  />
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setQuickVaultMode('password')}
+                      className={`h-7 rounded-md border text-[11px] font-medium ${
+                        quickVaultMode === 'password'
+                          ? 'border-indigo-500 bg-indigo-500/20 text-indigo-200'
+                          : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Password
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQuickVaultMode('key')}
+                      className={`h-7 rounded-md border text-[11px] font-medium ${
+                        quickVaultMode === 'key'
+                          ? 'border-indigo-500 bg-indigo-500/20 text-indigo-200'
+                          : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Private Key
+                    </button>
+                  </div>
+                  {quickVaultMode === 'password' ? (
+                    <input
+                      type="password"
+                      placeholder="SSH Password"
+                      value={quickVaultPassword}
+                      onChange={(e) => setQuickVaultPassword(e.target.value)}
+                      className={inputClass}
+                    />
+                  ) : (
+                    <>
+                      <textarea
+                        rows={3}
+                        placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                        value={quickVaultKey}
+                        onChange={(e) => setQuickVaultKey(e.target.value)}
+                        className="w-full rounded-lg border border-slate-700/90 bg-slate-950 p-2 font-mono text-[11px] text-slate-200 placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+                      />
+                      <input
+                        type="password"
+                        placeholder="Key passphrase (optional)"
+                        value={quickVaultPassphrase}
+                        onChange={(e) => setQuickVaultPassphrase(e.target.value)}
+                        className={inputClass}
+                      />
+                    </>
+                  )}
+                  {quickVaultError && (
+                    <p className="text-[11px] text-rose-400">{quickVaultError}</p>
+                  )}
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={resetQuickVault}
+                      className="h-8 rounded-lg border border-slate-700 bg-slate-800 px-2.5 text-[11px] text-slate-300 hover:bg-slate-700"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={quickVaultSaving}
+                      onClick={() => void handleQuickAddVault()}
+                      className="flex h-8 flex-1 items-center justify-center gap-1 rounded-lg bg-emerald-600 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      <span>{quickVaultSaving ? 'Saving...' : 'Save & Select'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -580,15 +831,13 @@ export function TunnelsDrawer({
         {error && <p className="text-[11px] text-rose-400">{error}</p>}
 
         <div className="flex gap-2">
-          {editingId && (
-            <button
-              type="button"
-              onClick={resetForm}
-              className="h-9 rounded-lg border border-slate-700 bg-slate-800 px-3 text-xs font-medium text-slate-200 hover:bg-slate-700"
-            >
-              Cancel
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => resetForm(true)}
+            className="h-9 rounded-lg border border-slate-700 bg-slate-800 px-3 text-xs font-medium text-slate-200 hover:bg-slate-700"
+          >
+            Cancel
+          </button>
           <button
             type="submit"
             disabled={saving}
@@ -605,6 +854,7 @@ export function TunnelsDrawer({
           </button>
         </div>
       </form>
+      )}
 
       <div className="flex-1 overflow-y-auto p-3 space-y-2">
         {tunnels.length === 0 ? (

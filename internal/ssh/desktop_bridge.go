@@ -93,11 +93,7 @@ func ServeVNCWS(
 	opts := &websocket.AcceptOptions{
 		Subprotocols: []string{"binary"},
 	}
-	if len(allowedOrigins) > 0 {
-		opts.OriginPatterns = allowedOrigins
-	} else {
-		opts.InsecureSkipVerify = true
-	}
+	opts.OriginPatterns = buildOriginPatterns(r, allowedOrigins)
 
 	wsConn, err := websocket.Accept(w, r, opts)
 	if err != nil {
@@ -225,11 +221,7 @@ func ServeRDPWS(
 	opts := &websocket.AcceptOptions{
 		Subprotocols: []string{"guacamole"},
 	}
-	if len(allowedOrigins) > 0 {
-		opts.OriginPatterns = allowedOrigins
-	} else {
-		opts.InsecureSkipVerify = true
-	}
+	opts.OriginPatterns = buildOriginPatterns(r, allowedOrigins)
 
 	wsConn, err := websocket.Accept(w, r, opts)
 	if err != nil {

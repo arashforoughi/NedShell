@@ -127,12 +127,12 @@ func resolveDesktopHostUserFromMounts() string {
 		"/host_mnt/c/Users",
 	}
 	ignored := map[string]bool{
-		"shared":       true,
-		"guest":        true,
-		"default":      true,
-		"default user": true,
-		"public":       true,
-		"all users":    true,
+		"shared":         true,
+		"guest":          true,
+		"default":        true,
+		"default user":   true,
+		"public":         true,
+		"all users":      true,
 		"defaultapppool": true,
 	}
 	for _, dir := range userDirs {
