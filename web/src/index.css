@@ -389,36 +389,79 @@ html, body, #root {
   animation: nedshell-glass-sweep 0.68s ease-out 1;
 }
 
-/* Energy Ring hover animation for BrandLogo */
-@keyframes nedshell-ring-spin {
-  from {
-    transform: rotate(0deg);
+/* Pulse Ring & Specular Sweep hover animation for BrandLogo */
+@keyframes nedshell-pulse-ring {
+  0% {
+    transform: scale(0.96);
+    opacity: 0.85;
   }
-  to {
-    transform: rotate(360deg);
+  100% {
+    transform: scale(1.32);
+    opacity: 0;
   }
 }
 
-.nedshell-energy-ring::before {
+@keyframes nedshell-specular-sweep {
+  0% {
+    background-position: 130% 0;
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    background-position: -30% 0;
+    opacity: 0;
+  }
+}
+
+.nedshell-pulse-sweep {
+  position: relative;
+}
+
+.nedshell-pulse-sweep::before {
   content: "";
   position: absolute;
-  inset: -4px;
-  border-radius: 18px;
-  background: conic-gradient(
-    from 0deg,
-    #22d3ee,
-    #3b82f6,
-    #a855f7,
-    #22d3ee
-  );
+  inset: -2px;
+  border-radius: 16px;
+  border: 2px solid rgba(56, 189, 248, 0.8);
+  box-shadow:
+    0 0 14px rgba(56, 189, 248, 0.55),
+    inset 0 0 8px rgba(168, 85, 247, 0.45);
   opacity: 0;
-  filter: blur(5px);
-  z-index: 0;
   pointer-events: none;
-  transition: opacity 280ms ease;
+  z-index: 0;
 }
 
-.group:hover .nedshell-energy-ring::before {
-  opacity: 0.78;
-  animation: nedshell-ring-spin 2.4s linear infinite;
+.nedshell-pulse-sweep::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 14px;
+  background-image: linear-gradient(
+    115deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0) 38%,
+    rgba(255, 255, 255, 0.38) 50%,
+    rgba(56, 189, 248, 0.22) 56%,
+    rgba(255, 255, 255, 0) 65%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  background-size: 260% 100%;
+  background-position: 130% 0;
+  background-repeat: no-repeat;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 20;
+}
+
+.group:hover .nedshell-pulse-sweep::before {
+  animation: nedshell-pulse-ring 1.15s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.group:hover .nedshell-pulse-sweep::after {
+  animation: nedshell-specular-sweep 0.75s ease-out 1;
 }
