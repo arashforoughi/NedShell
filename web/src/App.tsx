@@ -523,12 +523,17 @@ export default function App() {
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
 
+    let latestWidth = sidebarWidth;
+    let moved = false;
+
     const handleMouseMove = (e: MouseEvent) => {
       const maxAllowed = Math.max(
         MIN_SIDEBAR_WIDTH,
         Math.min(MAX_SIDEBAR_WIDTH, window.innerWidth - 320)
       );
       const next = Math.min(maxAllowed, Math.max(MIN_SIDEBAR_WIDTH, Math.round(e.clientX)));
+      latestWidth = next;
+      moved = true;
       setSidebarWidth(next);
       try {
         localStorage.setItem(SIDEBAR_WIDTH_KEY, String(next));
@@ -539,6 +544,9 @@ export default function App() {
 
     const handleMouseUp = () => {
       setIsResizingSidebar(false);
+      if (moved) {
+        void api.savePreferences({ ui_state: { sidebar_width: latestWidth } }).catch(() => {});
+      }
     };
 
     window.addEventListener('mousemove', handleMouseMove);
@@ -1623,6 +1631,18 @@ export default function App() {
                 localStorage.setItem(RESTORE_TABS_KEY, String(ui.restore_tabs_on_startup));
               } catch {}
             }
+            if (
+              typeof ui.sidebar_width === 'number' &&
+              Number.isFinite(ui.sidebar_width) &&
+              ui.sidebar_width >= MIN_SIDEBAR_WIDTH &&
+              ui.sidebar_width <= MAX_SIDEBAR_WIDTH
+            ) {
+              const clamped = Math.round(ui.sidebar_width);
+              setSidebarWidth(clamped);
+              try {
+                localStorage.setItem(SIDEBAR_WIDTH_KEY, String(clamped));
+              } catch {}
+            }
           }
         } catch {
           // Ignore if preferences are not initialized yet
@@ -2491,6 +2511,18 @@ export default function App() {
           setRestoreTabsOnStartup(ui.restore_tabs_on_startup);
           try {
             localStorage.setItem(RESTORE_TABS_KEY, String(ui.restore_tabs_on_startup));
+          } catch {}
+        }
+        if (
+          typeof ui.sidebar_width === 'number' &&
+          Number.isFinite(ui.sidebar_width) &&
+          ui.sidebar_width >= MIN_SIDEBAR_WIDTH &&
+          ui.sidebar_width <= MAX_SIDEBAR_WIDTH
+        ) {
+          const clamped = Math.round(ui.sidebar_width);
+          setSidebarWidth(clamped);
+          try {
+            localStorage.setItem(SIDEBAR_WIDTH_KEY, String(clamped));
           } catch {}
         }
       }
@@ -3904,16 +3936,16 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowAboutModal(true)}
-                className="group relative -mx-1.5 -my-1 flex min-w-0 cursor-pointer items-center gap-1.5 rounded-xl border border-transparent px-2 py-1 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-purple-400/35 hover:bg-slate-800/65 hover:shadow-lg hover:shadow-purple-950/35 active:translate-y-0 active:scale-[0.98] focus:outline-none focus-visible:ring-2 focus-visible:ring-purple-400/60"
+                className="group relative -mx-1 -my-0.5 flex flex-1 min-w-0 cursor-pointer items-center gap-2.5 rounded-2xl border border-slate-700/35 bg-slate-800/25 px-3 py-2 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-purple-400/45 hover:bg-slate-800/70 hover:shadow-lg hover:shadow-purple-950/40 active:translate-y-0 active:scale-[0.98] focus:outline-none focus-visible:ring-2 focus-visible:ring-purple-400/60"
                 title="About NedShell"
                 aria-label="About NedShell"
               >
                 <span
                   aria-hidden="true"
-                  className="nedshell-brand-sheen pointer-events-none absolute inset-0 overflow-hidden rounded-xl"
+                  className="nedshell-brand-sheen pointer-events-none absolute inset-0 overflow-hidden rounded-2xl"
                 />
-                <div className="relative z-10 shrink-0 transition-transform duration-200 ease-out group-hover:scale-105 group-hover:-rotate-6">
-                  <BrandLogo size={54} animated />
+                <div className="relative z-10 shrink-0 transition-transform duration-200 ease-out group-hover:scale-105 group-hover:-rotate-3">
+                  <BrandLogo size={58} animated />
                   {updateBadgeCount > 0 && (
                     <span
                       title="Update available — click to open About & update"
@@ -5095,6 +5127,7 @@ export default function App() {
             }}
             onDoubleClick={() => {
               setSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
+              void api.savePreferences({ ui_state: { sidebar_width: DEFAULT_SIDEBAR_WIDTH } }).catch(() => {});
               try {
                 localStorage.setItem(SIDEBAR_WIDTH_KEY, String(DEFAULT_SIDEBAR_WIDTH));
               } catch {
@@ -7461,7 +7494,7 @@ export default function App() {
 
       {showAboutModal && (
         <AboutModal
-          version="0.8.24"
+          version="0.8.25"
           onUpdateBadgeChange={(hasUpd) => setUpdateBadgeCount(hasUpd ? 1 : 0)}
           onClose={() => setShowAboutModal(false)}
         />
