@@ -419,7 +419,10 @@ html, body, #root {
 }
 
 .nedshell-pulse-sweep {
-  position: relative;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
   box-shadow: none;
 }
 

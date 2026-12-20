@@ -3945,12 +3945,18 @@ export default function App() {
                   aria-hidden="true"
                   className="nedshell-brand-sheen pointer-events-none absolute inset-0 overflow-hidden rounded-2xl"
                 />
-                <div className="nedshell-pulse-sweep nedshell-3d-pop shadow-none relative z-10 my-auto flex shrink-0 items-center justify-center leading-none overflow-hidden rounded-[15px]">
-                  <BrandLogo size={58} animated />
+                <div className="relative z-10 my-auto flex shrink-0 items-center justify-center leading-none">
+                  <div className="nedshell-3d-pop relative z-0 flex items-center justify-center leading-none">
+                    <BrandLogo size={58} animated />
+                    <span
+                      aria-hidden="true"
+                      className="nedshell-pulse-sweep z-20 rounded-[15px]"
+                    />
+                  </div>
                   {updateBadgeCount > 0 && (
                     <span
                       title="Update available — click to open About & update"
-                      className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 font-mono text-[10px] font-bold text-white shadow-lg ring-2 ring-slate-900"
+                      className="absolute -top-1 -right-1 z-30 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 font-mono text-[10px] font-bold text-white shadow-lg ring-2 ring-slate-900"
                     >
                       1
                     </span>
@@ -6395,8 +6401,12 @@ export default function App() {
                           aria-hidden="true"
                           className="nedshell-brand-sheen pointer-events-none absolute inset-0 overflow-hidden rounded-xl"
                         />
-                        <span className="nedshell-pulse-sweep nedshell-3d-pop shadow-none relative z-10 my-auto flex shrink-0 items-center justify-center leading-none overflow-hidden rounded-[15px]">
-                          <BrandLogo size={54} />
+                        <span className="nedshell-3d-pop relative z-10 my-auto flex shrink-0 items-center justify-center leading-none">
+                          <BrandLogo size={54} animated />
+                          <span
+                            aria-hidden="true"
+                            className="nedshell-pulse-sweep z-20 rounded-[14px]"
+                          />
                         </span>
                       </button>
                       <div>
