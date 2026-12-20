@@ -525,6 +525,11 @@ export default function App() {
 
     let latestWidth = sidebarWidth;
     let moved = false;
+    let saveTimer: number | null = null;
+
+    const persistWidth = (w: number) => {
+      void api.savePreferences({ ui_state: { sidebar_width: w } }).catch(() => {});
+    };
 
     const handleMouseMove = (e: MouseEvent) => {
       const maxAllowed = Math.max(
@@ -540,22 +545,34 @@ export default function App() {
       } catch {
         // ignore storage quota errors
       }
+      if (saveTimer !== null) window.clearTimeout(saveTimer);
+      saveTimer = window.setTimeout(() => {
+        saveTimer = null;
+        persistWidth(latestWidth);
+      }, 180);
     };
 
-    const handleMouseUp = () => {
+    const handleFinishResize = () => {
+      if (saveTimer !== null) {
+        window.clearTimeout(saveTimer);
+        saveTimer = null;
+      }
       setIsResizingSidebar(false);
       if (moved) {
-        void api.savePreferences({ ui_state: { sidebar_width: latestWidth } }).catch(() => {});
+        persistWidth(latestWidth);
       }
     };
 
     window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
+    window.addEventListener('mouseup', handleFinishResize);
+    window.addEventListener('blur', handleFinishResize);
     return () => {
+      if (saveTimer !== null) window.clearTimeout(saveTimer);
       document.body.style.cursor = prevCursor;
       document.body.style.userSelect = prevUserSelect;
       window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
+      window.removeEventListener('mouseup', handleFinishResize);
+      window.removeEventListener('blur', handleFinishResize);
     };
   }, [isResizingSidebar]);
 
@@ -566,7 +583,36 @@ export default function App() {
   );
   const [draggedToolbarId, setDraggedToolbarId] = useState<ToolbarItemId | null>(null);
   const [dragOverToolbarId, setDragOverToolbarId] = useState<ToolbarItemId | null>(null);
-  const [hoveredRailServer, setHoveredRailServer] = useState<{ session: Session; top: number } | null>(null);
+  const [hoveredRailServer, setHoveredRailServer] = useState<{
+    tabId: string;
+    label: string;
+    session: Session;
+    tabIndex: number;
+    top: number;
+  } | null>(null);
+
+  // Restore sidebar_width after auth/unlock (covers pre-auth 401 on initial desktop mount)
+  useEffect(() => {
+    if (!status.authenticated || !status.unlocked) return;
+    let cancelled = false;
+    api
+      .getPreferences()
+      .then((prefs) => {
+        if (cancelled) return;
+        const w = prefs?.ui_state?.sidebar_width;
+        if (typeof w === 'number' && Number.isFinite(w)) {
+          const clamped = Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(w)));
+          setSidebarWidth(clamped);
+          try {
+            localStorage.setItem(SIDEBAR_WIDTH_KEY, String(clamped));
+          } catch {}
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [status.authenticated, status.unlocked]);
   const [showToolsMenu, setShowToolsMenu] = useState(false);
   const [toolsSearch, setToolsSearch] = useState('');
   const [toolsActiveIdx, setToolsActiveIdx] = useState(0);
@@ -3723,9 +3769,16 @@ export default function App() {
           onMouseEnter={isFullscreen && fsHideTopBar ? handleFsTopBarEnter : undefined}
           onMouseLeave={isFullscreen && fsHideTopBar ? handleFsTopBarLeave : undefined}
           onDoubleClick={(e) => {
-            if (windowInfo.frameless && e.target === e.currentTarget) {
-              void handleToggleMaximizeWindow();
+            if (!windowInfo.desktop) return;
+            const target = e.target as HTMLElement | null;
+            if (
+              target?.closest(
+                'button, a, input, select, textarea, [role="button"], [draggable="true"], [data-tab-item="true"], [data-window-controls="true"]'
+              )
+            ) {
+              return;
             }
+            void handleToggleMaximizeWindow();
           }}
           className={
             isFullscreen && fsHideTopBar
@@ -3736,34 +3789,13 @@ export default function App() {
                 }`
               : `nedshell-titlebar-drag relative z-40 flex h-10 shrink-0 items-center justify-between border-b border-slate-800 bg-slate-950/90 gap-2 ${
                   windowInfo.desktop && windowInfo.platform === 'darwin' && !isFullscreen
-                    ? 'pl-[78px] pr-2'
+                    ? 'pl-[86px] pr-2'
                     : 'px-2'
                 }`
           }
           >
           {/* Left: Sidebar reveal button + Draggable Single-Line Tabs */}
           <div className="flex flex-1 items-center gap-1.5 min-w-0">
-            {status.authenticated && status.unlocked && (
-              <button
-                type="button"
-                onClick={() => updateSidebarOpen(!sidebarOpen)}
-                onMouseEnter={() => {
-                  if (!sidebarPinned) updateSidebarOpen(true);
-                }}
-                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors ${
-                  sidebarOpen
-                    ? 'border-indigo-500/50 bg-indigo-500/20 text-indigo-300'
-                    : 'border-slate-700/80 bg-slate-800/70 text-slate-300 hover:border-indigo-500/50 hover:text-white'
-                }`}
-                title={
-                  sidebarPinned
-                    ? 'Show Session Manager (${shortcuts.toggleSidebar.label})'
-                    : 'Open Session Manager (Auto-hide mode)'
-                }
-              >
-                <PanelLeft className="h-3.5 w-3.5" />
-              </button>
-            )}
 
             <div className="flex flex-1 items-center gap-1 overflow-hidden min-w-0 py-0.5">
               {tabs.map((t, idx) => {
@@ -3779,6 +3811,7 @@ export default function App() {
                   <div
                     key={t.tabId}
                     draggable
+                      data-tab-item="true"
                     onDragStart={(e) => {
                       setDraggedTabId(t.tabId);
                       e.dataTransfer.effectAllowed = 'move';
@@ -4959,24 +4992,6 @@ export default function App() {
       <div className="relative flex flex-1 min-h-0 overflow-hidden">
       {/* Gemini-style slim left rail when Session Manager is collapsed */}
       {!(isFullscreen && fsHideSidebar) && !sidebarOpen && status.authenticated && status.unlocked && (() => {
-        const connectedIds = new Set(tabs.map((t) => t.session.id));
-        const recentRank = new Map<string, number>();
-        recentSessionIds.forEach((id, idx) => recentRank.set(id, idx));
-
-        const orderedQuickServers = [...sessions]
-          .sort((a, b) => {
-            const aRecent = recentRank.get(a.id);
-            const bRecent = recentRank.get(b.id);
-            if (aRecent !== undefined && bRecent !== undefined) return aRecent - bRecent;
-            if (aRecent !== undefined) return -1;
-            if (bRecent !== undefined) return 1;
-            const aFav = a.favorite ? 1 : 0;
-            const bFav = b.favorite ? 1 : 0;
-            if (aFav !== bFav) return bFav - aFav;
-            return a.name.localeCompare(b.name);
-          })
-          .slice(0, 7);
-
         const getEnvVisual = (env?: string) => {
           const v = (env || '').toLowerCase();
           if (v === 'prod' || v === 'production') {
@@ -5028,8 +5043,7 @@ export default function App() {
             onMouseLeave={() => setHoveredRailServer(null)}
             className="relative flex w-12 shrink-0 flex-col items-center justify-between border-r border-slate-800 bg-slate-900/75 py-2.5 select-none z-20 transition-colors"
           >
-
-            {/* Top: Luminous GitLab-style Brand Tile + Primary Actions */}
+            {/* Top: Luminous Brand Tile + Primary Actions */}
             <div className="relative flex flex-col items-center gap-2 w-full px-1.5 shrink-0">
               <button
                 type="button"
@@ -5084,55 +5098,85 @@ export default function App() {
               </div>
             </div>
 
-            {/* Middle: Sleek Server Nodes with GitLab Left Indicator & Hover Preview Card */}
-            {orderedQuickServers.length > 0 && (
+            {/* Middle: Currently Open Tabs Only */}
+            {tabs.length > 0 && (
               <div className="my-2 flex flex-1 min-h-0 w-full flex-col items-center gap-1.5 overflow-y-auto px-1.5 py-2 border-y border-slate-800/80">
-                {orderedQuickServers.map((s) => {
-                  const isConnected = connectedIds.has(s.id);
-                  const envVis = getEnvVisual(s.environment);
-                  const isHovered = hoveredRailServer?.session.id === s.id;
+                {tabs.map((t, idx) => {
+                  const s = t.session;
+                  const label = t.customTitle || s.name || s.host;
+                  const isFocused = t.tabId === activeTabId && !showHomeOverlay;
+                  const inSplit = isSplit && visiblePaneIds.includes(t.tabId);
+                  const isRec = !!recordingByTab[t.tabId]?.isRecording;
+                  const tabAlert = tabAlerts[t.tabId];
+                  const isLocal =
+                    s.id === '__host__' || s.id === '__local__' || s.type === 'local';
+                  const isHovered = hoveredRailServer?.tabId === t.tabId;
                   return (
                     <button
-                      key={s.id}
+                      key={t.tabId}
                       type="button"
-                      onClick={() => openSessionTab(s)}
+                      onClick={() => selectTab(t.tabId)}
                       onMouseEnter={(e) => {
                         if (!sidebarPinned) return;
                         const rect = e.currentTarget.getBoundingClientRect();
                         setHoveredRailServer({
+                          tabId: t.tabId,
+                          label,
                           session: s,
+                          tabIndex: idx,
                           top: rect.top + rect.height / 2,
                         });
                       }}
                       onMouseLeave={() => setHoveredRailServer(null)}
                       className={`group/srv relative flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-xl border transition-all duration-150 ${
-                        isConnected
-                          ? 'border-cyan-400/50 bg-gradient-to-br from-cyan-500/20 to-indigo-500/20 text-white shadow-[0_0_12px_rgba(34,211,238,0.18)]'
-                          : envVis.tile
+                        isFocused
+                          ? 'border-cyan-400/70 bg-gradient-to-br from-cyan-500/25 to-indigo-500/25 text-white shadow-[0_0_14px_rgba(34,211,238,0.28)]'
+                          : inSplit
+                          ? 'border-indigo-400/50 bg-indigo-500/15 text-indigo-100'
+                          : 'border-slate-700/80 bg-slate-800/70 text-slate-200 hover:border-cyan-400/50 hover:bg-slate-800'
                       } ${isHovered ? 'scale-105' : ''}`}
-                      aria-label={`Connect to ${s.name || s.host}`}
+                      aria-label={`Switch to ${label}`}
                     >
-                      {/* GitLab-style left status pill */}
                       <span
                         className={`absolute -left-[7px] rounded-r-full transition-all duration-150 ${
-                          isConnected
-                            ? 'h-4 w-[3px] bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)]'
-                            : `h-2.5 w-[2.5px] opacity-65 group-hover/srv:h-4 group-hover/srv:opacity-100 ${envVis.bar}`
+                          isFocused
+                            ? 'h-4 w-[3px] bg-cyan-400 shadow-[0_0_6px_rgba(34,211,238,0.9)]'
+                            : 'h-2.5 w-[3px] bg-emerald-400/80 group-hover/srv:h-4'
                         }`}
                       />
 
-                      <Server
-                        className={`h-4 w-4 transition-colors ${
-                          isConnected ? 'text-cyan-300' : `${envVis.icon} group-hover/srv:text-white`
-                        }`}
-                      />
+                      {isLocal ? (
+                        <TerminalIcon
+                          className={`h-4 w-4 transition-colors ${
+                            isFocused ? 'text-cyan-300' : 'text-emerald-300 group-hover/srv:text-white'
+                          }`}
+                        />
+                      ) : s.protocol === 'vnc' || s.protocol === 'rdp' ? (
+                        <Monitor
+                          className={`h-4 w-4 transition-colors ${
+                            isFocused ? 'text-cyan-300' : 'text-sky-300 group-hover/srv:text-white'
+                          }`}
+                        />
+                      ) : (
+                        <Server
+                          className={`h-4 w-4 transition-colors ${
+                            isFocused ? 'text-cyan-300' : 'text-indigo-300 group-hover/srv:text-white'
+                          }`}
+                        />
+                      )}
 
                       {s.favorite && (
                         <Star className="absolute -top-1 -right-1 h-2.5 w-2.5 fill-amber-400 text-amber-400 drop-shadow" />
                       )}
-                      {isConnected && (
-                        <span className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-slate-900" />
-                      )}
+                      <span
+                        className={`absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full ring-2 ring-slate-900 ${
+                          isRec
+                            ? 'bg-rose-500 animate-pulse'
+                            : tabAlert
+                            ? 'bg-amber-400 animate-pulse'
+                            : 'bg-emerald-400'
+                        }`}
+                      />
                     </button>
                   );
                 })}
@@ -5175,7 +5219,7 @@ export default function App() {
               </button>
             </div>
 
-            {/* Instant Floating Server Preview Card on Hover (when pinned & collapsed) */}
+            {/* Instant Floating Open-Tab Preview Card on Hover (when pinned & collapsed) */}
             {sidebarPinned && hoveredRailServer && (
               <div
                 style={{ top: hoveredRailServer.top }}
@@ -5184,7 +5228,7 @@ export default function App() {
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className="truncate text-xs font-semibold text-white">
-                      {hoveredRailServer.session.name || hoveredRailServer.session.host}
+                      {hoveredRailServer.label}
                     </span>
                     {hoveredRailServer.session.favorite && (
                       <Star className="h-3 w-3 shrink-0 fill-amber-400 text-amber-400" />
@@ -5201,30 +5245,28 @@ export default function App() {
                   )}
                 </div>
                 <div className="mt-1 truncate font-mono text-[11px] text-slate-400">
-                  {hoveredRailServer.session.username}@{hoveredRailServer.session.host}
-                  {hoveredRailServer.session.port && hoveredRailServer.session.port !== 22
-                    ? `:${hoveredRailServer.session.port}`
-                    : ''}
+                  {hoveredRailServer.session.id === '__host__' ||
+                  hoveredRailServer.session.id === '__local__' ||
+                  hoveredRailServer.session.type === 'local'
+                    ? 'Local shell session'
+                    : `${hoveredRailServer.session.username ? hoveredRailServer.session.username + '@' : ''}${hoveredRailServer.session.host}${
+                        hoveredRailServer.session.port && hoveredRailServer.session.port !== 22
+                          ? ':' + hoveredRailServer.session.port
+                          : ''
+                      }`}
                 </div>
                 <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-800/90 pt-1.5 text-[10px]">
                   <div className="flex items-center gap-1.5">
-                    {connectedIds.has(hoveredRailServer.session.id) ? (
-                      <>
-                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]" />
-                        <span className="text-emerald-300 font-medium">Active · Click to focus</span>
-                      </>
-                    ) : (
-                      <>
-                        <span className="h-1.5 w-1.5 rounded-full bg-cyan-400/70" />
-                        <span className="text-slate-400">Click to connect</span>
-                      </>
-                    )}
-                  </div>
-                  {recentRank.has(hoveredRailServer.session.id) && (
-                    <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[9px] text-slate-300">
-                      Recent #{(recentRank.get(hoveredRailServer.session.id) ?? 0) + 1}
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]" />
+                    <span className="text-emerald-300 font-medium">
+                      {hoveredRailServer.tabId === activeTabId && !showHomeOverlay
+                        ? 'Focused tab'
+                        : 'Open tab · Click to focus'}
                     </span>
-                  )}
+                  </div>
+                  <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[9px] text-slate-300">
+                    Tab #{hoveredRailServer.tabIndex + 1}
+                  </span>
                 </div>
               </div>
             )}
@@ -7861,7 +7903,7 @@ export default function App() {
 
       {showAboutModal && (
         <AboutModal
-          version="0.8.27"
+          version="0.8.27.1"
           onUpdateBadgeChange={(hasUpd) => setUpdateBadgeCount(hasUpd ? 1 : 0)}
           onClose={() => setShowAboutModal(false)}
         />

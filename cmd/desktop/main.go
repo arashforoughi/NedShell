@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	stdruntime "runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/arashforoughi/NedShell/internal/appserver"
@@ -44,9 +45,17 @@ func resolveDesktopDataDir() string {
 }
 
 type DesktopApp struct {
-	ctx       context.Context
-	serverURL string
-	inst      *appserver.Instance
+	ctx               context.Context
+	serverURL         string
+	inst              *appserver.Instance
+	startMaximizeOnce sync.Once
+}
+
+func (a *DesktopApp) showAndMaximize(ctx context.Context) {
+	a.startMaximizeOnce.Do(func() {
+		runtime.WindowShow(ctx)
+		runtime.WindowMaximise(ctx)
+	})
 }
 
 func (a *DesktopApp) startup(ctx context.Context) {
@@ -54,7 +63,7 @@ func (a *DesktopApp) startup(ctx context.Context) {
 	// Safety fallback so window is always shown even if domReady is delayed
 	go func() {
 		time.Sleep(1200 * time.Millisecond)
-		runtime.WindowShow(ctx)
+		a.showAndMaximize(ctx)
 	}()
 }
 
@@ -63,8 +72,8 @@ func (a *DesktopApp) domReady(ctx context.Context) {
 		runtime.WindowExecJS(ctx, fmt.Sprintf("if (window.location.origin !== %q) { window.location.replace(%q); }", a.serverURL, a.serverURL+"/"))
 	}
 	go func() {
-		time.Sleep(140 * time.Millisecond)
-		runtime.WindowShow(ctx)
+		time.Sleep(180 * time.Millisecond)
+		a.showAndMaximize(ctx)
 	}()
 }
 
@@ -83,9 +92,9 @@ func main() {
 	}
 
 	dataDir := resolveDesktopDataDir()
-	useNativeLinuxTitlebar := strings.EqualFold(strings.TrimSpace(os.Getenv("NEDSHELL_NATIVE_TITLEBAR")), "1") ||
-		strings.EqualFold(strings.TrimSpace(os.Getenv("NEDSHELL_NATIVE_TITLEBAR")), "true")
-	framelessWindow := stdruntime.GOOS == "linux" && !useNativeLinuxTitlebar
+	useLinuxFrameless := strings.EqualFold(strings.TrimSpace(os.Getenv("NEDSHELL_LINUX_FRAMELESS")), "1") ||
+		strings.EqualFold(strings.TrimSpace(os.Getenv("NEDSHELL_LINUX_FRAMELESS")), "true")
+	framelessWindow := stdruntime.GOOS == "linux" && useLinuxFrameless
 	app := &DesktopApp{}
 	inst, err := appserver.Start(appserver.Config{
 		DataDir:    dataDir,
@@ -159,6 +168,7 @@ func main() {
 		MinWidth:         1024,
 		MinHeight:        680,
 		StartHidden:      true,
+		WindowStartState: options.Maximised,
 		Frameless:        framelessWindow,
 		BackgroundColour: &options.RGBA{R: 9, G: 13, B: 22, A: 255},
 		AssetServer: &assetserver.Options{
@@ -171,7 +181,7 @@ func main() {
 		Mac: &mac.Options{
 			TitleBar: mac.TitleBarHiddenInset(),
 			About: &mac.AboutInfo{
-				Title:   "NedShell v0.8.27",
+				Title:   "NedShell v0.8.27.1",
 				Message: "Self-Hosted Web SSH Workspace, SFTP Browser & Encrypted Vault\nCreated by Arash Foroughi",
 				Icon:    appIcon,
 			},
