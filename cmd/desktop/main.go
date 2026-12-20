@@ -179,6 +179,7 @@ func main() {
 
 	err = wails.Run(&options.App{
 		Title:            "NedShell",
+		BindingsAllowedOrigins: app.serverURL,
 		Width:            1440,
 		Height:           900,
 		MinWidth:         1024,
@@ -197,7 +198,7 @@ func main() {
 		Mac: &mac.Options{
 			TitleBar: mac.TitleBarHiddenInset(),
 			About: &mac.AboutInfo{
-				Title:   "NedShell v0.8.28.2",
+				Title:   "NedShell v0.8.28.3",
 				Message: "Self-Hosted Web SSH Workspace, SFTP Browser & Encrypted Vault\nCreated by Arash Foroughi",
 				Icon:    appIcon,
 			},

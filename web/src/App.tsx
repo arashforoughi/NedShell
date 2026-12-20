@@ -689,7 +689,14 @@ export default function App() {
       webkit?: { messageHandlers?: { external?: { postMessage?: (msg: string) => void } } };
       chrome?: { webview?: { postMessage?: (msg: string) => void } };
     };
-    const nativeDrag = () => {
+    const hasNativeBridge = Boolean(
+      winAny.webkit?.messageHandlers?.external?.postMessage || winAny.chrome?.webview?.postMessage
+    );
+    if (!windowInfo.desktop && !hasNativeBridge) {
+      return;
+    }
+
+    const triggerNativeDrag = () => {
       if (winAny.webkit?.messageHandlers?.external?.postMessage) {
         winAny.webkit.messageHandlers.external.postMessage('drag');
         return true;
@@ -701,19 +708,30 @@ export default function App() {
       return false;
     };
 
-    if (!windowInfo.desktop && !winAny.webkit?.messageHandlers?.external?.postMessage && !winAny.chrome?.webview?.postMessage) {
-      return;
-    }
-
+    const isLinux = windowInfo.platform === 'linux';
     e.preventDefault();
     const startClientX = e.clientX;
     const startClientY = e.clientY;
     const startScreenX = e.screenX;
     const startScreenY = e.screenY;
     let dragStarted = false;
+    let nativeSent = false;
+    let fallbackChecking = false;
     let fallbackBase: { x: number; y: number } | null = null;
+    let initialWinPos: { x: number; y: number } | null = null;
     let pendingMove = false;
     let latestTarget: { x: number; y: number } | null = null;
+
+    if (isLinux && windowInfo.desktop) {
+      void api
+        .getWindowPosition()
+        .then((pos) => {
+          if (pos.supported) {
+            initialWinPos = { x: pos.x, y: pos.y };
+          }
+        })
+        .catch(() => {});
+    }
 
     const flushFallbackMove = () => {
       if (pendingMove || !latestTarget) return;
@@ -740,13 +758,21 @@ export default function App() {
         cleanup();
         return;
       }
+      const dx = ev.clientX - startClientX;
+      const dy = ev.clientY - startClientY;
+
       if (!dragStarted) {
-        if (Math.abs(ev.clientX - startClientX) < 3 && Math.abs(ev.clientY - startClientY) < 3) {
+        if (Math.abs(dx) < 3 && Math.abs(dy) < 3) {
           return;
         }
         dragStarted = true;
-        if (nativeDrag()) {
-          cleanup();
+        if (triggerNativeDrag()) {
+          nativeSent = true;
+          // On macOS/Windows, native drag grabs the pointer immediately.
+          // On Linux, keep listening briefly in case the WM ignores begin_move_drag.
+          if (!isLinux) {
+            cleanup();
+          }
           return;
         }
         void api
@@ -757,6 +783,37 @@ export default function App() {
             }
           })
           .catch(() => {});
+        return;
+      }
+
+      if (nativeSent && !fallbackBase) {
+        if (fallbackChecking || (Math.abs(dx) < 10 && Math.abs(dy) < 10)) {
+          return;
+        }
+        fallbackChecking = true;
+        void api
+          .getWindowPosition()
+          .then((pos) => {
+            if (!pos.supported) {
+              cleanup();
+              return;
+            }
+            if (
+              initialWinPos &&
+              (Math.abs(pos.x - initialWinPos.x) >= 2 || Math.abs(pos.y - initialWinPos.y) >= 2)
+            ) {
+              // Native GTK/WM drag is moving the window; don't interfere.
+              cleanup();
+              return;
+            }
+            fallbackBase = initialWinPos || { x: pos.x, y: pos.y };
+            latestTarget = {
+              x: Math.round(fallbackBase.x + (ev.screenX - startScreenX)),
+              y: Math.round(fallbackBase.y + (ev.screenY - startScreenY)),
+            };
+            flushFallbackMove();
+          })
+          .catch(() => cleanup());
         return;
       }
 
@@ -8083,7 +8140,7 @@ export default function App() {
 
       {showAboutModal && (
         <AboutModal
-          version="0.8.28.2"
+          version="0.8.28.3"
           onUpdateBadgeChange={(hasUpd) => setUpdateBadgeCount(hasUpd ? 1 : 0)}
           onClose={() => setShowAboutModal(false)}
         />
