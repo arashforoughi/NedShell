@@ -7384,7 +7384,7 @@ export default function App() {
                 {emptySlots.map((slotIndex) => (
                   <div
                     key={`empty-slot-${slotIndex}`}
-                    style={getSlotStyle(layoutMode, slotIndex, colSplitPct, rowSplitPct, visiblePaneIds.length + emptySlots.length)}
+                    style={getSlotStyle(layoutMode, slotIndex, colSplitPct, rowSplitPct, visiblePaneIds.length + emptySlots.length, colWeights, rowWeights)}
                     className="flex flex-col items-center justify-center border border-dashed border-slate-800 bg-slate-950/60 p-4 text-center"
                   >
                     <p className="text-xs font-medium text-slate-300">
@@ -7591,7 +7591,7 @@ export default function App() {
                       isFocused={t.tabId === activeTabId}
                       paneStyle={
                         isVisible
-                          ? getSlotStyle(layoutMode, paneIndex, colSplitPct, rowSplitPct, visiblePaneIds.length + emptySlots.length)
+                          ? getSlotStyle(layoutMode, paneIndex, colSplitPct, rowSplitPct, visiblePaneIds.length + emptySlots.length, colWeights, rowWeights)
                           : undefined
                       }
                       splitMode={isSplit}
@@ -8083,7 +8083,7 @@ export default function App() {
 
       {showAboutModal && (
         <AboutModal
-          version="0.8.28.1"
+          version="0.8.28.2"
           onUpdateBadgeChange={(hasUpd) => setUpdateBadgeCount(hasUpd ? 1 : 0)}
           onClose={() => setShowAboutModal(false)}
         />
