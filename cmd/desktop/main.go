@@ -158,6 +158,17 @@ func main() {
 				runtime.Quit(app.ctx)
 			}
 		},
+		GetWindowPos: func() (int, int) {
+			if app.ctx == nil {
+				return 0, 0
+			}
+			return runtime.WindowGetPosition(app.ctx)
+		},
+		SetWindowPos: func(x, y int) {
+			if app.ctx != nil {
+				runtime.WindowSetPosition(app.ctx, x, y)
+			}
+		},
 	}, distFS)
 	if err != nil {
 		log.Fatalf("start embedded server: %v", err)
@@ -186,7 +197,7 @@ func main() {
 		Mac: &mac.Options{
 			TitleBar: mac.TitleBarHiddenInset(),
 			About: &mac.AboutInfo{
-				Title:   "NedShell v0.8.28",
+				Title:   "NedShell v0.8.28.1",
 				Message: "Self-Hosted Web SSH Workspace, SFTP Browser & Encrypted Vault\nCreated by Arash Foroughi",
 				Icon:    appIcon,
 			},

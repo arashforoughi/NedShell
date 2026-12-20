@@ -674,6 +674,106 @@ export default function App() {
     }
   };
 
+  const handleTitlebarMouseDown = (e: React.MouseEvent<HTMLElement>) => {
+    if (e.button !== 0 || e.detail >= 2 || isFullscreen) return;
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest(
+        'button, a, input, select, textarea, [role="button"], [draggable="true"], [data-tab-item="true"], [data-window-controls="true"], .nedshell-titlebar-nodrag'
+      )
+    ) {
+      return;
+    }
+
+    const winAny = window as unknown as {
+      webkit?: { messageHandlers?: { external?: { postMessage?: (msg: string) => void } } };
+      chrome?: { webview?: { postMessage?: (msg: string) => void } };
+    };
+    const nativeDrag = () => {
+      if (winAny.webkit?.messageHandlers?.external?.postMessage) {
+        winAny.webkit.messageHandlers.external.postMessage('drag');
+        return true;
+      }
+      if (winAny.chrome?.webview?.postMessage) {
+        winAny.chrome.webview.postMessage('drag');
+        return true;
+      }
+      return false;
+    };
+
+    if (!windowInfo.desktop && !winAny.webkit?.messageHandlers?.external?.postMessage && !winAny.chrome?.webview?.postMessage) {
+      return;
+    }
+
+    e.preventDefault();
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    const startScreenX = e.screenX;
+    const startScreenY = e.screenY;
+    let dragStarted = false;
+    let fallbackBase: { x: number; y: number } | null = null;
+    let pendingMove = false;
+    let latestTarget: { x: number; y: number } | null = null;
+
+    const flushFallbackMove = () => {
+      if (pendingMove || !latestTarget) return;
+      const next = latestTarget;
+      latestTarget = null;
+      pendingMove = true;
+      void api
+        .setWindowPosition(next.x, next.y)
+        .catch(() => {})
+        .finally(() => {
+          pendingMove = false;
+          if (latestTarget) flushFallbackMove();
+        });
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', cleanup);
+      window.removeEventListener('blur', cleanup);
+    };
+
+    const onMouseMove = (ev: MouseEvent) => {
+      if ((ev.buttons & 1) === 0) {
+        cleanup();
+        return;
+      }
+      if (!dragStarted) {
+        if (Math.abs(ev.clientX - startClientX) < 3 && Math.abs(ev.clientY - startClientY) < 3) {
+          return;
+        }
+        dragStarted = true;
+        if (nativeDrag()) {
+          cleanup();
+          return;
+        }
+        void api
+          .getWindowPosition()
+          .then((pos) => {
+            if (pos.supported) {
+              fallbackBase = { x: pos.x, y: pos.y };
+            }
+          })
+          .catch(() => {});
+        return;
+      }
+
+      if (fallbackBase) {
+        latestTarget = {
+          x: Math.round(fallbackBase.x + (ev.screenX - startScreenX)),
+          y: Math.round(fallbackBase.y + (ev.screenY - startScreenY)),
+        };
+        flushFallbackMove();
+      }
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', cleanup);
+    window.addEventListener('blur', cleanup);
+  };
+
   const [fsHideTopBar, setFsHideTopBar] = useState<boolean>(() =>
     loadBoolStorage(FS_HIDE_TOPBAR_KEY, false)
   );
@@ -3793,12 +3893,13 @@ export default function App() {
         <header
           onMouseEnter={isFullscreen && fsHideTopBar ? handleFsTopBarEnter : undefined}
           onMouseLeave={isFullscreen && fsHideTopBar ? handleFsTopBarLeave : undefined}
+          onMouseDown={handleTitlebarMouseDown}
           onDoubleClick={(e) => {
             if (!windowInfo.desktop) return;
             const target = e.target as HTMLElement | null;
             if (
               target?.closest(
-                'button, a, input, select, textarea, [role="button"], [draggable="true"], [data-tab-item="true"], [data-window-controls="true"]'
+                'button, a, input, select, textarea, [role="button"], [draggable="true"], [data-tab-item="true"], [data-window-controls="true"], .nedshell-titlebar-nodrag'
               )
             ) {
               return;
@@ -3812,7 +3913,7 @@ export default function App() {
                     ? 'translate-y-0 opacity-100 pointer-events-auto'
                     : '-translate-y-full opacity-0 pointer-events-none'
                 }`
-              : `nedshell-titlebar-drag relative z-40 flex h-10 shrink-0 items-center justify-between border-b border-slate-800 bg-slate-950/90 gap-2 ${
+              : `nedshell-titlebar-drag relative z-40 flex h-10 shrink-0 select-none items-center justify-between border-b border-slate-800 bg-slate-950/90 gap-2 ${
                   windowInfo.desktop && windowInfo.platform === 'darwin' && !isFullscreen
                     ? 'pl-[86px] pr-2'
                     : 'px-2'
@@ -7982,7 +8083,7 @@ export default function App() {
 
       {showAboutModal && (
         <AboutModal
-          version="0.8.28"
+          version="0.8.28.1"
           onUpdateBadgeChange={(hasUpd) => setUpdateBadgeCount(hasUpd ? 1 : 0)}
           onClose={() => setShowAboutModal(false)}
         />

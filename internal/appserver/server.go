@@ -53,6 +53,8 @@ type Config struct {
 	ToggleMaximize   func() bool
 	IsMaximized      func() bool
 	CloseWindow      func()
+	GetWindowPos     func() (int, int)
+	SetWindowPos     func(x, y int)
 }
 
 type Instance struct {
@@ -929,6 +931,32 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 
+	mux.HandleFunc("GET /api/window/position", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.GetWindowPos == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"supported": false, "x": 0, "y": 0})
+			return
+		}
+		x, y := cfg.GetWindowPos()
+		writeJSON(w, http.StatusOK, map[string]any{"supported": true, "x": x, "y": y})
+	})
+
+	mux.HandleFunc("POST /api/window/position", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.SetWindowPos == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false})
+			return
+		}
+		var req struct {
+			X int `json:"x"`
+			Y int `json:"y"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		cfg.SetWindowPos(req.X, req.Y)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
 	mux.HandleFunc("POST /api/system/open-url", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			URL string `json:"url"`
@@ -1677,7 +1705,7 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 
 	// --- Activity & Connection Audit Log ---
 
-	const currentAppVersion = "0.8.28"
+	const currentAppVersion = "0.8.28.1"
 	initPreferenceRoutes(mux, prefsStore)
 	initRecordingRoutes(mux, recStore, prefsStore)
 	initUpdateRoutes(mux, currentAppVersion)

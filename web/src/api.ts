@@ -287,6 +287,13 @@ export const api = {
     request<{ ok: boolean; maximized: boolean }>('/api/window/maximize', { method: 'POST' }),
   closeWindow: () =>
     request<{ ok: boolean }>('/api/window/close', { method: 'POST' }),
+  getWindowPosition: () =>
+    request<{ supported: boolean; x: number; y: number }>('/api/window/position'),
+  setWindowPosition: (x: number, y: number) =>
+    request<{ ok: boolean }>('/api/window/position', {
+      method: 'POST',
+      body: JSON.stringify({ x, y }),
+    }),
   openExternalURL: (url: string) =>
     request<{ ok: boolean }>('/api/system/open-url', {
       method: 'POST',
