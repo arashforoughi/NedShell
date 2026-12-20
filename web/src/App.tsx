@@ -4670,7 +4670,7 @@ export default function App() {
                   <div
                     key={item.id}
                     onMouseEnter={() => setToolsActiveIdx(flatIndex)}
-                    className={`group/tool flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition-colors ${
+                    className={`group/tool flex items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 transition-colors ${
                       item.disabled
                         ? 'opacity-45'
                         : selected
@@ -4684,10 +4684,11 @@ export default function App() {
                       type="button"
                       disabled={item.disabled}
                       onClick={item.onTrigger}
-                      className="flex flex-1 items-center gap-2.5 text-left min-w-0 disabled:cursor-not-allowed"
+                      title={item.subtitle}
+                      className="flex flex-1 items-center gap-3 text-left min-w-0 disabled:cursor-not-allowed"
                     >
                       <span
-                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${
+                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
                           item.active
                             ? 'border-indigo-500/40 bg-indigo-500/15'
                             : 'border-slate-800 bg-slate-950/80'
@@ -4696,30 +4697,27 @@ export default function App() {
                         {item.icon}
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-xs font-medium text-slate-100 truncate">
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-medium text-slate-100 truncate">
                             {item.label}
                           </span>
                           {item.badge && (
-                            <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-300">
+                            <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
                               {item.badge}
                             </span>
                           )}
                           {showCategory && (
-                            <span className="shrink-0 rounded bg-slate-800/90 px-1.5 py-0.5 text-[9px] text-slate-400">
+                            <span className="shrink-0 rounded bg-slate-800/90 px-1.5 py-0.5 text-[10px] text-slate-400">
                               {item.category.split(' ')[0]}
                             </span>
                           )}
                         </div>
-                        <div className="text-[10px] text-slate-400 truncate">
-                          {item.subtitle}
-                        </div>
                       </div>
                     </button>
 
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       {selected && !item.disabled && (
-                        <span className="hidden sm:inline-flex items-center rounded border border-indigo-400/40 bg-indigo-500/20 px-1 py-0.5 font-mono text-[9px] text-indigo-200">
+                        <span className="hidden sm:inline-flex items-center rounded border border-indigo-400/40 bg-indigo-500/20 px-1.5 py-0.5 font-mono text-[10px] text-indigo-200">
                           ↵
                         </span>
                       )}
@@ -4729,7 +4727,7 @@ export default function App() {
                           e.stopPropagation();
                           togglePinnedItem(item.id);
                         }}
-                        className={`shrink-0 rounded-md p-1.5 transition-colors ${
+                        className={`shrink-0 rounded-lg p-1.5 transition-colors ${
                           pinned
                             ? 'bg-amber-500/15 text-amber-400 hover:bg-amber-500/25'
                             : 'text-slate-500 hover:bg-slate-800 hover:text-amber-300'
@@ -4737,7 +4735,7 @@ export default function App() {
                         title={pinned ? 'Unpin from top bar' : 'Pin to top bar'}
                         aria-label={pinned ? `Unpin ${item.label}` : `Pin ${item.label}`}
                       >
-                        <Star className={`h-3.5 w-3.5 ${pinned ? 'fill-amber-400 text-amber-400' : ''}`} />
+                        <Star className={`h-4 w-4 ${pinned ? 'fill-amber-400 text-amber-400' : ''}`} />
                       </button>
                     </div>
                   </div>
@@ -4747,7 +4745,7 @@ export default function App() {
               return (
                 <div
                   ref={toolsMenuRef}
-                  className="nedshell-titlebar-nodrag absolute right-2 top-11 z-[70] w-[390px] max-w-[calc(100vw-1rem)] max-h-[calc(100vh-3.5rem)] flex flex-col rounded-xl border border-slate-700/90 bg-slate-900/98 shadow-2xl shadow-black/85 backdrop-blur-md overflow-hidden"
+                  className="nedshell-titlebar-nodrag absolute right-2 top-11 z-[70] w-[400px] max-w-[calc(100vw-1rem)] max-h-[calc(100vh-3.5rem)] flex flex-col rounded-xl border border-slate-700/90 bg-slate-900/98 shadow-2xl shadow-black/85 backdrop-blur-md overflow-hidden"
                 >
                   {/* Spotlight Search Input */}
                   <div className="flex items-center gap-2 border-b border-slate-800/90 bg-slate-950/90 px-3 py-2.5">
@@ -4913,13 +4911,13 @@ export default function App() {
                   )}
 
                   {/* Searchable Tool List */}
-                  <div className="flex-1 overflow-y-auto p-2 space-y-2">
+                  <div className="flex-1 overflow-y-auto p-2.5 space-y-3">
                     {filteredItems.length === 0 ? (
-                      <div className="py-6 text-center text-xs text-slate-500">
+                      <div className="py-6 text-center text-sm text-slate-500">
                         No tools matching "{toolsSearch}"
                       </div>
                     ) : query ? (
-                      <div className="space-y-0.5">
+                      <div className="space-y-1">
                         {filteredItems.map((item, idx) => renderRow(item, idx, true))}
                       </div>
                     ) : (
@@ -4927,10 +4925,10 @@ export default function App() {
                         let cursor = 0;
                         return menuSections.map((section) => (
                           <div key={section.title}>
-                            <div className="px-2 pb-1 pt-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                            <div className="px-2.5 pb-1.5 pt-0.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                               {section.title}
                             </div>
-                            <div className="space-y-0.5">
+                            <div className="space-y-1">
                               {section.items.map((item) => {
                                 const idx = cursor++;
                                 return renderRow({ ...item, category: section.title }, idx, false);
@@ -6030,6 +6028,8 @@ export default function App() {
                               bottom: `${Math.max(8, window.innerHeight - anchorY)}px`,
                               width: `${menuW}px`,
                               backgroundColor: 'var(--color-slate-900, #0f172a)',
+                              transform: 'translateZ(0)',
+                              isolation: 'isolate' as const,
                             }
                           : {
                               position: 'fixed' as const,
@@ -6037,6 +6037,8 @@ export default function App() {
                               top: `${Math.max(8, Math.min(anchorY, window.innerHeight - 60))}px`,
                               width: `${menuW}px`,
                               backgroundColor: 'var(--color-slate-900, #0f172a)',
+                              transform: 'translateZ(0)',
+                              isolation: 'isolate' as const,
                             };
                         return createPortal(
                           <div
@@ -8140,7 +8142,7 @@ export default function App() {
 
       {showAboutModal && (
         <AboutModal
-          version="0.8.28.3"
+          version="0.8.28.4"
           onUpdateBadgeChange={(hasUpd) => setUpdateBadgeCount(hasUpd ? 1 : 0)}
           onClose={() => setShowAboutModal(false)}
         />
