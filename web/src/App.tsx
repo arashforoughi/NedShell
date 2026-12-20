@@ -1032,6 +1032,7 @@ export default function App() {
   const [favoritesCollapsed, setFavoritesCollapsed] = useState(true);
   const [openSessionMenuId, setOpenSessionMenuId] = useState<string | null>(null);
   const [sessionMenuUpward, setSessionMenuUpward] = useState(false);
+  const [sessionMenuPos, setSessionMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [draggedSessionId, setDraggedSessionId] = useState<string | null>(null);
   const draggedSessionIdRef = useRef<string | null>(null);
   const [workspaceDropSide, setWorkspaceDropSide] = useState<
@@ -3896,7 +3897,7 @@ export default function App() {
 
       {/* Session Manager Sidebar */}
       {((!(isFullscreen && fsHideSidebar) && sidebarOpen) ||
-        (isFullscreen && fsHideSidebar && (fsSidebarHovered || Boolean(openFolderMenu)) && status.authenticated && status.unlocked)) && (
+        (isFullscreen && fsHideSidebar && (fsSidebarHovered || Boolean(openFolderMenu) || Boolean(openSessionMenuId)) && status.authenticated && status.unlocked)) && (
         <div
           onMouseEnter={isFullscreen && fsHideSidebar ? handleFsSidebarEnter : undefined}
           onMouseLeave={isFullscreen && fsHideSidebar ? handleFsSidebarLeave : undefined}
@@ -4303,7 +4304,8 @@ export default function App() {
                       e.preventDefault();
                       e.stopPropagation();
                       setOpenFolderMenu(null);
-                      setSessionMenuUpward(e.clientY > window.innerHeight - 185);
+                      setSessionMenuUpward(e.clientY > window.innerHeight - 210);
+                      setSessionMenuPos({ x: e.clientX, y: e.clientY });
                       setOpenSessionMenuId(menuKey);
                     }}
                     onClick={() => {
@@ -4385,12 +4387,35 @@ export default function App() {
                       className="relative shrink-0"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      {isMenuOpen && (
-                        <div
-                          className={`absolute right-0 z-50 w-44 rounded-lg border border-slate-700/90 bg-slate-900/98 p-1 text-xs shadow-xl shadow-black/80 backdrop-blur-md ${
-                            sessionMenuUpward ? 'bottom-7' : 'top-7'
-                          }`}
-                        >
+                      {isMenuOpen && (() => {
+                        const menuW = 176;
+                        const anchorX = sessionMenuPos?.x ?? 48;
+                        const anchorY = sessionMenuPos?.y ?? 120;
+                        const left = Math.max(8, Math.min(anchorX, window.innerWidth - menuW - 8));
+                        const posStyle = sessionMenuUpward
+                          ? {
+                              position: 'fixed' as const,
+                              left: `${left}px`,
+                              bottom: `${Math.max(8, window.innerHeight - anchorY)}px`,
+                              width: `${menuW}px`,
+                              backgroundColor: 'var(--color-slate-900, #0f172a)',
+                            }
+                          : {
+                              position: 'fixed' as const,
+                              left: `${left}px`,
+                              top: `${Math.max(8, Math.min(anchorY, window.innerHeight - 60))}px`,
+                              width: `${menuW}px`,
+                              backgroundColor: 'var(--color-slate-900, #0f172a)',
+                            };
+                        return createPortal(
+                          <div
+                            data-session-menu="true"
+                            style={posStyle}
+                            onClick={(e) => e.stopPropagation()}
+                            onContextMenu={(e) => e.stopPropagation()}
+                            onMouseEnter={isFullscreen && fsHideSidebar ? handleFsSidebarEnter : undefined}
+                            className="z-[9999] w-44 rounded-lg border border-slate-700 bg-slate-900 p-1 text-xs shadow-2xl shadow-black"
+                          >
                           <button
                             type="button"
                             onClick={() => {
@@ -4482,8 +4507,10 @@ export default function App() {
                               </button>
                             </>
                           )}
-                        </div>
-                      )}
+                        </div>,
+                          document.body
+                        );
+                      })()}
                     </div>
                   </div>
                 );
