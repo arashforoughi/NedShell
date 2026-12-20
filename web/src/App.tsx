@@ -4742,113 +4742,123 @@ export default function App() {
                 );
               };
 
+              const flatIndexById = new Map<string, number>();
+              filteredItems.forEach((it, i) => flatIndexById.set(it.id, i));
+              const primarySection = menuSections.find((s) =>
+                s.title.toLowerCase().includes('session')
+              );
+              const secondarySections = menuSections.filter((s) => s !== primarySection);
+
               return (
                 <div
                   ref={toolsMenuRef}
-                  className="nedshell-titlebar-nodrag absolute right-2 top-11 z-[70] w-[400px] max-w-[calc(100vw-1rem)] max-h-[calc(100vh-3.5rem)] flex flex-col rounded-xl border border-slate-700/90 bg-slate-900/98 shadow-2xl shadow-black/85 backdrop-blur-md overflow-hidden"
+                  className="nedshell-titlebar-nodrag absolute right-2 top-11 z-[70] w-[840px] max-w-[calc(100vw-1.5rem)] max-h-[calc(100vh-3.5rem)] flex flex-col rounded-2xl border border-slate-700/90 bg-slate-900/98 shadow-2xl shadow-black/85 backdrop-blur-md overflow-hidden"
                 >
-                  {/* Spotlight Search Input */}
-                  <div className="flex items-center gap-2 border-b border-slate-800/90 bg-slate-950/90 px-3 py-2.5">
-                    <Search className="h-4 w-4 shrink-0 text-indigo-400" />
-                    <input
-                      ref={toolsSearchInputRef}
-                      type="text"
-                      value={toolsSearch}
-                      onChange={(e) => {
-                        setToolsSearch(e.target.value);
-                        setToolsActiveIdx(0);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'ArrowDown') {
-                          e.preventDefault();
-                          if (filteredItems.length > 0) {
-                            setToolsActiveIdx((idx) => (idx + 1) % filteredItems.length);
+                  {/* Top Bar: Search + 1-Click Split Layout */}
+                  <div className="flex flex-wrap items-center gap-3 border-b border-slate-800/90 bg-slate-950/90 px-4 py-2.5">
+                    <div className="flex min-w-[220px] flex-1 items-center gap-2">
+                      <Search className="h-4 w-4 shrink-0 text-indigo-400" />
+                      <input
+                        ref={toolsSearchInputRef}
+                        type="text"
+                        value={toolsSearch}
+                        onChange={(e) => {
+                          setToolsSearch(e.target.value);
+                          setToolsActiveIdx(0);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            if (filteredItems.length > 0) {
+                              setToolsActiveIdx((idx) => (idx + 1) % filteredItems.length);
+                            }
+                          } else if (e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            if (filteredItems.length > 0) {
+                              setToolsActiveIdx((idx) => (idx - 1 + filteredItems.length) % filteredItems.length);
+                            }
+                          } else if (e.key === 'Enter') {
+                            e.preventDefault();
+                            const target = safeIdx >= 0 ? filteredItems[safeIdx] : null;
+                            if (target && !target.disabled) {
+                              target.onTrigger();
+                            }
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            if (toolsSearch) {
+                              setToolsSearch('');
+                              setToolsActiveIdx(0);
+                            } else {
+                              setShowToolsMenu(false);
+                            }
                           }
-                        } else if (e.key === 'ArrowUp') {
-                          e.preventDefault();
-                          if (filteredItems.length > 0) {
-                            setToolsActiveIdx((idx) => (idx - 1 + filteredItems.length) % filteredItems.length);
-                          }
-                        } else if (e.key === 'Enter') {
-                          e.preventDefault();
-                          const target = safeIdx >= 0 ? filteredItems[safeIdx] : null;
-                          if (target && !target.disabled) {
-                            target.onTrigger();
-                          }
-                        } else if (e.key === 'Escape') {
-                          e.preventDefault();
-                          if (toolsSearch) {
+                        }}
+                        placeholder="Search workspace tools, panels, layout..."
+                        className="flex-1 bg-transparent text-sm text-white placeholder-slate-500 focus:outline-none"
+                      />
+                      {toolsSearch && (
+                        <button
+                          type="button"
+                          onClick={() => {
                             setToolsSearch('');
                             setToolsActiveIdx(0);
-                          } else {
-                            setShowToolsMenu(false);
-                          }
-                        }
-                      }}
-                      placeholder="Search tools, panels, layout..."
-                      className="flex-1 bg-transparent text-xs text-white placeholder-slate-500 focus:outline-none"
-                    />
-                    {toolsSearch && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setToolsSearch('');
-                          setToolsActiveIdx(0);
-                          toolsSearchInputRef.current?.focus();
-                        }}
-                        className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white"
-                        title="Clear search"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
+                            toolsSearchInputRef.current?.focus();
+                          }}
+                          className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                          title="Clear search"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    {showSplitBar && (
+                      <div className="flex items-center gap-1.5 border-l border-slate-800/90 pl-3">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                          Split
+                        </span>
+                        <div className="flex items-center gap-1">
+                          {splitOptions.map((opt) => (
+                            <button
+                              key={opt.mode}
+                              type="button"
+                              disabled={!activeTab}
+                              onClick={() => {
+                                changeLayoutMode(opt.mode);
+                                setShowToolsMenu(false);
+                              }}
+                              className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                                layoutMode === opt.mode
+                                  ? 'border-indigo-500/70 bg-indigo-500/25 text-indigo-100'
+                                  : 'border-slate-800 bg-slate-900/90 text-slate-300 hover:border-slate-700 hover:text-white'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     )}
-                    <kbd className="rounded border border-slate-700/90 bg-slate-900 px-1.5 py-0.5 font-mono text-[9px] text-slate-400">
+
+                    <kbd className="rounded border border-slate-700/90 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
                       ESC
                     </kbd>
                   </div>
 
-                  {/* Live Pinned Quick Bar */}
-                  <div className="border-b border-slate-800/80 bg-slate-950/60 px-3 py-2">
-                    <div className="mb-1.5 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5">
-                        <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
-                        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                          Pinned to Top Bar ({pinnedQuickItems.length})
+                  {/* Pinned Quick Bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/55 px-4 py-2">
+                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                      <div className="mr-1 flex shrink-0 items-center gap-1.5">
+                        <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                          Pinned ({pinnedQuickItems.length})
                         </span>
                       </div>
-                      <div className="flex items-center rounded-md border border-slate-800 bg-slate-900/90 p-0.5">
-                        <button
-                          type="button"
-                          onClick={toggleToolbarLock}
-                          className={`flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
-                            toolbarLocked
-                              ? 'bg-amber-500/20 text-amber-300'
-                              : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-                          }`}
-                          title={toolbarLocked ? 'Unlock top bar drag & reorder' : 'Lock top bar icon order'}
-                        >
-                          {toolbarLocked ? <Lock className="h-2.5 w-2.5" /> : <Unlock className="h-2.5 w-2.5" />}
-                          <span>{toolbarLocked ? 'Locked' : 'Lock'}</span>
-                        </button>
-                        <div className="mx-0.5 h-3 w-px bg-slate-800" />
-                        <button
-                          type="button"
-                          onClick={resetPinnedItems}
-                          className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-slate-400 transition-colors hover:bg-slate-800 hover:text-white"
-                          title="Reset pinned icons and order to default"
-                        >
-                          <RotateCcw className="h-2.5 w-2.5" />
-                          <span>Reset</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {pinnedQuickItems.length > 0 ? (
-                      <div className="flex flex-wrap gap-1.5">
-                        {pinnedQuickItems.map((item) => (
+                      {pinnedQuickItems.length > 0 ? (
+                        pinnedQuickItems.map((item) => (
                           <div
                             key={item.id}
-                            className={`group/chip inline-flex items-center rounded-lg border text-[11px] transition-colors ${
+                            className={`group/chip inline-flex items-center rounded-lg border text-xs transition-colors ${
                               item.active
                                 ? 'border-indigo-500/50 bg-indigo-500/15 text-indigo-100'
                                 : 'border-slate-700/80 bg-slate-900/90 text-slate-200 hover:border-slate-600 hover:bg-slate-800'
@@ -4858,7 +4868,7 @@ export default function App() {
                               type="button"
                               disabled={item.disabled}
                               onClick={item.onTrigger}
-                              className="flex items-center gap-1.5 pl-2 pr-1 py-1 disabled:cursor-not-allowed"
+                              className="flex items-center gap-1.5 pl-2.5 pr-1 py-1 disabled:cursor-not-allowed"
                             >
                               <span className="scale-90">{item.icon}</span>
                               <span className="font-medium">{shortLabel(item.label)}</span>
@@ -4869,113 +4879,128 @@ export default function App() {
                               className="pr-1.5 pl-0.5 py-1 text-slate-500 hover:text-rose-300"
                               title={`Unpin ${item.label}`}
                             >
-                              <X className="h-2.5 w-2.5" />
+                              <X className="h-3 w-3" />
                             </button>
                           </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="text-[11px] text-slate-500">
-                        Click ★ on any tool below to pin it to the top bar.
-                      </div>
-                    )}
+                        ))
+                      ) : (
+                        <span className="text-xs text-slate-500">
+                          Click ★ on any tool below to pin it to the top bar.
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex shrink-0 items-center rounded-lg border border-slate-800 bg-slate-900/90 p-0.5">
+                      <button
+                        type="button"
+                        onClick={toggleToolbarLock}
+                        className={`flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                          toolbarLocked
+                            ? 'bg-amber-500/20 text-amber-300'
+                            : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                        }`}
+                        title={toolbarLocked ? 'Unlock top bar drag & reorder' : 'Lock top bar icon order'}
+                      >
+                        {toolbarLocked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+                        <span>{toolbarLocked ? 'Locked' : 'Lock'}</span>
+                      </button>
+                      <div className="mx-0.5 h-3.5 w-px bg-slate-800" />
+                      <button
+                        type="button"
+                        onClick={resetPinnedItems}
+                        className="flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-slate-400 transition-colors hover:bg-slate-800 hover:text-white"
+                        title="Reset pinned icons and order to default"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        <span>Reset</span>
+                      </button>
+                    </div>
                   </div>
 
-                  {/* Direct 1-Click Split Layout Bar */}
-                  {showSplitBar && (
-                    <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/35 px-3 py-2">
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                        Split
-                      </span>
-                      <div className="flex flex-1 items-center justify-end gap-1">
-                        {splitOptions.map((opt) => (
-                          <button
-                            key={opt.mode}
-                            type="button"
-                            disabled={!activeTab}
-                            onClick={() => {
-                              changeLayoutMode(opt.mode);
-                              setShowToolsMenu(false);
-                            }}
-                            className={`rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
-                              layoutMode === opt.mode
-                                ? 'border-indigo-500/70 bg-indigo-500/25 text-indigo-100'
-                                : 'border-slate-800 bg-slate-900/90 text-slate-300 hover:border-slate-700 hover:text-white'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Searchable Tool List */}
-                  <div className="flex-1 overflow-y-auto p-2.5 space-y-3">
+                  {/* Wide Multi-Column Categorized Workspace Hub */}
+                  <div className="flex-1 overflow-y-auto p-3.5">
                     {filteredItems.length === 0 ? (
-                      <div className="py-6 text-center text-sm text-slate-500">
+                      <div className="py-10 text-center text-sm text-slate-500">
                         No tools matching "{toolsSearch}"
                       </div>
                     ) : query ? (
-                      <div className="space-y-1">
+                      <div className="grid grid-cols-1 gap-1.5 md:grid-cols-2">
                         {filteredItems.map((item, idx) => renderRow(item, idx, true))}
                       </div>
                     ) : (
-                      (() => {
-                        let cursor = 0;
-                        return menuSections.map((section) => (
-                          <div key={section.title}>
-                            <div className="px-2.5 pb-1.5 pt-0.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                              {section.title}
+                      <div className="grid grid-cols-1 items-start gap-3.5 md:grid-cols-2">
+                        {/* Left Column: Session & Network Tools (8 items) */}
+                        {primarySection && (
+                          <div className="rounded-xl border border-slate-800/80 bg-slate-950/45 p-2.5">
+                            <div className="px-2.5 pb-2 pt-0.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                              {primarySection.title}
                             </div>
                             <div className="space-y-1">
-                              {section.items.map((item) => {
-                                const idx = cursor++;
-                                return renderRow({ ...item, category: section.title }, idx, false);
+                              {primarySection.items.map((item) => {
+                                const idx = flatIndexById.get(item.id) ?? 0;
+                                return renderRow({ ...item, category: primarySection.title }, idx, false);
                               })}
                             </div>
                           </div>
-                        ));
-                      })()
+                        )}
+
+                        {/* Right Column: Layout & Multi-Tab (3) + Workspace & Appearance (5) */}
+                        <div className="space-y-3.5">
+                          {secondarySections.map((section) => (
+                            <div
+                              key={section.title}
+                              className="rounded-xl border border-slate-800/80 bg-slate-950/45 p-2.5"
+                            >
+                              <div className="px-2.5 pb-2 pt-0.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                                {section.title}
+                              </div>
+                              <div className="space-y-1">
+                                {section.items.map((item) => {
+                                  const idx = flatIndexById.get(item.id) ?? 0;
+                                  return renderRow({ ...item, category: section.title }, idx, false);
+                                })}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
                     )}
                   </div>
 
-                  {/* Compact Footer: Fullscreen + Startup + Keyboard Hints */}
-                  <div className="border-t border-slate-800/90 bg-slate-950/90 px-3 py-2 space-y-1.5">
-                    <div className="flex flex-wrap items-center justify-between gap-1.5">
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={toggleFsHideTopBar}
-                          title="Hide top tab & toolbar panel while in Fullscreen (hover top edge to reveal)"
-                          className={`flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                            fsHideTopBar
-                              ? 'border-cyan-500/50 bg-cyan-500/20 text-cyan-200'
-                              : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
-                          }`}
-                        >
-                          <PanelTop className="h-3 w-3" />
-                          <span>FS Top</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={toggleFsHideSidebar}
-                          title="Hide left sidebar & rail while in Fullscreen"
-                          className={`flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                            fsHideSidebar
-                              ? 'border-indigo-500/50 bg-indigo-500/20 text-indigo-200'
-                              : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
-                          }`}
-                        >
-                          <PanelLeft className="h-3 w-3" />
-                          <span>FS Left</span>
-                        </button>
-                      </div>
+                  {/* Single-Row Footer: Fullscreen + Startup + Hints + UI Zoom */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/90 bg-slate-950/90 px-4 py-2.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={toggleFsHideTopBar}
+                        title="Hide top tab & toolbar panel while in Fullscreen (hover top edge to reveal)"
+                        className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                          fsHideTopBar
+                            ? 'border-cyan-500/50 bg-cyan-500/20 text-cyan-200'
+                            : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <PanelTop className="h-3.5 w-3.5" />
+                        <span>FS Top</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={toggleFsHideSidebar}
+                        title="Hide left sidebar & rail while in Fullscreen"
+                        className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                          fsHideSidebar
+                            ? 'border-indigo-500/50 bg-indigo-500/20 text-indigo-200'
+                            : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <PanelLeft className="h-3.5 w-3.5" />
+                        <span>FS Left</span>
+                      </button>
                       <button
                         type="button"
                         onClick={toggleRestoreTabsOnStartup}
                         title="Automatically reopen your last open tabs and split layout when NedShell launches"
-                        className={`rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                        className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
                           restoreTabsOnStartup
                             ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-200'
                             : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
@@ -4984,11 +5009,16 @@ export default function App() {
                         Restore Tabs: {restoreTabsOnStartup ? 'On' : 'Off'}
                       </button>
                     </div>
-                    <div data-tools-ui-zoom="true" className="flex items-center justify-between gap-2 pt-0.5">
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+
+                    <div className="hidden lg:flex items-center gap-2 text-[11px] text-slate-500">
+                      <span>↑↓ navigate · ↵ run · ★ pin</span>
+                    </div>
+
+                    <div data-tools-ui-zoom="true" className="flex items-center gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                         UI Zoom
                       </span>
-                      <div className="flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 p-0.5">
+                      <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 p-0.5">
                         <button
                           type="button"
                           disabled={(terminalSettings.appZoom || 100) <= 75}
@@ -4999,7 +5029,7 @@ export default function App() {
                               return next;
                             })
                           }
-                          className="rounded px-1.5 py-0.5 font-mono text-[11px] font-bold text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35"
+                          className="rounded-md px-2 py-0.5 font-mono text-xs font-bold text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35"
                           title="Zoom Out Application UI"
                         >
                           −
@@ -5013,7 +5043,7 @@ export default function App() {
                               return next;
                             })
                           }
-                          className="min-w-[40px] rounded px-1 py-0.5 text-center font-mono text-[10px] font-semibold text-slate-100 hover:bg-slate-800 hover:text-cyan-300"
+                          className="min-w-[44px] rounded-md px-1.5 py-0.5 text-center font-mono text-xs font-semibold text-slate-100 hover:bg-slate-800 hover:text-cyan-300"
                           title="Reset UI Zoom to 100%"
                         >
                           {terminalSettings.appZoom || 100}%
@@ -5028,16 +5058,12 @@ export default function App() {
                               return next;
                             })
                           }
-                          className="rounded px-1.5 py-0.5 font-mono text-[11px] font-bold text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35"
+                          className="rounded-md px-2 py-0.5 font-mono text-xs font-bold text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35"
                           title="Zoom In Application UI"
                         >
                           +
                         </button>
                       </div>
-                    </div>
-                    <div className="flex items-center justify-between text-[10px] text-slate-500">
-                      <span>↑↓ navigate · ↵ run · ★ pin to top bar</span>
-                      <span>{filteredItems.length} tools</span>
                     </div>
                   </div>
                 </div>
@@ -8142,7 +8168,7 @@ export default function App() {
 
       {showAboutModal && (
         <AboutModal
-          version="0.8.28.4"
+          version="0.8.29"
           onUpdateBadgeChange={(hasUpd) => setUpdateBadgeCount(hasUpd ? 1 : 0)}
           onClose={() => setShowAboutModal(false)}
         />

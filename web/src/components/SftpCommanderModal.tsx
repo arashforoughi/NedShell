@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { useEscapeKey } from '../hooks/usePanelDismiss';
 import {
+  AlertCircle,
   ArrowLeftRight,
+  CheckCircle2,
+  Loader2,
   ArrowRightLeft,
   ArrowUp,
   FileText,
@@ -51,6 +54,52 @@ function parentRemotePath(p: string): string {
   return idx <= 0 ? '/' : clean.slice(0, idx);
 }
 
+interface TransferRequest {
+  srcSessionId: string;
+  srcPath: string;
+  srcName: string;
+  dstSessionId: string;
+  dstDir: string;
+  targetSide: 'local' | 'remote';
+}
+
+interface ActiveTransferState {
+  id: number;
+  name: string;
+  srcLabel: string;
+  dstLabel: string;
+  dstDir: string;
+  currentFile: string;
+  sent: number;
+  total: number;
+  percent: number;
+  filesDone: number;
+  filesTotal: number;
+  startedAt: number;
+  speedBps: number;
+  etaSec: number | null;
+  status: 'running' | 'done' | 'error' | 'cancelled';
+  error?: string;
+}
+
+function formatEta(seconds: number | null): string {
+  if (seconds === null || !Number.isFinite(seconds) || seconds < 0) return '';
+  if (seconds < 1) return '<1s left';
+  const s = Math.round(seconds);
+  if (s < 60) return `~${s}s left`;
+  const m = Math.floor(s / 60);
+  const remS = s % 60;
+  if (m < 60) return `~${m}m ${remS}s left`;
+  const h = Math.floor(m / 60);
+  const remM = m % 60;
+  return `~${h}h ${remM}m left`;
+}
+
+function getEndpointLabel(sessionId: string, sessions: Session[]): string {
+  if (sessionId === '__host__' || sessionId === '__local__') return 'Localhost';
+  return sessions.find((s) => s.id === sessionId)?.name || sessionId;
+}
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -94,6 +143,7 @@ interface CommanderPaneProps {
   isPointerTarget: boolean;
   onBeginPointerDrag: (payload: DragPayload & { startX: number; startY: number }) => void;
   onTransferSuccess: (targetSide: 'local' | 'remote') => void;
+  onRunTransfer: (req: TransferRequest) => Promise<void>;
   onOpenEditor: (targetSessId: string, entry: RemoteEntry) => void;
   refreshSignal: number;
 }
@@ -113,11 +163,13 @@ function CommanderPane({
   isPointerTarget,
   onBeginPointerDrag,
   onTransferSuccess,
+  onRunTransfer,
   onOpenEditor,
   refreshSignal,
 }: CommanderPaneProps) {
   const [pathInput, setPathInput] = useState('.');
   void onStartDrag;
+  void onTransferSuccess;
   const [entries, setEntries] = useState<RemoteEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyMsg, setBusyMsg] = useState('');
@@ -420,20 +472,20 @@ function CommanderPane({
       return;
     }
     setError('');
-    setBusyMsg(`Transferring "${selectedEntry.name}"...`);
     try {
-      await api.sftpTransfer(
-        targetSessionId,
-        selectedEntry.path,
-        otherSessionId,
-        otherPaneCwd
-      );
-      onTransferSuccess(side === 'local' ? 'remote' : 'local');
+      await onRunTransfer({
+        srcSessionId: targetSessionId,
+        srcPath: selectedEntry.path,
+        srcName: selectedEntry.name,
+        dstSessionId: otherSessionId,
+        dstDir: otherPaneCwd,
+        targetSide: side === 'local' ? 'remote' : 'local',
+      });
       flashStatus(`Sent "${selectedEntry.name}" → ${otherPaneCwd}`);
     } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusyMsg('');
+      if ((err as Error).name !== 'AbortError') {
+        setError((err as Error).message);
+      }
     }
   };
 
@@ -462,14 +514,20 @@ function CommanderPane({
     if (draggedItem && draggedItem.side !== side) {
       const srcSess = otherSessionId;
       setError('');
-      setBusyMsg(`Transferring ${draggedItem.entry.name}...`);
       try {
-        await api.sftpTransfer(srcSess, draggedItem.entry.path, targetSessionId, cwd);
-        await loadDir(cwd);
+        await onRunTransfer({
+          srcSessionId: srcSess,
+          srcPath: draggedItem.entry.path,
+          srcName: draggedItem.entry.name,
+          dstSessionId: targetSessionId,
+          dstDir: cwd,
+          targetSide: side,
+        });
       } catch (err) {
-        setError((err as Error).message);
+        if ((err as Error).name !== 'AbortError') {
+          setError((err as Error).message);
+        }
       } finally {
-        setBusyMsg('');
         onEndDrag();
       }
       return;
@@ -971,6 +1029,133 @@ export function SftpCommanderModal({
   } | null>(null);
   const [pointerHoverSide, setPointerHoverSide] = useState<'local' | 'remote' | null>(null);
   const [transferBanner, setTransferBanner] = useState('');
+  const [activeTransfer, setActiveTransfer] = useState<ActiveTransferState | null>(null);
+  const transferAbortRef = useRef<AbortController | null>(null);
+  const transferSeqRef = useRef(0);
+  const transferClearTimerRef = useRef<number | null>(null);
+
+  const runTransfer = useCallback(
+    async (req: TransferRequest) => {
+      if (transferClearTimerRef.current) {
+        window.clearTimeout(transferClearTimerRef.current);
+        transferClearTimerRef.current = null;
+      }
+      transferAbortRef.current?.abort();
+      const controller = new AbortController();
+      transferAbortRef.current = controller;
+
+      const transferId = ++transferSeqRef.current;
+      const startedAt = Date.now();
+      const srcLabel = getEndpointLabel(req.srcSessionId, sessions);
+      const dstLabel = getEndpointLabel(req.dstSessionId, sessions);
+
+      setTransferBanner('');
+      setActiveTransfer({
+        id: transferId,
+        name: req.srcName,
+        srcLabel,
+        dstLabel,
+        dstDir: req.dstDir,
+        currentFile: req.srcName,
+        sent: 0,
+        total: 0,
+        percent: 0,
+        filesDone: 0,
+        filesTotal: 1,
+        startedAt,
+        speedBps: 0,
+        etaSec: null,
+        status: 'running',
+      });
+
+      try {
+        await api.sftpTransferWithProgress(
+          req.srcSessionId,
+          req.srcPath,
+          req.dstSessionId,
+          req.dstDir,
+          (p) => {
+            if (transferSeqRef.current !== transferId) return;
+            const elapsedSec = Math.max(0.15, (Date.now() - startedAt) / 1000);
+            const speedBps = p.sent > 0 ? p.sent / elapsedSec : 0;
+            const remaining = Math.max(0, p.total - p.sent);
+            const etaSec = speedBps > 0 && p.total > 0 && p.percent < 100 ? remaining / speedBps : null;
+            setActiveTransfer((prev) => {
+              if (!prev || prev.id !== transferId) return prev;
+              return {
+                ...prev,
+                currentFile: p.file_name || prev.currentFile,
+                sent: p.sent,
+                total: p.total,
+                percent: p.percent,
+                filesDone: p.files_done,
+                filesTotal: p.files_total || prev.filesTotal,
+                speedBps,
+                etaSec,
+              };
+            });
+          },
+          controller.signal
+        );
+
+        if (req.targetSide === 'local') setLocalRefreshTick((t) => t + 1);
+        else setRemoteRefreshTick((t) => t + 1);
+
+        if (transferSeqRef.current === transferId) {
+          setActiveTransfer((prev) =>
+            prev && prev.id === transferId
+              ? {
+                  ...prev,
+                  percent: 100,
+                  sent: prev.total > prev.sent ? prev.total : prev.sent,
+                  etaSec: 0,
+                  status: 'done',
+                }
+              : prev
+          );
+          transferClearTimerRef.current = window.setTimeout(() => {
+            setActiveTransfer((prev) => (prev && prev.id === transferId ? null : prev));
+          }, 4000);
+        }
+      } catch (err) {
+        const isAbort = (err as Error).name === 'AbortError' || controller.signal.aborted;
+        if (transferSeqRef.current === transferId) {
+          setActiveTransfer((prev) =>
+            prev && prev.id === transferId
+              ? {
+                  ...prev,
+                  status: isAbort ? 'cancelled' : 'error',
+                  error: isAbort ? 'Transfer cancelled' : (err as Error).message,
+                }
+              : prev
+          );
+          if (isAbort) {
+            transferClearTimerRef.current = window.setTimeout(() => {
+              setActiveTransfer((prev) => (prev && prev.id === transferId ? null : prev));
+            }, 2500);
+          }
+        }
+        throw err;
+      } finally {
+        if (transferAbortRef.current === controller) {
+          transferAbortRef.current = null;
+        }
+      }
+    },
+    [sessions]
+  );
+
+  const runTransferRef = useRef(runTransfer);
+  runTransferRef.current = runTransfer;
+
+  useEffect(() => {
+    return () => {
+      transferAbortRef.current?.abort();
+      if (transferClearTimerRef.current) {
+        window.clearTimeout(transferClearTimerRef.current);
+      }
+    };
+  }, []);
   const [localCwd, setLocalCwd] = useState('.');
   const [remoteCwd, setRemoteCwd] = useState('.');
   const [localRefreshTick, setLocalRefreshTick] = useState(0);
@@ -1036,19 +1221,18 @@ export function SftpCommanderModal({
       const dstSess = targetSide === 'local' ? ctx.leftSessionId : ctx.rightSessionId;
       const dstDir = targetSide === 'local' ? ctx.localCwd : ctx.remoteCwd;
 
-      setTransferBanner(`Transferring "${current.entry.name}" → ${dstDir}...`);
-      void (async () => {
-        try {
-          await api.sftpTransfer(srcSess, current.entry.path, dstSess, dstDir);
-          if (targetSide === 'local') setLocalRefreshTick((t) => t + 1);
-          else setRemoteRefreshTick((t) => t + 1);
-          setTransferBanner(`Transferred "${current.entry.name}" → ${dstDir}`);
-          window.setTimeout(() => setTransferBanner(''), 3000);
-        } catch (err) {
-          setTransferBanner(`Transfer failed: ${(err as Error).message}`);
-          window.setTimeout(() => setTransferBanner(''), 4500);
-        }
-      })();
+      void runTransferRef
+        .current({
+          srcSessionId: srcSess,
+          srcPath: current.entry.path,
+          srcName: current.entry.name,
+          dstSessionId: dstSess,
+          dstDir,
+          targetSide,
+        })
+        .catch(() => {
+          // Error is shown in the transfer progress bar
+        });
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
@@ -1129,6 +1313,133 @@ export function SftpCommanderModal({
         </div>
       </div>
 
+      {activeTransfer && (
+        <div
+          data-sftp-transfer-progress="true"
+          className={`border-b px-4 py-2.5 transition-colors ${
+            activeTransfer.status === 'error'
+              ? 'border-rose-500/35 bg-rose-950/35'
+              : activeTransfer.status === 'done'
+              ? 'border-emerald-500/35 bg-emerald-950/30'
+              : activeTransfer.status === 'cancelled'
+              ? 'border-amber-500/35 bg-amber-950/30'
+              : 'border-cyan-500/35 bg-slate-900/95'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              {activeTransfer.status === 'running' ? (
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-cyan-400" />
+              ) : activeTransfer.status === 'done' ? (
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              ) : (
+                <AlertCircle
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    activeTransfer.status === 'cancelled' ? 'text-amber-400' : 'text-rose-400'
+                  }`}
+                />
+              )}
+              <span className="truncate font-semibold text-white" title={activeTransfer.name}>
+                {activeTransfer.status === 'done'
+                  ? `Copied "${activeTransfer.name}"`
+                  : activeTransfer.status === 'cancelled'
+                  ? `Cancelled "${activeTransfer.name}"`
+                  : activeTransfer.status === 'error'
+                  ? `Failed "${activeTransfer.name}"`
+                  : `Copying "${activeTransfer.name}"`}
+              </span>
+              <span className="hidden sm:inline truncate text-[11px] text-slate-400">
+                {activeTransfer.srcLabel} → {activeTransfer.dstLabel}:{activeTransfer.dstDir}
+              </span>
+              {activeTransfer.filesTotal > 1 && (
+                <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                  {activeTransfer.filesDone}/{activeTransfer.filesTotal} files
+                  {activeTransfer.status === 'running' && activeTransfer.currentFile
+                    ? ` · ${activeTransfer.currentFile}`
+                    : ''}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-3 shrink-0 font-mono text-[11px]">
+              {activeTransfer.status === 'error' ? (
+                <span className="max-w-[320px] truncate text-rose-300" title={activeTransfer.error}>
+                  {activeTransfer.error}
+                </span>
+              ) : (
+                <>
+                  <span className="text-slate-200">
+                    {formatBytes(activeTransfer.sent)}
+                    {' / '}
+                    {activeTransfer.total > 0
+                      ? formatBytes(activeTransfer.total)
+                      : activeTransfer.status === 'done'
+                      ? formatBytes(activeTransfer.sent)
+                      : 'Calculating...'}
+                  </span>
+                  <span
+                    className={`font-bold ${
+                      activeTransfer.status === 'done'
+                        ? 'text-emerald-300'
+                        : activeTransfer.status === 'cancelled'
+                        ? 'text-amber-300'
+                        : 'text-cyan-300'
+                    }`}
+                  >
+                    {activeTransfer.percent.toFixed(1)}%
+                  </span>
+                  {activeTransfer.status === 'running' && activeTransfer.speedBps > 0 && (
+                    <span className="hidden md:inline text-slate-400">
+                      {formatBytes(activeTransfer.speedBps)}/s
+                      {activeTransfer.etaSec !== null ? ` · ${formatEta(activeTransfer.etaSec)}` : ''}
+                    </span>
+                  )}
+                </>
+              )}
+
+              {activeTransfer.status === 'running' ? (
+                <button
+                  type="button"
+                  onClick={() => transferAbortRef.current?.abort()}
+                  className="rounded border border-rose-500/45 bg-rose-500/15 px-2 py-0.5 font-sans text-[11px] font-medium text-rose-200 transition-colors hover:bg-rose-500/25 hover:text-white"
+                >
+                  Cancel
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setActiveTransfer(null)}
+                  className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                  title="Dismiss"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-800/90">
+            <div
+              className={`h-full rounded-full transition-[width] duration-150 ease-out ${
+                activeTransfer.status === 'error'
+                  ? 'bg-rose-500'
+                  : activeTransfer.status === 'done'
+                  ? 'bg-emerald-400'
+                  : activeTransfer.status === 'cancelled'
+                  ? 'bg-amber-400'
+                  : 'bg-gradient-to-r from-cyan-400 via-sky-400 to-indigo-400'
+              }`}
+              style={{
+                width: `${Math.max(
+                  activeTransfer.status === 'running' && activeTransfer.percent < 2 ? 2 : activeTransfer.percent,
+                  0
+                )}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+
       {transferBanner && (
         <div className="border-b border-cyan-500/30 bg-cyan-500/15 px-4 py-1.5 text-xs font-medium text-cyan-200">
           {transferBanner}
@@ -1173,6 +1484,7 @@ export function SftpCommanderModal({
             if (targetSide === 'remote') setRemoteRefreshTick((t) => t + 1);
             else setLocalRefreshTick((t) => t + 1);
           }}
+          onRunTransfer={runTransfer}
           onOpenEditor={(sessId, entry) => void handleOpenEditor(sessId, entry)}
           refreshSignal={localRefreshTick}
         />
@@ -1202,6 +1514,7 @@ export function SftpCommanderModal({
             if (targetSide === 'local') setLocalRefreshTick((t) => t + 1);
             else setRemoteRefreshTick((t) => t + 1);
           }}
+          onRunTransfer={runTransfer}
           onOpenEditor={(sessId, entry) => void handleOpenEditor(sessId, entry)}
           refreshSignal={remoteRefreshTick}
         />

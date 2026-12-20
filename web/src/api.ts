@@ -1,3 +1,12 @@
+export interface SftpTransferProgress {
+  file_name: string;
+  sent: number;
+  total: number;
+  percent: number;
+  files_done: number;
+  files_total: number;
+}
+
 import type {StorageConfig, StorageConfigPayload, AuditEvent, TmuxSessionsResponse } from "./types";
 import type {
   CredentialMeta,
@@ -457,6 +466,99 @@ export const api = {
     });
     if (!res.ok) throw new Error(await res.text());
     return res.json();
+  },
+
+  async sftpTransferWithProgress(
+    srcSessionId: string,
+    srcPath: string,
+    dstSessionId: string,
+    dstDir: string,
+    onProgress: (p: SftpTransferProgress) => void,
+    signal?: AbortSignal
+  ): Promise<{ transferred: string }> {
+    const res = await fetch("/api/sftp/transfer-stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        src_session_id: srcSessionId,
+        src_path: srcPath,
+        dst_session_id: dstSessionId,
+        dst_dir: dstDir,
+      }),
+      signal,
+    });
+    if (!res.ok) {
+      throw new Error((await res.text()) || `Transfer failed (${res.status})`);
+    }
+    if (!res.body) {
+      return this.sftpTransfer(srcSessionId, srcPath, dstSessionId, dstDir);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let transferred = "";
+
+    const handleLine = (rawLine: string) => {
+      const line = rawLine.trim();
+      if (!line) return;
+      const evt = JSON.parse(line) as {
+        type: "progress" | "done" | "error";
+        file_name?: string;
+        sent?: number;
+        total?: number;
+        percent?: number;
+        files_done?: number;
+        files_total?: number;
+        transferred?: string;
+        error?: string;
+      };
+      if (evt.type === "progress") {
+        onProgress({
+          file_name: evt.file_name || "",
+          sent: evt.sent || 0,
+          total: evt.total || 0,
+          percent: evt.percent || 0,
+          files_done: evt.files_done || 0,
+          files_total: evt.files_total || 0,
+        });
+      } else if (evt.type === "done") {
+        transferred = evt.transferred || "";
+        onProgress({
+          file_name: evt.file_name || "",
+          sent: evt.sent || 0,
+          total: evt.total || 0,
+          percent: 100,
+          files_done: evt.files_total || 1,
+          files_total: evt.files_total || 1,
+        });
+      } else if (evt.type === "error") {
+        throw new Error(evt.error || "Transfer failed");
+      }
+    };
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let nlIdx = buffer.indexOf("\n");
+        while (nlIdx !== -1) {
+          const line = buffer.slice(0, nlIdx);
+          buffer = buffer.slice(nlIdx + 1);
+          handleLine(line);
+          nlIdx = buffer.indexOf("\n");
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        handleLine(buffer);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    return { transferred };
   },
 
   async sftpCalcDirSize(sessionId: string, targetPath: string): Promise<{ path: string; size: number }> {
