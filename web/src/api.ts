@@ -273,6 +273,20 @@ export const api = {
     request<{ supported: boolean; fullscreen: boolean }>('/api/window/fullscreen', {
       method: 'POST',
     }),
+  getWindowInfo: () =>
+    request<{
+      desktop: boolean;
+      platform: string;
+      frameless: boolean;
+      maximized: boolean;
+      fullscreen: boolean;
+    }>('/api/window/info'),
+  minimizeWindow: () =>
+    request<{ ok: boolean }>('/api/window/minimize', { method: 'POST' }),
+  toggleMaximizeWindow: () =>
+    request<{ ok: boolean; maximized: boolean }>('/api/window/maximize', { method: 'POST' }),
+  closeWindow: () =>
+    request<{ ok: boolean }>('/api/window/close', { method: 'POST' }),
   openExternalURL: (url: string) =>
     request<{ ok: boolean }>('/api/system/open-url', {
       method: 'POST',

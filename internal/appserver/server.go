@@ -47,6 +47,12 @@ type Config struct {
 	WriteClipboard   func(string) error
 	ToggleFullscreen func() bool
 	IsFullscreen     func() bool
+	WindowPlatform   string
+	WindowFrameless  bool
+	MinimizeWindow   func()
+	ToggleMaximize   func() bool
+	IsMaximized      func() bool
+	CloseWindow      func()
 }
 
 type Instance struct {
@@ -880,6 +886,49 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 		writeJSON(w, http.StatusOK, map[string]any{"supported": true, "fullscreen": fsState})
 	})
 
+	mux.HandleFunc("GET /api/window/info", func(w http.ResponseWriter, r *http.Request) {
+		isMax := false
+		if cfg.IsMaximized != nil {
+			isMax = cfg.IsMaximized()
+		}
+		isFs := false
+		if cfg.IsFullscreen != nil {
+			isFs = cfg.IsFullscreen()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"desktop":    cfg.WindowPlatform != "",
+			"platform":   cfg.WindowPlatform,
+			"frameless":  cfg.WindowFrameless,
+			"maximized":  isMax,
+			"fullscreen": isFs,
+		})
+	})
+
+	mux.HandleFunc("POST /api/window/minimize", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.MinimizeWindow != nil {
+			cfg.MinimizeWindow()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/window/maximize", func(w http.ResponseWriter, r *http.Request) {
+		maximized := false
+		if cfg.ToggleMaximize != nil {
+			maximized = cfg.ToggleMaximize()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "maximized": maximized})
+	})
+
+	mux.HandleFunc("POST /api/window/close", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.CloseWindow != nil {
+			go func() {
+				time.Sleep(25 * time.Millisecond)
+				cfg.CloseWindow()
+			}()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
 	mux.HandleFunc("POST /api/system/open-url", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			URL string `json:"url"`
@@ -1628,7 +1677,7 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 
 	// --- Activity & Connection Audit Log ---
 
-	const currentAppVersion = "0.8.26.1"
+	const currentAppVersion = "0.8.27"
 	initPreferenceRoutes(mux, prefsStore)
 	initRecordingRoutes(mux, recStore, prefsStore)
 	initUpdateRoutes(mux, currentAppVersion)

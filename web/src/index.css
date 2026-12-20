@@ -456,3 +456,20 @@ html, body, #root {
   animation: nedshell-glass-icon-sweep 0.72s cubic-bezier(0.22, 1, 0.36, 1) 1;
 }
 
+
+/* Option A: Wails desktop window drag regions */
+.nedshell-titlebar-drag {
+  --wails-draggable: drag;
+  -webkit-app-region: drag;
+}
+
+.nedshell-titlebar-nodrag,
+.nedshell-titlebar-drag button,
+.nedshell-titlebar-drag input,
+.nedshell-titlebar-drag select,
+.nedshell-titlebar-drag a,
+.nedshell-titlebar-drag [role="button"],
+.nedshell-titlebar-drag [draggable="true"] {
+  --wails-draggable: no-drag;
+  -webkit-app-region: no-drag;
+}

@@ -568,6 +568,65 @@ export default function App() {
   const [dragOverToolbarId, setDragOverToolbarId] = useState<ToolbarItemId | null>(null);
   const [hoveredRailServer, setHoveredRailServer] = useState<{ session: Session; top: number } | null>(null);
   const [showToolsMenu, setShowToolsMenu] = useState(false);
+  const [toolsSearch, setToolsSearch] = useState('');
+  const [toolsActiveIdx, setToolsActiveIdx] = useState(0);
+  const toolsSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const [windowInfo, setWindowInfo] = useState<{
+    desktop: boolean;
+    platform: string;
+    frameless: boolean;
+    maximized: boolean;
+  }>(() => {
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+    const isMac = /Macintosh|Mac OS X/i.test(ua);
+    const hasWailsRuntime =
+      typeof window !== 'undefined' &&
+      Boolean((window as unknown as Record<string, unknown>).runtime || (window as unknown as Record<string, unknown>).go);
+    return {
+      desktop: hasWailsRuntime,
+      platform: isMac ? 'darwin' : '',
+      frameless: false,
+      maximized: false,
+    };
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getWindowInfo()
+      .then((info) => {
+        if (cancelled) return;
+        setWindowInfo({
+          desktop: Boolean(info.desktop),
+          platform: info.platform || '',
+          frameless: Boolean(info.frameless),
+          maximized: Boolean(info.maximized),
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (showToolsMenu) {
+      setToolsSearch('');
+      setToolsActiveIdx(0);
+      requestAnimationFrame(() => {
+        toolsSearchInputRef.current?.focus();
+      });
+    }
+  }, [showToolsMenu]);
+
+  const handleToggleMaximizeWindow = async () => {
+    try {
+      const res = await api.toggleMaximizeWindow();
+      setWindowInfo((prev) => ({ ...prev, maximized: Boolean(res.maximized) }));
+    } catch {
+      // ignore outside desktop runtime
+    }
+  };
 
   const [fsHideTopBar, setFsHideTopBar] = useState<boolean>(() =>
     loadBoolStorage(FS_HIDE_TOPBAR_KEY, false)
@@ -3607,7 +3666,1297 @@ export default function App() {
   }
 
   return (
-    <div className="relative flex h-screen w-screen overflow-hidden nedshell-canvas-bg text-slate-200">
+    <div className="relative flex flex-col h-screen w-screen overflow-hidden nedshell-canvas-bg text-slate-200">
+        {/* Always-visible compact tab strip when Top Bar is hidden in Fullscreen (hover reveals full top bar) */}
+        {isFullscreen && fsHideTopBar && (
+          <div
+            onMouseEnter={handleFsTopBarEnter}
+            onMouseMove={handleFsTopBarEnter}
+            className="flex h-7 shrink-0 items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/95 px-2 select-none"
+          >
+            <div className="flex flex-1 items-center gap-1 overflow-x-auto min-w-0">
+              {tabs.map((t) => {
+                const focused = t.tabId === activeTabId;
+                const inSplit = isSplit && visiblePaneIds.includes(t.tabId);
+                const isRec = !!recordingByTab[t.tabId]?.isRecording;
+                const tabAlert = tabAlerts[t.tabId];
+                const label = t.customTitle || t.session.name;
+                return (
+                  <button
+                    key={t.tabId}
+                    type="button"
+                    onClick={() => selectTab(t.tabId)}
+                    className={`flex max-w-[190px] items-center gap-1.5 rounded px-2 py-0.5 text-[11px] transition-colors shrink-0 ${
+                      focused
+                        ? 'bg-indigo-500/25 text-white ring-1 ring-indigo-500/50 font-medium'
+                        : inSplit
+                        ? 'bg-slate-800/80 text-slate-200'
+                        : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
+                    }`}
+                    title={label}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                        isRec
+                          ? 'bg-rose-400 animate-pulse'
+                          : tabAlert
+                          ? 'bg-amber-400 animate-pulse'
+                          : focused
+                          ? 'bg-cyan-400'
+                          : 'bg-slate-600'
+                      }`}
+                    />
+                    <span className="truncate">{label}</span>
+                  </button>
+                );
+              })}
+              {tabs.length === 0 && (
+                <span className="px-1.5 text-[11px] text-slate-500">Home Dashboard</span>
+              )}
+            </div>
+            <span className="shrink-0 text-[10px] text-slate-500">
+              Hover top for toolbar
+            </span>
+          </div>
+        )}
+        <header
+          onMouseEnter={isFullscreen && fsHideTopBar ? handleFsTopBarEnter : undefined}
+          onMouseLeave={isFullscreen && fsHideTopBar ? handleFsTopBarLeave : undefined}
+          onDoubleClick={(e) => {
+            if (windowInfo.frameless && e.target === e.currentTarget) {
+              void handleToggleMaximizeWindow();
+            }
+          }}
+          className={
+            isFullscreen && fsHideTopBar
+              ? `nedshell-titlebar-drag absolute inset-x-0 top-0 z-50 flex h-10 shrink-0 items-center justify-between border-b border-slate-700/90 bg-slate-900 shadow-2xl shadow-black px-2 gap-2 transition-all duration-150 ${
+                  fsTopBarHovered || showToolsMenu || Boolean(tabContextMenu)
+                    ? 'translate-y-0 opacity-100 pointer-events-auto'
+                    : '-translate-y-full opacity-0 pointer-events-none'
+                }`
+              : `nedshell-titlebar-drag relative z-40 flex h-10 shrink-0 items-center justify-between border-b border-slate-800 bg-slate-950/90 gap-2 ${
+                  windowInfo.desktop && windowInfo.platform === 'darwin' && !isFullscreen
+                    ? 'pl-[78px] pr-2'
+                    : 'px-2'
+                }`
+          }
+          >
+          {/* Left: Sidebar reveal button + Draggable Single-Line Tabs */}
+          <div className="flex flex-1 items-center gap-1.5 min-w-0">
+            {status.authenticated && status.unlocked && (
+              <button
+                type="button"
+                onClick={() => updateSidebarOpen(!sidebarOpen)}
+                onMouseEnter={() => {
+                  if (!sidebarPinned) updateSidebarOpen(true);
+                }}
+                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                  sidebarOpen
+                    ? 'border-indigo-500/50 bg-indigo-500/20 text-indigo-300'
+                    : 'border-slate-700/80 bg-slate-800/70 text-slate-300 hover:border-indigo-500/50 hover:text-white'
+                }`}
+                title={
+                  sidebarPinned
+                    ? 'Show Session Manager (${shortcuts.toggleSidebar.label})'
+                    : 'Open Session Manager (Auto-hide mode)'
+                }
+              >
+                <PanelLeft className="h-3.5 w-3.5" />
+              </button>
+            )}
+
+            <div className="flex flex-1 items-center gap-1 overflow-hidden min-w-0 py-0.5">
+              {tabs.map((t, idx) => {
+                const focused = t.tabId === activeTabId;
+                const inSplit = isSplit && visiblePaneIds.includes(t.tabId);
+                const isRec = !!recordingByTab[t.tabId]?.isRecording;
+                const tabAlert = tabAlerts[t.tabId];
+                const label = t.customTitle || t.session.name;
+                const tabTheme = resolveSessionTabTheme(t.session);
+                const isDropTarget = dragOverTabId === t.tabId && draggedTabId !== t.tabId;
+
+                return (
+                  <div
+                    key={t.tabId}
+                    draggable
+                    onDragStart={(e) => {
+                      setDraggedTabId(t.tabId);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', t.tabId);
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dragOverTabId !== t.tabId) {
+                        setDragOverTabId(t.tabId);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverTabId === t.tabId) {
+                        setDragOverTabId(null);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const srcId = draggedTabId || e.dataTransfer.getData('text/plain');
+                      if (srcId) reorderTabs(srcId, t.tabId);
+                      setDraggedTabId(null);
+                      setDragOverTabId(null);
+                    }}
+                    onDragEnd={() => {
+                      setDraggedTabId(null);
+                      setDragOverTabId(null);
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setShowToolsMenu(false);
+                      setRenamingTabId(null);
+                      setRenameDraft(label);
+                      const clampedX = Math.min(e.clientX, window.innerWidth - 220);
+                      const clampedY = Math.min(e.clientY, window.innerHeight - 280);
+                      setTabContextMenu({ tabId: t.tabId, x: clampedX, y: clampedY });
+                    }}
+                    onClick={() => selectTab(t.tabId)}
+                    title={
+                      tabAlert
+                        ? `${label} — Alert: ${tabAlert.detail}`
+                        : `${label} (${t.session.username}@${t.session.host}) — Right-click for tab options, drag to reorder`
+                    }
+                    className={`flex min-w-[68px] max-w-[190px] flex-1 basis-0 items-center gap-1.5 overflow-hidden rounded-md px-2 py-1 text-xs cursor-pointer border transition-colors select-none ${isDropTarget ? 'border-l-2 border-l-cyan-400' : ''} ${
+                      draggedTabId === t.tabId ? 'opacity-50' : ''
+                    } ${
+                      broadcastMode
+                        ? broadcastTargetIds.includes(t.tabId)
+                          ? 'border-amber-500/60 bg-amber-500/15 text-amber-100'
+                          : focused
+                          ? 'border-slate-600/80 bg-slate-900/70 text-slate-400 opacity-75'
+                          : 'border-slate-800/70 bg-slate-950/40 text-slate-500 opacity-60 hover:opacity-80'
+                        : focused
+                        ? tabTheme
+                          ? tabTheme.tabFocusedClass
+                          : 'border-indigo-500/50 bg-slate-800 text-white'
+                        : tabAlert
+                        ? 'border-amber-500/60 bg-amber-500/10 text-amber-100'
+                        : tabTheme
+                        ? tabTheme.tabUnfocusedClass
+                        : inSplit
+                        ? 'border-cyan-500/30 bg-slate-800/60 text-slate-200'
+                        : 'border-transparent text-slate-400 hover:bg-slate-800/40 hover:text-slate-200'
+                    }`}
+                  >
+                    {altHeld && idx < 9 ? (
+                      <kbd className="inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded border border-indigo-400/60 bg-indigo-500/25 px-1 font-mono text-[10px] font-bold text-indigo-200">
+                        {idx === 8 && tabs.length > 9 ? '9' : idx + 1}
+                      </kbd>
+                    ) : (
+                      <TerminalIcon
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          broadcastMode
+                            ? broadcastTargetIds.includes(t.tabId)
+                              ? 'text-amber-400'
+                              : 'text-slate-500'
+                            : tabTheme
+                            ? tabTheme.tabIconClass
+                            : focused
+                            ? 'text-emerald-400'
+                            : tabAlert
+                            ? 'text-amber-400'
+                            : inSplit
+                            ? 'text-cyan-400'
+                            : 'text-slate-500'
+                        }`}
+                      />
+                    )}
+                    <span className="min-w-0 flex-1 truncate font-medium">{label}</span>
+                    {tabAlert && (
+                      <span
+                        className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0 font-mono text-[9px] font-bold animate-pulse ${
+                          tabAlert.kind === 'pattern'
+                            ? 'bg-rose-500/30 text-rose-200 border border-rose-500/50'
+                            : 'bg-amber-500/30 text-amber-200 border border-amber-500/50'
+                        }`}
+                      >
+                        <Bell className="h-2.5 w-2.5" />
+                        {tabAlert.count}
+                      </span>
+                    )}
+                    {isRec && (
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full bg-rose-500 animate-pulse"
+                        title="Recording active"
+                      />
+                    )}
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        closeTab(t.tabId);
+                      }}
+                      className="ml-0.5 shrink-0 text-slate-500 hover:text-white"
+                      title="Close Tab"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                );
+              })}
+
+              {/* Tabby-style New Localhost (+), Home Dashboard, and Command Palette buttons */}
+              <div className="flex shrink-0 items-center gap-0.5 pl-0.5">
+                <button
+                  type="button"
+                  onClick={() => openHostTerminal(false)}
+                  className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800/80 hover:text-white transition-colors"
+                  title={`New Localhost Tab (${shortcuts.newTab.label})`}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowHomeOverlay((v) => (tabs.length === 0 ? true : !v))}
+                  className={`flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
+                    tabs.length === 0 || showHomeOverlay
+                      ? 'bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-500/40'
+                      : 'text-slate-400 hover:bg-slate-800/80 hover:text-white'
+                  }`}
+                  title="Home Dashboard"
+                >
+                  <Home className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPalette(true)}
+                  className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800/80 hover:text-indigo-300 transition-colors"
+                  title={`Command Palette & Quick Connect (${shortcuts.commandPalette.label})`}
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.75"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="h-3.5 w-3.5"
+                    aria-hidden="true"
+                  >
+                    <rect x="6" y="3" width="15" height="14" rx="2.5" />
+                    <path d="M6 7.5h15" />
+                    <circle cx="9" cy="5.25" r="0.65" fill="currentColor" stroke="none" />
+                    <circle cx="11.5" cy="5.25" r="0.65" fill="currentColor" stroke="none" />
+                    <path d="M3 8v10.5A2.5 2.5 0 0 0 5.5 21H17" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Right: Pinned Toolbar Items + Active State Auto-Pills + 3-Line Menu */}
+          <div className="nedshell-toolbar-glass flex items-center gap-1.5 shrink-0">
+
+            {(() => {
+              const orderedToolbarIds: ToolbarItemId[] = [...pinnedItems];
+              if (activeTab && tabs.length >= 2 && broadcastMode && !orderedToolbarIds.includes('broadcast')) {
+                orderedToolbarIds.push('broadcast');
+              }
+              if (
+                activeTab &&
+                (activeRec?.isRecording || activeRec?.hasRecording) &&
+                !orderedToolbarIds.includes('recording')
+              ) {
+                orderedToolbarIds.push('recording');
+              }
+
+              const renderToolbarNode = (id: ToolbarItemId): React.ReactNode => {
+                switch (id) {
+                  case 'layout':
+                    if (!activeTab) return null;
+                    return (
+                      <div
+                        className="flex items-center rounded-md border border-slate-700 bg-slate-800/60 p-0.5 shrink-0"
+                        title="Terminal Split Layout (drag to reorder)"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => changeLayoutMode('single')}
+                          className={`rounded px-1.5 py-0.5 ${
+                            layoutMode === 'single'
+                              ? 'bg-indigo-600 text-white'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                          title="Single Pane"
+                        >
+                          <Square className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => changeLayoutMode('cols')}
+                          className={`rounded px-1.5 py-0.5 ${
+                            layoutMode === 'cols'
+                              ? 'bg-indigo-600 text-white'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                          title="Split Side-by-Side (Columns)"
+                        >
+                          <Columns className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => changeLayoutMode('rows')}
+                          className={`rounded px-1.5 py-0.5 ${
+                            layoutMode === 'rows'
+                              ? 'bg-indigo-600 text-white'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                          title="Split Stacked (Rows)"
+                        >
+                          <Rows className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => changeLayoutMode('grid')}
+                          className={`rounded px-1.5 py-0.5 ${
+                            layoutMode === 'grid'
+                              ? 'bg-indigo-600 text-white'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                          title="Cluster Grid (Unlimited Tiled Panes)"
+                        >
+                          <LayoutGrid className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    );
+                  case 'theme':
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setShowAppearanceModal(true)}
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                          showAppearanceModal
+                            ? 'border-indigo-500 bg-indigo-600/25 text-white'
+                            : 'border-slate-700 bg-slate-800/70 text-slate-300 hover:border-indigo-500/50 hover:text-white'
+                        }`}
+                        title={toolbarLocked ? 'Terminal Themes, Font & Cursor Settings' : 'Terminal Themes, Font & Cursor Settings (drag to reorder)'}
+                        aria-label="Themes"
+                      >
+                        <Palette className="h-3.5 w-3.5" />
+                      </button>
+                    );
+                  case 'shortcuts':
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowToolsMenu(false);
+                          setTabContextMenu(null);
+                          setShowShortcutsModal((v) => !v);
+                        }}
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                          showShortcutsModal
+                            ? 'border-indigo-500 bg-indigo-600/25 text-white'
+                            : 'border-slate-700 bg-slate-800/70 text-slate-300 hover:border-indigo-500/50 hover:text-white'
+                        }`}
+                        title={`Keyboard Shortcuts (${shortcuts.shortcutsModal.label}) — drag to reorder`}
+                        aria-label="Keyboard Shortcuts"
+                      >
+                        <Keyboard className="h-3.5 w-3.5" />
+                      </button>
+                    );
+                  case 'fullscreen':
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => void toggleAppFullscreen()}
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                          isFullscreen
+                            ? 'border-cyan-500 bg-cyan-500/20 text-cyan-200'
+                            : 'border-slate-700 bg-slate-800/70 text-slate-300 hover:border-indigo-500/50 hover:text-white'
+                        }`}
+                        title={`${isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'} (${shortcuts.toggleFullscreen.label})`}
+                        aria-label="Toggle Fullscreen"
+                      >
+                        {isFullscreen ? (
+                          <Minimize2 className="h-3.5 w-3.5" />
+                        ) : (
+                          <Maximize2 className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    );
+                  case 'snippets':
+                    if (!activeTab) return null;
+                    return (
+                      <button
+                        type="button"
+                        data-drawer-toggle="true"
+                        onClick={() => setRightDrawer((d) => (d === 'snippets' ? 'none' : 'snippets'))}
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                          rightDrawer === 'snippets'
+                            ? 'border-indigo-500 bg-indigo-600/25 text-white'
+                            : 'border-slate-700 bg-slate-800/70 text-slate-300 hover:border-indigo-500/50 hover:text-white'
+                        }`}
+                        title={toolbarLocked ? 'Command Snippets' : 'Command Snippets (drag to reorder)'}
+                        aria-label="Command Snippets"
+                      >
+                        <Code2 className="h-3.5 w-3.5" />
+                      </button>
+                    );
+                  case 'sftp':
+                    if (!activeTab || isLocalhostTab) return null;
+                    return (
+                      <button
+                        type="button"
+                        data-drawer-toggle="true"
+                        onClick={() => setRightDrawer((d) => (d === 'sftp' ? 'none' : 'sftp'))}
+                        className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
+                          rightDrawer === 'sftp'
+                            ? 'border-indigo-500 bg-indigo-500/20 text-indigo-300'
+                            : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:text-white'
+                        }`}
+                        title="SFTP File Browser & Editor (drag to reorder)"
+                      >
+                        <HardDrive className="h-3.5 w-3.5" /> SFTP
+                      </button>
+                    );
+                  case 'broadcast':
+                    if (!activeTab || tabs.length < 2) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setBroadcastMode((v) => !v)}
+                        className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
+                          broadcastMode
+                            ? 'border-amber-500 bg-amber-500/20 text-amber-300'
+                            : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:text-white'
+                        }`}
+                        title="Send keystrokes and snippets to all open tabs simultaneously"
+                      >
+                        <Radio className="h-3.5 w-3.5" />
+                        {broadcastMode ? `Broadcast (${broadcastTargetIds.length})` : 'Broadcast'}
+                      </button>
+                    );
+                  case 'recording':
+                    if (!activeTab) return null;
+                    return renderRecordingControls();
+                  case 'replay':
+                    return (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setReplayModal({
+                            castData:
+                              activeTab && activeRec?.hasRecording
+                                ? tabRefs.current[activeTab.tabId]?.getCastData() ?? null
+                                : null,
+                            title: activeTab ? activeTabTitle : 'Session Replay',
+                          })
+                        }
+                        className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/60 px-2.5 py-1 text-xs text-slate-300 hover:text-white whitespace-nowrap"
+                        title="Open Session Replay Player (.cast)"
+                      >
+                        <Play className="h-3.5 w-3.5 text-cyan-400" /> Replay
+                      </button>
+                    );
+                  case 'stats':
+                    return (
+                      <button
+                        type="button"
+                        onClick={toggleTelemetry}
+                        className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
+                          telemetryEnabled
+                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:text-white'
+                            : 'border-slate-700 bg-slate-800/60 text-slate-400 hover:text-white'
+                        }`}
+                        title="Toggle Live Host Health Footer Bar"
+                      >
+                        <Activity className="h-3.5 w-3.5" /> Stats
+                      </button>
+                    );
+                  case 'alerts':
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setShowAlertModal(true)}
+                        className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
+                          alertSettings.enabled
+                            ? 'border-amber-500/40 bg-amber-500/15 text-amber-300 hover:text-white'
+                            : 'border-slate-700 bg-slate-800/60 text-slate-400 hover:text-white'
+                        }`}
+                        title="Configure Background Tab Output Alerts & Bell"
+                      >
+                        <Bell className="h-3.5 w-3.5" /> Alerts
+                      </button>
+                    );
+                  case 'audit':
+                    return (
+                      <button
+                        type="button"
+                        data-drawer-toggle="true"
+                        onClick={() => setRightDrawer((d) => (d === 'audit' ? 'none' : 'audit'))}
+                        className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
+                          rightDrawer === 'audit'
+                            ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
+                            : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:text-white'
+                        }`}
+                        title="Open Activity & Connection Audit Log"
+                      >
+                        <ScrollText className="h-3.5 w-3.5 text-emerald-400" /> Audit
+                      </button>
+                    );
+                  case 'tunnels':
+                    return (
+                      <button
+                        type="button"
+                        data-drawer-toggle="true"
+                        onClick={() => setRightDrawer((d) => (d === 'tunnels' ? 'none' : 'tunnels'))}
+                        className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
+                          rightDrawer === 'tunnels'
+                            ? 'border-cyan-500 bg-cyan-500/20 text-cyan-300'
+                            : activeTunnelCount > 0
+                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:text-white'
+                            : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        <ArrowLeftRight className="h-3.5 w-3.5" />
+                        {activeTunnelCount > 0 ? `Tunnels (${activeTunnelCount})` : 'Tunnels'}
+                      </button>
+                    );
+                  case 'topology':
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setShowTopologyModal(true)}
+                        className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
+                          showTopologyModal
+                            ? 'border-indigo-500 bg-indigo-500/20 text-indigo-200'
+                            : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:border-indigo-500/50 hover:text-white'
+                        }`}
+                        title="Open Interactive Bastion & Tunnel Topology Map"
+                      >
+                        <Network className="h-3.5 w-3.5 text-indigo-400" />
+                        Topology
+                      </button>
+                    );
+                  case 'clipboard-history':
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setShowClipboardHistory(true)}
+                        className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/60 px-2.5 py-1 text-xs text-slate-300 hover:text-white whitespace-nowrap"
+                        title={`Clipboard History (${shortcuts.clipboardHistory.label})`}
+                      >
+                        <ClipboardList className="h-3.5 w-3.5 text-cyan-400" />
+                        Clipboard
+                      </button>
+                    );
+                  case 'find':
+                    if (!activeTab) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => tabRefs.current[activeTab.tabId]?.openSearch()}
+                        className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/60 px-2.5 py-1 text-xs text-slate-300 hover:text-white whitespace-nowrap"
+                        title="Search Terminal Buffer (Ctrl+Shift+F)"
+                      >
+                        <Search className="h-3.5 w-3.5" /> Find
+                      </button>
+                    );
+                  default:
+                    return null;
+                }
+              };
+
+              return orderedToolbarIds.map((id) => {
+                const node = renderToolbarNode(id);
+                if (!node) return null;
+                const canDrag = !toolbarLocked && pinnedItems.includes(id);
+                const isDragging = draggedToolbarId === id;
+                const isOver = dragOverToolbarId === id && draggedToolbarId !== null && draggedToolbarId !== id;
+                return (
+                  <div
+                    key={id}
+                    draggable={canDrag}
+                    onDragStart={(e) => {
+                      if (!canDrag) return;
+                      setDraggedToolbarId(id);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', id);
+                    }}
+                    onDragOver={(e) => {
+                      if (!canDrag || !draggedToolbarId || draggedToolbarId === id) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dragOverToolbarId !== id) setDragOverToolbarId(id);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverToolbarId === id) setDragOverToolbarId(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const sourceId = (draggedToolbarId || e.dataTransfer.getData('text/plain')) as ToolbarItemId;
+                      setDraggedToolbarId(null);
+                      setDragOverToolbarId(null);
+                      if (!sourceId || sourceId === id) return;
+                      setPinnedItems((prev) => {
+                        const fromIdx = prev.indexOf(sourceId);
+                        const toIdx = prev.indexOf(id);
+                        if (fromIdx === -1 || toIdx === -1) return prev;
+                        const next = [...prev];
+                        next.splice(fromIdx, 1);
+                        next.splice(toIdx, 0, sourceId);
+                        try {
+                          localStorage.setItem(PINNED_TOOLBAR_KEY, JSON.stringify(next));
+                        } catch {
+                          // Ignore storage quota errors
+                        }
+                        void api.savePreferences({ ui_state: { pinned_toolbar_items: next } }).catch(() => {});
+                        return next;
+                      });
+                    }}
+                    onDragEnd={() => {
+                      setDraggedToolbarId(null);
+                      setDragOverToolbarId(null);
+                    }}
+                    className={`flex items-center rounded-md transition-all ${
+                      canDrag ? 'cursor-grab active:cursor-grabbing' : ''
+                    } ${isDragging ? 'opacity-40' : ''} ${
+                      isOver ? 'ring-2 ring-indigo-400/80 ring-offset-1 ring-offset-slate-900' : ''
+                    }`}
+                  >
+                    {node}
+                  </div>
+                );
+              });
+            })()}
+
+            <button
+              ref={toolsBtnRef} data-drawer-toggle="true"
+              type="button"
+              onClick={() => {
+                setTabContextMenu(null);
+                setShowToolsMenu((v) => !v);
+              }}
+              className={`relative flex h-7 w-8 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                showToolsMenu
+                  ? 'border-indigo-500 bg-indigo-600/25 text-white'
+                  : 'border-slate-700 bg-slate-800/70 text-slate-300 hover:border-indigo-500/50 hover:text-white'
+              }`}
+              title="Workspace Tools & Customize Top Bar"
+              aria-label="Workspace Tools Menu"
+            >
+              <Menu className="h-4 w-4" />
+              {menuHasActiveBadge && (
+                <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-slate-900" />
+              )}
+            </button>
+
+              {windowInfo.frameless && (
+                <div
+                  data-window-controls="true"
+                  className="nedshell-titlebar-nodrag ml-1 flex items-center gap-0.5 border-l border-slate-800 pl-1.5 shrink-0"
+                >
+                  <button
+                    type="button"
+                    onClick={() => void api.minimizeWindow().catch(() => {})}
+                    className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-800 hover:text-white"
+                    title="Minimize"
+                    aria-label="Minimize Window"
+                  >
+                    <svg className="h-3 w-3" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5">
+                      <path d="M2 6h8" strokeLinecap="round" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleMaximizeWindow()}
+                    className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-800 hover:text-white"
+                    title={windowInfo.maximized ? 'Restore' : 'Maximize'}
+                    aria-label={windowInfo.maximized ? 'Restore Window' : 'Maximize Window'}
+                  >
+                    {windowInfo.maximized ? (
+                      <svg className="h-3 w-3" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3">
+                        <rect x="2" y="4" width="6" height="6" rx="1" />
+                        <path d="M4.5 4V2.8A.8.8 0 0 1 5.3 2h3.9a.8.8 0 0 1 .8.8v3.9a.8.8 0 0 1-.8.8H8" />
+                      </svg>
+                    ) : (
+                      <svg className="h-3 w-3" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3">
+                        <rect x="2.25" y="2.25" width="7.5" height="7.5" rx="1.2" />
+                      </svg>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void api.closeWindow().catch(() => {})}
+                    className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-rose-500/85 hover:text-white"
+                    title="Close"
+                    aria-label="Close Window"
+                  >
+                    <svg className="h-3 w-3" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5">
+                      <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" strokeLinecap="round" />
+                    </svg>
+                  </button>
+                </div>
+              )}
+          </div>
+
+          {/* Spotlight + Pins Workspace Tools Popover */}
+            {showToolsMenu && (() => {
+              const allItems = menuSections.flatMap((section) =>
+                section.items.map((item) => ({ ...item, category: section.title }))
+              );
+              const query = toolsSearch.trim().toLowerCase();
+              const filteredItems = query
+                ? allItems.filter(
+                    (item) =>
+                      item.label.toLowerCase().includes(query) ||
+                      item.subtitle.toLowerCase().includes(query) ||
+                      item.category.toLowerCase().includes(query) ||
+                      item.id.toLowerCase().includes(query)
+                  )
+                : allItems;
+              const safeIdx =
+                filteredItems.length > 0
+                  ? Math.min(Math.max(toolsActiveIdx, 0), filteredItems.length - 1)
+                  : -1;
+              const pinnedQuickItems = pinnedItems
+                .map((id) => allItems.find((item) => item.id === id))
+                .filter((item): item is (typeof allItems)[number] => Boolean(item));
+              const showSplitBar =
+                !query ||
+                'split pane layout single cols rows grid'.includes(query) ||
+                query.includes('split') ||
+                query.includes('layout') ||
+                query.includes('grid');
+              const splitOptions: Array<{ mode: LayoutMode; label: string }> = [
+                { mode: 'single', label: 'Single' },
+                { mode: 'cols', label: '2 Cols' },
+                { mode: 'rows', label: '2 Rows' },
+                { mode: 'grid', label: '2×2 Grid' },
+              ];
+
+              const shortLabel = (label: string) =>
+                label
+                  .replace('SSH Port Forwarding & SOCKS5', 'Tunnels')
+                  .replace('Bastion & Tunnel Topology Map', 'Topology')
+                  .replace('SFTP File Browser & Editor', 'SFTP')
+                  .replace('Activity & Connection Audit Log', 'Audit Log')
+                  .replace('Find in Terminal Buffer', 'Find')
+                  .replace('Host Telemetry Footer', 'Telemetry')
+                  .replace('Split Pane Layout', 'Split')
+                  .replace('Command Snippets', 'Snippets')
+                  .replace('Clipboard History', 'Clipboard')
+                  .replace('Session Replay Player (.cast)', 'Replay')
+                  .replace('Record Terminal Session', 'Record')
+                  .replace('Stop Session Recording', 'Stop Rec')
+                  .replace('Broadcast Input', 'Broadcast');
+
+              const renderRow = (item: (typeof allItems)[number], flatIndex: number, showCategory: boolean) => {
+                const pinned = isPinned(item.id);
+                const selected = flatIndex === safeIdx;
+                return (
+                  <div
+                    key={item.id}
+                    onMouseEnter={() => setToolsActiveIdx(flatIndex)}
+                    className={`group/tool flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition-colors ${
+                      item.disabled
+                        ? 'opacity-45'
+                        : selected
+                        ? 'bg-indigo-500/20 ring-1 ring-indigo-500/45'
+                        : item.active
+                        ? 'bg-indigo-500/10 hover:bg-indigo-500/15'
+                        : 'hover:bg-slate-800/80'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      disabled={item.disabled}
+                      onClick={item.onTrigger}
+                      className="flex flex-1 items-center gap-2.5 text-left min-w-0 disabled:cursor-not-allowed"
+                    >
+                      <span
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${
+                          item.active
+                            ? 'border-indigo-500/40 bg-indigo-500/15'
+                            : 'border-slate-800 bg-slate-950/80'
+                        }`}
+                      >
+                        {item.icon}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-medium text-slate-100 truncate">
+                            {item.label}
+                          </span>
+                          {item.badge && (
+                            <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-300">
+                              {item.badge}
+                            </span>
+                          )}
+                          {showCategory && (
+                            <span className="shrink-0 rounded bg-slate-800/90 px-1.5 py-0.5 text-[9px] text-slate-400">
+                              {item.category.split(' ')[0]}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-slate-400 truncate">
+                          {item.subtitle}
+                        </div>
+                      </div>
+                    </button>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {selected && !item.disabled && (
+                        <span className="hidden sm:inline-flex items-center rounded border border-indigo-400/40 bg-indigo-500/20 px-1 py-0.5 font-mono text-[9px] text-indigo-200">
+                          ↵
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          togglePinnedItem(item.id);
+                        }}
+                        className={`shrink-0 rounded-md p-1.5 transition-colors ${
+                          pinned
+                            ? 'bg-amber-500/15 text-amber-400 hover:bg-amber-500/25'
+                            : 'text-slate-500 hover:bg-slate-800 hover:text-amber-300'
+                        }`}
+                        title={pinned ? 'Unpin from top bar' : 'Pin to top bar'}
+                        aria-label={pinned ? `Unpin ${item.label}` : `Pin ${item.label}`}
+                      >
+                        <Star className={`h-3.5 w-3.5 ${pinned ? 'fill-amber-400 text-amber-400' : ''}`} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              };
+
+              return (
+                <div
+                  ref={toolsMenuRef}
+                  className="nedshell-titlebar-nodrag absolute right-2 top-11 z-[70] w-[390px] max-w-[calc(100vw-1rem)] max-h-[calc(100vh-3.5rem)] flex flex-col rounded-xl border border-slate-700/90 bg-slate-900/98 shadow-2xl shadow-black/85 backdrop-blur-md overflow-hidden"
+                >
+                  {/* Spotlight Search Input */}
+                  <div className="flex items-center gap-2 border-b border-slate-800/90 bg-slate-950/90 px-3 py-2.5">
+                    <Search className="h-4 w-4 shrink-0 text-indigo-400" />
+                    <input
+                      ref={toolsSearchInputRef}
+                      type="text"
+                      value={toolsSearch}
+                      onChange={(e) => {
+                        setToolsSearch(e.target.value);
+                        setToolsActiveIdx(0);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          if (filteredItems.length > 0) {
+                            setToolsActiveIdx((idx) => (idx + 1) % filteredItems.length);
+                          }
+                        } else if (e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          if (filteredItems.length > 0) {
+                            setToolsActiveIdx((idx) => (idx - 1 + filteredItems.length) % filteredItems.length);
+                          }
+                        } else if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const target = safeIdx >= 0 ? filteredItems[safeIdx] : null;
+                          if (target && !target.disabled) {
+                            target.onTrigger();
+                          }
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          if (toolsSearch) {
+                            setToolsSearch('');
+                            setToolsActiveIdx(0);
+                          } else {
+                            setShowToolsMenu(false);
+                          }
+                        }
+                      }}
+                      placeholder="Search tools, panels, layout..."
+                      className="flex-1 bg-transparent text-xs text-white placeholder-slate-500 focus:outline-none"
+                    />
+                    {toolsSearch && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolsSearch('');
+                          setToolsActiveIdx(0);
+                          toolsSearchInputRef.current?.focus();
+                        }}
+                        className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                        title="Clear search"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    <kbd className="rounded border border-slate-700/90 bg-slate-900 px-1.5 py-0.5 font-mono text-[9px] text-slate-400">
+                      ESC
+                    </kbd>
+                  </div>
+
+                  {/* Live Pinned Quick Bar */}
+                  <div className="border-b border-slate-800/80 bg-slate-950/60 px-3 py-2">
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                          Pinned to Top Bar ({pinnedQuickItems.length})
+                        </span>
+                      </div>
+                      <div className="flex items-center rounded-md border border-slate-800 bg-slate-900/90 p-0.5">
+                        <button
+                          type="button"
+                          onClick={toggleToolbarLock}
+                          className={`flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                            toolbarLocked
+                              ? 'bg-amber-500/20 text-amber-300'
+                              : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                          }`}
+                          title={toolbarLocked ? 'Unlock top bar drag & reorder' : 'Lock top bar icon order'}
+                        >
+                          {toolbarLocked ? <Lock className="h-2.5 w-2.5" /> : <Unlock className="h-2.5 w-2.5" />}
+                          <span>{toolbarLocked ? 'Locked' : 'Lock'}</span>
+                        </button>
+                        <div className="mx-0.5 h-3 w-px bg-slate-800" />
+                        <button
+                          type="button"
+                          onClick={resetPinnedItems}
+                          className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-slate-400 transition-colors hover:bg-slate-800 hover:text-white"
+                          title="Reset pinned icons and order to default"
+                        >
+                          <RotateCcw className="h-2.5 w-2.5" />
+                          <span>Reset</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {pinnedQuickItems.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {pinnedQuickItems.map((item) => (
+                          <div
+                            key={item.id}
+                            className={`group/chip inline-flex items-center rounded-lg border text-[11px] transition-colors ${
+                              item.active
+                                ? 'border-indigo-500/50 bg-indigo-500/15 text-indigo-100'
+                                : 'border-slate-700/80 bg-slate-900/90 text-slate-200 hover:border-slate-600 hover:bg-slate-800'
+                            } ${item.disabled ? 'opacity-45' : ''}`}
+                          >
+                            <button
+                              type="button"
+                              disabled={item.disabled}
+                              onClick={item.onTrigger}
+                              className="flex items-center gap-1.5 pl-2 pr-1 py-1 disabled:cursor-not-allowed"
+                            >
+                              <span className="scale-90">{item.icon}</span>
+                              <span className="font-medium">{shortLabel(item.label)}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => togglePinnedItem(item.id)}
+                              className="pr-1.5 pl-0.5 py-1 text-slate-500 hover:text-rose-300"
+                              title={`Unpin ${item.label}`}
+                            >
+                              <X className="h-2.5 w-2.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-slate-500">
+                        Click ★ on any tool below to pin it to the top bar.
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Direct 1-Click Split Layout Bar */}
+                  {showSplitBar && (
+                    <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/35 px-3 py-2">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                        Split
+                      </span>
+                      <div className="flex flex-1 items-center justify-end gap-1">
+                        {splitOptions.map((opt) => (
+                          <button
+                            key={opt.mode}
+                            type="button"
+                            disabled={!activeTab}
+                            onClick={() => {
+                              changeLayoutMode(opt.mode);
+                              setShowToolsMenu(false);
+                            }}
+                            className={`rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                              layoutMode === opt.mode
+                                ? 'border-indigo-500/70 bg-indigo-500/25 text-indigo-100'
+                                : 'border-slate-800 bg-slate-900/90 text-slate-300 hover:border-slate-700 hover:text-white'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Searchable Tool List */}
+                  <div className="flex-1 overflow-y-auto p-2 space-y-2">
+                    {filteredItems.length === 0 ? (
+                      <div className="py-6 text-center text-xs text-slate-500">
+                        No tools matching "{toolsSearch}"
+                      </div>
+                    ) : query ? (
+                      <div className="space-y-0.5">
+                        {filteredItems.map((item, idx) => renderRow(item, idx, true))}
+                      </div>
+                    ) : (
+                      (() => {
+                        let cursor = 0;
+                        return menuSections.map((section) => (
+                          <div key={section.title}>
+                            <div className="px-2 pb-1 pt-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                              {section.title}
+                            </div>
+                            <div className="space-y-0.5">
+                              {section.items.map((item) => {
+                                const idx = cursor++;
+                                return renderRow({ ...item, category: section.title }, idx, false);
+                              })}
+                            </div>
+                          </div>
+                        ));
+                      })()
+                    )}
+                  </div>
+
+                  {/* Compact Footer: Fullscreen + Startup + Keyboard Hints */}
+                  <div className="border-t border-slate-800/90 bg-slate-950/90 px-3 py-2 space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={toggleFsHideTopBar}
+                          title="Hide top tab & toolbar panel while in Fullscreen (hover top edge to reveal)"
+                          className={`flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                            fsHideTopBar
+                              ? 'border-cyan-500/50 bg-cyan-500/20 text-cyan-200'
+                              : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          <PanelTop className="h-3 w-3" />
+                          <span>FS Top</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={toggleFsHideSidebar}
+                          title="Hide left sidebar & rail while in Fullscreen"
+                          className={`flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                            fsHideSidebar
+                              ? 'border-indigo-500/50 bg-indigo-500/20 text-indigo-200'
+                              : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          <PanelLeft className="h-3 w-3" />
+                          <span>FS Left</span>
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={toggleRestoreTabsOnStartup}
+                        title="Automatically reopen your last open tabs and split layout when NedShell launches"
+                        className={`rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                          restoreTabsOnStartup
+                            ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-200'
+                            : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        Restore Tabs: {restoreTabsOnStartup ? 'On' : 'Off'}
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between text-[10px] text-slate-500">
+                      <span>↑↓ navigate · ↵ run · ★ pin to top bar</span>
+                      <span>{filteredItems.length} tools</span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+          </header>
+
+        {/* Right-Click Tab Context Menu */}
+        {tabContextMenu && contextTab && (
+          <div
+            ref={tabMenuRef}
+            style={{ left: tabContextMenu.x, top: tabContextMenu.y }}
+            className="fixed z-50 w-56 rounded-xl border border-slate-700/90 bg-slate-900/98 p-1.5 text-xs shadow-2xl shadow-black/80 backdrop-blur-md"
+          >
+            {renamingTabId === contextTab.tabId ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  applyTabRename(contextTab.tabId, renameDraft);
+                }}
+                className="p-1 space-y-1.5"
+              >
+                <input
+                  autoFocus
+                  value={renameDraft}
+                  onChange={(e) => setRenameDraft(e.target.value)}
+                  placeholder={contextTab.session.name}
+                  className="w-full rounded-md border border-indigo-500 bg-slate-950 px-2 py-1 text-xs text-white focus:outline-none"
+                />
+                <div className="flex justify-end gap-1">
+                  <button
+                    type="button"
+                    onClick={() => applyTabRename(contextTab.tabId, '')}
+                    className="rounded px-2 py-0.5 text-[11px] text-slate-400 hover:text-white"
+                  >
+                    Reset
+                  </button>
+                  <button
+                    type="submit"
+                    className="rounded bg-indigo-600 px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-indigo-500"
+                  >
+                    Save
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRenamingTabId(contextTab.tabId);
+                    setRenameDraft(contextTab.customTitle || contextTab.session.name);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800"
+                >
+                  <Edit2 className="h-3.5 w-3.5 text-indigo-400" />
+                  <span>Rename Tab</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    openSessionTab(contextTab.session);
+                    setTabContextMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800"
+                >
+                  <Copy className="h-3.5 w-3.5 text-cyan-400" />
+                  <span>Duplicate Tab</span>
+                </button>
+
+                {contextTab.session.id !== '__host__' &&
+                  contextTab.session.id !== '__local__' &&
+                  contextTab.session.type !== 'local' &&
+                  contextTab.session.protocol !== 'vnc' &&
+                  contextTab.session.protocol !== 'rdp' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTabId(contextTab.tabId);
+                        clearTabAlert(contextTab.tabId);
+                        setRightDrawer('sftp');
+                        setTabContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800"
+                    >
+                      <HardDrive className="h-3.5 w-3.5 text-sky-400" />
+                      <span>Open SFTP Browser</span>
+                    </button>
+                  )}
+
+                {broadcastMode &&
+                  contextTab.session.protocol !== 'vnc' &&
+                  contextTab.session.protocol !== 'rdp' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        toggleTabBroadcastMute(contextTab.tabId);
+                        setTabContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800"
+                    >
+                      <Radio
+                        className={`h-3.5 w-3.5 ${
+                          mutedBroadcastTabIds.includes(contextTab.tabId)
+                            ? 'text-amber-400'
+                            : 'text-slate-400'
+                        }`}
+                      />
+                      <span>
+                        {mutedBroadcastTabIds.includes(contextTab.tabId)
+                          ? 'Unmute Broadcast'
+                          : 'Mute Broadcast'}
+                      </span>
+                    </button>
+                  )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    tabRefs.current[contextTab.tabId]?.reconnect();
+                    setTabContextMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800"
+                >
+                  <RefreshCw className="h-3.5 w-3.5 text-emerald-400" />
+                  <span>Reconnect Session</span>
+                </button>
+
+                {tabs.length >= 2 && (
+                  <button
+                    type="button"
+                    onClick={() => splitSideBySideWithTab(contextTab.tabId)}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800"
+                  >
+                    <Columns className="h-3.5 w-3.5 text-indigo-400" />
+                    <span>Split Side-by-Side</span>
+                  </button>
+                )}
+
+                <div className="my-1 border-t border-slate-800" />
+
+                <button
+                  type="button"
+                  disabled={tabs.length <= 1}
+                  onClick={() => {
+                    closeOtherTabs(contextTab.tabId);
+                    setTabContextMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+                >
+                  <span>Close Other Tabs</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={contextTabIdx === -1 || contextTabIdx >= tabs.length - 1}
+                  onClick={() => {
+                    closeTabsToRight(contextTab.tabId);
+                    setTabContextMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+                >
+                  <span>Close Tabs to the Right</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    closeTab(contextTab.tabId);
+                    setTabContextMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-300 hover:bg-rose-500/15"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>Close Tab</span>
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+
+      <div className="relative flex flex-1 min-h-0 overflow-hidden">
       {/* Gemini-style slim left rail when Session Manager is collapsed */}
       {!(isFullscreen && fsHideSidebar) && !sidebarOpen && status.authenticated && status.unlocked && (() => {
         const connectedIds = new Set(tabs.map((t) => t.session.id));
@@ -3888,7 +5237,7 @@ export default function App() {
         <div
           onMouseEnter={handleFsSidebarEnter}
           onMouseMove={handleFsSidebarEnter}
-          className={`fixed left-0 bottom-0 z-40 w-3 group ${fsHideTopBar ? 'top-7' : 'top-0'}`}
+          className="absolute left-0 inset-y-0 z-40 w-3 group"
           title="Hover left edge to reveal Session Manager"
         >
           <div className="h-full w-[2px] bg-transparent transition-colors group-hover:bg-cyan-400/70" />
@@ -3903,7 +5252,7 @@ export default function App() {
           onMouseLeave={isFullscreen && fsHideSidebar ? handleFsSidebarLeave : undefined}
           className={
             isFullscreen && fsHideSidebar
-              ? 'fixed inset-y-0 left-0 z-50 flex bg-slate-900 shadow-2xl shadow-black'
+              ? 'absolute inset-y-0 left-0 z-50 flex bg-slate-900 shadow-2xl shadow-black'
               : 'contents'
           }
         >
@@ -3929,7 +5278,7 @@ export default function App() {
               ? 'relative flex h-full shrink-0 flex-col border-r border-slate-700 bg-slate-900 shadow-2xl shadow-black'
               : sidebarPinned
               ? 'relative flex shrink-0 flex-col border-r border-slate-800 bg-slate-900'
-              : 'fixed inset-y-0 left-0 z-40 flex flex-col border-r border-slate-700 bg-slate-900 shadow-2xl shadow-black'
+              : 'absolute inset-y-0 left-0 z-40 flex flex-col border-r border-slate-700 bg-slate-900 shadow-2xl shadow-black'
           }
         >
           <div className="border-b border-slate-800 bg-slate-900 px-4 pt-3.5 pb-2.5">
@@ -5182,1026 +6531,6 @@ export default function App() {
       )}
 
       <main className="relative flex flex-1 flex-col min-w-0">
-        {/* Always-visible compact tab strip when Top Bar is hidden in Fullscreen (hover reveals full top bar) */}
-        {isFullscreen && fsHideTopBar && (
-          <div
-            onMouseEnter={handleFsTopBarEnter}
-            onMouseMove={handleFsTopBarEnter}
-            className="flex h-7 shrink-0 items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/95 px-2 select-none"
-          >
-            <div className="flex flex-1 items-center gap-1 overflow-x-auto min-w-0">
-              {tabs.map((t) => {
-                const focused = t.tabId === activeTabId;
-                const inSplit = isSplit && visiblePaneIds.includes(t.tabId);
-                const isRec = !!recordingByTab[t.tabId]?.isRecording;
-                const tabAlert = tabAlerts[t.tabId];
-                const label = t.customTitle || t.session.name;
-                return (
-                  <button
-                    key={t.tabId}
-                    type="button"
-                    onClick={() => selectTab(t.tabId)}
-                    className={`flex max-w-[190px] items-center gap-1.5 rounded px-2 py-0.5 text-[11px] transition-colors shrink-0 ${
-                      focused
-                        ? 'bg-indigo-500/25 text-white ring-1 ring-indigo-500/50 font-medium'
-                        : inSplit
-                        ? 'bg-slate-800/80 text-slate-200'
-                        : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
-                    }`}
-                    title={label}
-                  >
-                    <span
-                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                        isRec
-                          ? 'bg-rose-400 animate-pulse'
-                          : tabAlert
-                          ? 'bg-amber-400 animate-pulse'
-                          : focused
-                          ? 'bg-cyan-400'
-                          : 'bg-slate-600'
-                      }`}
-                    />
-                    <span className="truncate">{label}</span>
-                  </button>
-                );
-              })}
-              {tabs.length === 0 && (
-                <span className="px-1.5 text-[11px] text-slate-500">Home Dashboard</span>
-              )}
-            </div>
-            <span className="shrink-0 text-[10px] text-slate-500">
-              Hover top for toolbar
-            </span>
-          </div>
-        )}
-        <header
-          onMouseEnter={isFullscreen && fsHideTopBar ? handleFsTopBarEnter : undefined}
-          onMouseLeave={isFullscreen && fsHideTopBar ? handleFsTopBarLeave : undefined}
-          className={
-            isFullscreen && fsHideTopBar
-              ? `absolute inset-x-0 top-0 z-50 flex h-10 items-center justify-between border-b border-slate-700/90 bg-slate-900 shadow-2xl shadow-black px-2 gap-2 transition-all duration-150 ${
-                  fsTopBarHovered || showToolsMenu || Boolean(tabContextMenu)
-                    ? 'translate-y-0 opacity-100 pointer-events-auto'
-                    : '-translate-y-full opacity-0 pointer-events-none'
-                }`
-              : 'relative flex h-10 items-center justify-between border-b border-slate-800 bg-slate-900/40 px-2 gap-2'
-          }
-        >
-          {/* Left: Sidebar reveal button + Draggable Single-Line Tabs */}
-          <div className="flex flex-1 items-center gap-1.5 min-w-0">
-            {sidebarOpen && !sidebarPinned && (
-              <button
-                type="button"
-                onClick={() => updateSidebarOpen(!sidebarOpen)}
-                onMouseEnter={() => {
-                  if (!sidebarPinned) updateSidebarOpen(true);
-                }}
-                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors ${
-                  sidebarOpen
-                    ? 'border-indigo-500/50 bg-indigo-500/20 text-indigo-300'
-                    : 'border-slate-700/80 bg-slate-800/70 text-slate-300 hover:border-indigo-500/50 hover:text-white'
-                }`}
-                title={
-                  sidebarPinned
-                    ? 'Show Session Manager (${shortcuts.toggleSidebar.label})'
-                    : 'Open Session Manager (Auto-hide mode)'
-                }
-              >
-                <PanelLeft className="h-3.5 w-3.5" />
-              </button>
-            )}
-
-            <div className="flex flex-1 items-center gap-1 overflow-hidden min-w-0 py-0.5">
-              {tabs.map((t, idx) => {
-                const focused = t.tabId === activeTabId;
-                const inSplit = isSplit && visiblePaneIds.includes(t.tabId);
-                const isRec = !!recordingByTab[t.tabId]?.isRecording;
-                const tabAlert = tabAlerts[t.tabId];
-                const label = t.customTitle || t.session.name;
-                const tabTheme = resolveSessionTabTheme(t.session);
-                const isDropTarget = dragOverTabId === t.tabId && draggedTabId !== t.tabId;
-
-                return (
-                  <div
-                    key={t.tabId}
-                    draggable
-                    onDragStart={(e) => {
-                      setDraggedTabId(t.tabId);
-                      e.dataTransfer.effectAllowed = 'move';
-                      e.dataTransfer.setData('text/plain', t.tabId);
-                    }}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = 'move';
-                      if (dragOverTabId !== t.tabId) {
-                        setDragOverTabId(t.tabId);
-                      }
-                    }}
-                    onDragLeave={() => {
-                      if (dragOverTabId === t.tabId) {
-                        setDragOverTabId(null);
-                      }
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      const srcId = draggedTabId || e.dataTransfer.getData('text/plain');
-                      if (srcId) reorderTabs(srcId, t.tabId);
-                      setDraggedTabId(null);
-                      setDragOverTabId(null);
-                    }}
-                    onDragEnd={() => {
-                      setDraggedTabId(null);
-                      setDragOverTabId(null);
-                    }}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      setShowToolsMenu(false);
-                      setRenamingTabId(null);
-                      setRenameDraft(label);
-                      const clampedX = Math.min(e.clientX, window.innerWidth - 220);
-                      const clampedY = Math.min(e.clientY, window.innerHeight - 280);
-                      setTabContextMenu({ tabId: t.tabId, x: clampedX, y: clampedY });
-                    }}
-                    onClick={() => selectTab(t.tabId)}
-                    title={
-                      tabAlert
-                        ? `${label} — Alert: ${tabAlert.detail}`
-                        : `${label} (${t.session.username}@${t.session.host}) — Right-click for tab options, drag to reorder`
-                    }
-                    className={`flex min-w-[68px] max-w-[190px] flex-1 basis-0 items-center gap-1.5 overflow-hidden rounded-md px-2 py-1 text-xs cursor-pointer border transition-colors select-none ${isDropTarget ? 'border-l-2 border-l-cyan-400' : ''} ${
-                      draggedTabId === t.tabId ? 'opacity-50' : ''
-                    } ${
-                      broadcastMode
-                        ? broadcastTargetIds.includes(t.tabId)
-                          ? 'border-amber-500/60 bg-amber-500/15 text-amber-100'
-                          : focused
-                          ? 'border-slate-600/80 bg-slate-900/70 text-slate-400 opacity-75'
-                          : 'border-slate-800/70 bg-slate-950/40 text-slate-500 opacity-60 hover:opacity-80'
-                        : focused
-                        ? tabTheme
-                          ? tabTheme.tabFocusedClass
-                          : 'border-indigo-500/50 bg-slate-800 text-white'
-                        : tabAlert
-                        ? 'border-amber-500/60 bg-amber-500/10 text-amber-100'
-                        : tabTheme
-                        ? tabTheme.tabUnfocusedClass
-                        : inSplit
-                        ? 'border-cyan-500/30 bg-slate-800/60 text-slate-200'
-                        : 'border-transparent text-slate-400 hover:bg-slate-800/40 hover:text-slate-200'
-                    }`}
-                  >
-                    {altHeld && idx < 9 ? (
-                      <kbd className="inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded border border-indigo-400/60 bg-indigo-500/25 px-1 font-mono text-[10px] font-bold text-indigo-200">
-                        {idx === 8 && tabs.length > 9 ? '9' : idx + 1}
-                      </kbd>
-                    ) : (
-                      <TerminalIcon
-                        className={`h-3.5 w-3.5 shrink-0 ${
-                          broadcastMode
-                            ? broadcastTargetIds.includes(t.tabId)
-                              ? 'text-amber-400'
-                              : 'text-slate-500'
-                            : tabTheme
-                            ? tabTheme.tabIconClass
-                            : focused
-                            ? 'text-emerald-400'
-                            : tabAlert
-                            ? 'text-amber-400'
-                            : inSplit
-                            ? 'text-cyan-400'
-                            : 'text-slate-500'
-                        }`}
-                      />
-                    )}
-                    <span className="min-w-0 flex-1 truncate font-medium">{label}</span>
-                    {tabAlert && (
-                      <span
-                        className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0 font-mono text-[9px] font-bold animate-pulse ${
-                          tabAlert.kind === 'pattern'
-                            ? 'bg-rose-500/30 text-rose-200 border border-rose-500/50'
-                            : 'bg-amber-500/30 text-amber-200 border border-amber-500/50'
-                        }`}
-                      >
-                        <Bell className="h-2.5 w-2.5" />
-                        {tabAlert.count}
-                      </span>
-                    )}
-                    {isRec && (
-                      <span
-                        className="h-2 w-2 shrink-0 rounded-full bg-rose-500 animate-pulse"
-                        title="Recording active"
-                      />
-                    )}
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        closeTab(t.tabId);
-                      }}
-                      className="ml-0.5 shrink-0 text-slate-500 hover:text-white"
-                      title="Close Tab"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </div>
-                );
-              })}
-
-              {/* Tabby-style New Localhost (+), Home Dashboard, and Command Palette buttons */}
-              <div className="flex shrink-0 items-center gap-0.5 pl-0.5">
-                <button
-                  type="button"
-                  onClick={() => openHostTerminal(false)}
-                  className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800/80 hover:text-white transition-colors"
-                  title={`New Localhost Tab (${shortcuts.newTab.label})`}
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowHomeOverlay((v) => (tabs.length === 0 ? true : !v))}
-                  className={`flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
-                    tabs.length === 0 || showHomeOverlay
-                      ? 'bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-500/40'
-                      : 'text-slate-400 hover:bg-slate-800/80 hover:text-white'
-                  }`}
-                  title="Home Dashboard"
-                >
-                  <Home className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowPalette(true)}
-                  className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800/80 hover:text-indigo-300 transition-colors"
-                  title={`Command Palette & Quick Connect (${shortcuts.commandPalette.label})`}
-                >
-                  <svg
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.75"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    className="h-3.5 w-3.5"
-                    aria-hidden="true"
-                  >
-                    <rect x="6" y="3" width="15" height="14" rx="2.5" />
-                    <path d="M6 7.5h15" />
-                    <circle cx="9" cy="5.25" r="0.65" fill="currentColor" stroke="none" />
-                    <circle cx="11.5" cy="5.25" r="0.65" fill="currentColor" stroke="none" />
-                    <path d="M3 8v10.5A2.5 2.5 0 0 0 5.5 21H17" />
-                  </svg>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Right: Pinned Toolbar Items + Active State Auto-Pills + 3-Line Menu */}
-          <div className="nedshell-toolbar-glass flex items-center gap-1.5 shrink-0">
-
-            {(() => {
-              const orderedToolbarIds: ToolbarItemId[] = [...pinnedItems];
-              if (activeTab && tabs.length >= 2 && broadcastMode && !orderedToolbarIds.includes('broadcast')) {
-                orderedToolbarIds.push('broadcast');
-              }
-              if (
-                activeTab &&
-                (activeRec?.isRecording || activeRec?.hasRecording) &&
-                !orderedToolbarIds.includes('recording')
-              ) {
-                orderedToolbarIds.push('recording');
-              }
-
-              const renderToolbarNode = (id: ToolbarItemId): React.ReactNode => {
-                switch (id) {
-                  case 'layout':
-                    if (!activeTab) return null;
-                    return (
-                      <div
-                        className="flex items-center rounded-md border border-slate-700 bg-slate-800/60 p-0.5 shrink-0"
-                        title="Terminal Split Layout (drag to reorder)"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => changeLayoutMode('single')}
-                          className={`rounded px-1.5 py-0.5 ${
-                            layoutMode === 'single'
-                              ? 'bg-indigo-600 text-white'
-                              : 'text-slate-400 hover:text-white'
-                          }`}
-                          title="Single Pane"
-                        >
-                          <Square className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => changeLayoutMode('cols')}
-                          className={`rounded px-1.5 py-0.5 ${
-                            layoutMode === 'cols'
-                              ? 'bg-indigo-600 text-white'
-                              : 'text-slate-400 hover:text-white'
-                          }`}
-                          title="Split Side-by-Side (Columns)"
-                        >
-                          <Columns className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => changeLayoutMode('rows')}
-                          className={`rounded px-1.5 py-0.5 ${
-                            layoutMode === 'rows'
-                              ? 'bg-indigo-600 text-white'
-                              : 'text-slate-400 hover:text-white'
-                          }`}
-                          title="Split Stacked (Rows)"
-                        >
-                          <Rows className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => changeLayoutMode('grid')}
-                          className={`rounded px-1.5 py-0.5 ${
-                            layoutMode === 'grid'
-                              ? 'bg-indigo-600 text-white'
-                              : 'text-slate-400 hover:text-white'
-                          }`}
-                          title="Cluster Grid (Unlimited Tiled Panes)"
-                        >
-                          <LayoutGrid className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    );
-                  case 'theme':
-                    return (
-                      <button
-                        type="button"
-                        onClick={() => setShowAppearanceModal(true)}
-                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors ${
-                          showAppearanceModal
-                            ? 'border-indigo-500 bg-indigo-600/25 text-white'
-                            : 'border-slate-700 bg-slate-800/70 text-slate-300 hover:border-indigo-500/50 hover:text-white'
-                        }`}
-                        title={toolbarLocked ? 'Terminal Themes, Font & Cursor Settings' : 'Terminal Themes, Font & Cursor Settings (drag to reorder)'}
-                        aria-label="Themes"
-                      >
-                        <Palette className="h-3.5 w-3.5" />
-                      </button>
-                    );
-                  case 'shortcuts':
-                    return (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowToolsMenu(false);
-                          setTabContextMenu(null);
-                          setShowShortcutsModal((v) => !v);
-                        }}
-                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors ${
-                          showShortcutsModal
-                            ? 'border-indigo-500 bg-indigo-600/25 text-white'
-                            : 'border-slate-700 bg-slate-800/70 text-slate-300 hover:border-indigo-500/50 hover:text-white'
-                        }`}
-                        title={`Keyboard Shortcuts (${shortcuts.shortcutsModal.label}) — drag to reorder`}
-                        aria-label="Keyboard Shortcuts"
-                      >
-                        <Keyboard className="h-3.5 w-3.5" />
-                      </button>
-                    );
-                  case 'fullscreen':
-                    return (
-                      <button
-                        type="button"
-                        onClick={() => void toggleAppFullscreen()}
-                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors ${
-                          isFullscreen
-                            ? 'border-cyan-500 bg-cyan-500/20 text-cyan-200'
-                            : 'border-slate-700 bg-slate-800/70 text-slate-300 hover:border-indigo-500/50 hover:text-white'
-                        }`}
-                        title={`${isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'} (${shortcuts.toggleFullscreen.label})`}
-                        aria-label="Toggle Fullscreen"
-                      >
-                        {isFullscreen ? (
-                          <Minimize2 className="h-3.5 w-3.5" />
-                        ) : (
-                          <Maximize2 className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-                    );
-                  case 'snippets':
-                    if (!activeTab) return null;
-                    return (
-                      <button
-                        type="button"
-                        data-drawer-toggle="true"
-                        onClick={() => setRightDrawer((d) => (d === 'snippets' ? 'none' : 'snippets'))}
-                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors ${
-                          rightDrawer === 'snippets'
-                            ? 'border-indigo-500 bg-indigo-600/25 text-white'
-                            : 'border-slate-700 bg-slate-800/70 text-slate-300 hover:border-indigo-500/50 hover:text-white'
-                        }`}
-                        title={toolbarLocked ? 'Command Snippets' : 'Command Snippets (drag to reorder)'}
-                        aria-label="Command Snippets"
-                      >
-                        <Code2 className="h-3.5 w-3.5" />
-                      </button>
-                    );
-                  case 'sftp':
-                    if (!activeTab || isLocalhostTab) return null;
-                    return (
-                      <button
-                        type="button"
-                        data-drawer-toggle="true"
-                        onClick={() => setRightDrawer((d) => (d === 'sftp' ? 'none' : 'sftp'))}
-                        className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
-                          rightDrawer === 'sftp'
-                            ? 'border-indigo-500 bg-indigo-500/20 text-indigo-300'
-                            : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:text-white'
-                        }`}
-                        title="SFTP File Browser & Editor (drag to reorder)"
-                      >
-                        <HardDrive className="h-3.5 w-3.5" /> SFTP
-                      </button>
-                    );
-                  case 'broadcast':
-                    if (!activeTab || tabs.length < 2) return null;
-                    return (
-                      <button
-                        type="button"
-                        onClick={() => setBroadcastMode((v) => !v)}
-                        className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
-                          broadcastMode
-                            ? 'border-amber-500 bg-amber-500/20 text-amber-300'
-                            : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:text-white'
-                        }`}
-                        title="Send keystrokes and snippets to all open tabs simultaneously"
-                      >
-                        <Radio className="h-3.5 w-3.5" />
-                        {broadcastMode ? `Broadcast (${broadcastTargetIds.length})` : 'Broadcast'}
-                      </button>
-                    );
-                  case 'recording':
-                    if (!activeTab) return null;
-                    return renderRecordingControls();
-                  case 'replay':
-                    return (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setReplayModal({
-                            castData:
-                              activeTab && activeRec?.hasRecording
-                                ? tabRefs.current[activeTab.tabId]?.getCastData() ?? null
-                                : null,
-                            title: activeTab ? activeTabTitle : 'Session Replay',
-                          })
-                        }
-                        className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/60 px-2.5 py-1 text-xs text-slate-300 hover:text-white whitespace-nowrap"
-                        title="Open Session Replay Player (.cast)"
-                      >
-                        <Play className="h-3.5 w-3.5 text-cyan-400" /> Replay
-                      </button>
-                    );
-                  case 'stats':
-                    return (
-                      <button
-                        type="button"
-                        onClick={toggleTelemetry}
-                        className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
-                          telemetryEnabled
-                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:text-white'
-                            : 'border-slate-700 bg-slate-800/60 text-slate-400 hover:text-white'
-                        }`}
-                        title="Toggle Live Host Health Footer Bar"
-                      >
-                        <Activity className="h-3.5 w-3.5" /> Stats
-                      </button>
-                    );
-                  case 'alerts':
-                    return (
-                      <button
-                        type="button"
-                        onClick={() => setShowAlertModal(true)}
-                        className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
-                          alertSettings.enabled
-                            ? 'border-amber-500/40 bg-amber-500/15 text-amber-300 hover:text-white'
-                            : 'border-slate-700 bg-slate-800/60 text-slate-400 hover:text-white'
-                        }`}
-                        title="Configure Background Tab Output Alerts & Bell"
-                      >
-                        <Bell className="h-3.5 w-3.5" /> Alerts
-                      </button>
-                    );
-                  case 'audit':
-                    return (
-                      <button
-                        type="button"
-                        data-drawer-toggle="true"
-                        onClick={() => setRightDrawer((d) => (d === 'audit' ? 'none' : 'audit'))}
-                        className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
-                          rightDrawer === 'audit'
-                            ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
-                            : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:text-white'
-                        }`}
-                        title="Open Activity & Connection Audit Log"
-                      >
-                        <ScrollText className="h-3.5 w-3.5 text-emerald-400" /> Audit
-                      </button>
-                    );
-                  case 'tunnels':
-                    return (
-                      <button
-                        type="button"
-                        data-drawer-toggle="true"
-                        onClick={() => setRightDrawer((d) => (d === 'tunnels' ? 'none' : 'tunnels'))}
-                        className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
-                          rightDrawer === 'tunnels'
-                            ? 'border-cyan-500 bg-cyan-500/20 text-cyan-300'
-                            : activeTunnelCount > 0
-                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:text-white'
-                            : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:text-white'
-                        }`}
-                      >
-                        <ArrowLeftRight className="h-3.5 w-3.5" />
-                        {activeTunnelCount > 0 ? `Tunnels (${activeTunnelCount})` : 'Tunnels'}
-                      </button>
-                    );
-                  case 'topology':
-                    return (
-                      <button
-                        type="button"
-                        onClick={() => setShowTopologyModal(true)}
-                        className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs border whitespace-nowrap ${
-                          showTopologyModal
-                            ? 'border-indigo-500 bg-indigo-500/20 text-indigo-200'
-                            : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:border-indigo-500/50 hover:text-white'
-                        }`}
-                        title="Open Interactive Bastion & Tunnel Topology Map"
-                      >
-                        <Network className="h-3.5 w-3.5 text-indigo-400" />
-                        Topology
-                      </button>
-                    );
-                  case 'clipboard-history':
-                    return (
-                      <button
-                        type="button"
-                        onClick={() => setShowClipboardHistory(true)}
-                        className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/60 px-2.5 py-1 text-xs text-slate-300 hover:text-white whitespace-nowrap"
-                        title={`Clipboard History (${shortcuts.clipboardHistory.label})`}
-                      >
-                        <ClipboardList className="h-3.5 w-3.5 text-cyan-400" />
-                        Clipboard
-                      </button>
-                    );
-                  case 'find':
-                    if (!activeTab) return null;
-                    return (
-                      <button
-                        type="button"
-                        onClick={() => tabRefs.current[activeTab.tabId]?.openSearch()}
-                        className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/60 px-2.5 py-1 text-xs text-slate-300 hover:text-white whitespace-nowrap"
-                        title="Search Terminal Buffer (Ctrl+Shift+F)"
-                      >
-                        <Search className="h-3.5 w-3.5" /> Find
-                      </button>
-                    );
-                  default:
-                    return null;
-                }
-              };
-
-              return orderedToolbarIds.map((id) => {
-                const node = renderToolbarNode(id);
-                if (!node) return null;
-                const canDrag = !toolbarLocked && pinnedItems.includes(id);
-                const isDragging = draggedToolbarId === id;
-                const isOver = dragOverToolbarId === id && draggedToolbarId !== null && draggedToolbarId !== id;
-                return (
-                  <div
-                    key={id}
-                    draggable={canDrag}
-                    onDragStart={(e) => {
-                      if (!canDrag) return;
-                      setDraggedToolbarId(id);
-                      e.dataTransfer.effectAllowed = 'move';
-                      e.dataTransfer.setData('text/plain', id);
-                    }}
-                    onDragOver={(e) => {
-                      if (!canDrag || !draggedToolbarId || draggedToolbarId === id) return;
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = 'move';
-                      if (dragOverToolbarId !== id) setDragOverToolbarId(id);
-                    }}
-                    onDragLeave={() => {
-                      if (dragOverToolbarId === id) setDragOverToolbarId(null);
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      const sourceId = (draggedToolbarId || e.dataTransfer.getData('text/plain')) as ToolbarItemId;
-                      setDraggedToolbarId(null);
-                      setDragOverToolbarId(null);
-                      if (!sourceId || sourceId === id) return;
-                      setPinnedItems((prev) => {
-                        const fromIdx = prev.indexOf(sourceId);
-                        const toIdx = prev.indexOf(id);
-                        if (fromIdx === -1 || toIdx === -1) return prev;
-                        const next = [...prev];
-                        next.splice(fromIdx, 1);
-                        next.splice(toIdx, 0, sourceId);
-                        try {
-                          localStorage.setItem(PINNED_TOOLBAR_KEY, JSON.stringify(next));
-                        } catch {
-                          // Ignore storage quota errors
-                        }
-                        void api.savePreferences({ ui_state: { pinned_toolbar_items: next } }).catch(() => {});
-                        return next;
-                      });
-                    }}
-                    onDragEnd={() => {
-                      setDraggedToolbarId(null);
-                      setDragOverToolbarId(null);
-                    }}
-                    className={`flex items-center rounded-md transition-all ${
-                      canDrag ? 'cursor-grab active:cursor-grabbing' : ''
-                    } ${isDragging ? 'opacity-40' : ''} ${
-                      isOver ? 'ring-2 ring-indigo-400/80 ring-offset-1 ring-offset-slate-900' : ''
-                    }`}
-                  >
-                    {node}
-                  </div>
-                );
-              });
-            })()}
-
-            <button
-              ref={toolsBtnRef} data-drawer-toggle="true"
-              type="button"
-              onClick={() => {
-                setTabContextMenu(null);
-                setShowToolsMenu((v) => !v);
-              }}
-              className={`relative flex h-7 w-8 shrink-0 items-center justify-center rounded-md border transition-colors ${
-                showToolsMenu
-                  ? 'border-indigo-500 bg-indigo-600/25 text-white'
-                  : 'border-slate-700 bg-slate-800/70 text-slate-300 hover:border-indigo-500/50 hover:text-white'
-              }`}
-              title="Workspace Tools & Customize Top Bar"
-              aria-label="Workspace Tools Menu"
-            >
-              <Menu className="h-4 w-4" />
-              {menuHasActiveBadge && (
-                <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-slate-900" />
-              )}
-            </button>
-          </div>
-
-          {/* 3-Line Dropdown Popover */}
-          {showToolsMenu && (
-            <div
-              ref={toolsMenuRef}
-              className="absolute right-2 top-11 z-50 w-80 max-h-[calc(100vh-3.5rem)] flex flex-col rounded-xl border border-slate-700/90 bg-slate-900/98 shadow-2xl shadow-black/80 backdrop-blur-md overflow-hidden"
-            >
-              <div className="flex items-center justify-between border-b border-slate-800/90 bg-slate-950/85 px-3.5 py-2.5">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-semibold tracking-tight text-white">Workspace Tools</span>
-                  {toolbarLocked && (
-                    <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-amber-300">
-                      Locked
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center rounded-lg border border-slate-800 bg-slate-900/90 p-0.5 shadow-inner">
-                  <button
-                    type="button"
-                    onClick={toggleToolbarLock}
-                    className={`flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-medium transition-all ${
-                      toolbarLocked
-                        ? 'bg-amber-500/20 text-amber-300 shadow-sm'
-                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                    }`}
-                    title={
-                      toolbarLocked
-                        ? 'Unlock top bar icons so you can drag and reorder them'
-                        : 'Lock top bar icons to prevent accidental dragging'
-                    }
-                  >
-                    {toolbarLocked ? (
-                      <>
-                        <Lock className="h-3 w-3 text-amber-300" /> Locked
-                      </>
-                    ) : (
-                      <>
-                        <Unlock className="h-3 w-3 text-slate-400" /> Lock
-                      </>
-                    )}
-                  </button>
-                  <div className="mx-0.5 h-3.5 w-px bg-slate-800" />
-                  <button
-                    type="button"
-                    onClick={resetPinnedItems}
-                    className="flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-medium text-slate-400 transition-all hover:bg-slate-800 hover:text-slate-100"
-                    title="Reset pinned icons and order to default"
-                  >
-                    <RotateCcw className="h-3 w-3" /> Reset
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/55 px-3.5 py-2">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                  Fullscreen
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={toggleFsHideTopBar}
-                    title="Hide top tab & toolbar panel while in Fullscreen (hover top edge to reveal)"
-                    className={`flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                      fsHideTopBar
-                        ? 'border-cyan-500/50 bg-cyan-500/20 text-cyan-200'
-                        : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    <PanelTop className="h-3 w-3" />
-                    <span>Hide Top</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={toggleFsHideSidebar}
-                    title="Hide left sidebar & rail while in Fullscreen"
-                    className={`flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                      fsHideSidebar
-                        ? 'border-indigo-500/50 bg-indigo-500/20 text-indigo-200'
-                        : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    <PanelLeft className="h-3 w-3" />
-                    <span>Hide Left</span>
-                  </button>
-                </div>
-              </div>
-              <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/45 px-3.5 py-2">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                  On Launch
-                </span>
-                <button
-                  type="button"
-                  onClick={toggleRestoreTabsOnStartup}
-                  title="Automatically reopen your last open tabs and split layout when NedShell launches"
-                  className={`flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                    restoreTabsOnStartup
-                      ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-200'
-                      : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <span>Restore Tabs: {restoreTabsOnStartup ? 'On' : 'Off'}</span>
-                </button>
-              </div>
-              <div className="flex-1 overflow-y-auto divide-y divide-slate-800/80">
-                {menuSections.map((section) => (
-                  <div key={section.title} className="p-2">
-                    <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                      {section.title}
-                    </div>
-                    <div className="space-y-0.5">
-                      {section.items.map((item) => {
-                        const pinned = isPinned(item.id);
-                        return (
-                          <div
-                            key={item.id}
-                            className={`flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition-colors ${
-                              item.disabled
-                                ? 'opacity-50'
-                                : item.active
-                                ? 'bg-indigo-500/10 hover:bg-indigo-500/15'
-                                : 'hover:bg-slate-800/80'
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              disabled={item.disabled}
-                              onClick={item.onTrigger}
-                              className="flex flex-1 items-center gap-2.5 text-left min-w-0 disabled:cursor-not-allowed"
-                            >
-                              <span className="shrink-0">{item.icon}</span>
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="text-xs font-medium text-slate-200 truncate">
-                                    {item.label}
-                                  </span>
-                                  {item.badge && (
-                                    <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.2 font-mono text-[9px] font-semibold text-emerald-300">
-                                      {item.badge}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="text-[10px] text-slate-400 truncate">
-                                  {item.subtitle}
-                                </div>
-                              </div>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => togglePinnedItem(item.id)}
-                              className={`shrink-0 rounded-md p-1.5 transition-colors ${
-                                pinned
-                                  ? 'bg-indigo-500/20 text-indigo-300 hover:bg-indigo-500/30'
-                                  : 'text-slate-500 hover:bg-slate-800 hover:text-slate-200'
-                              }`}
-                              title={pinned ? 'Unpin from top bar' : 'Pin to top bar'}
-                            >
-                              {pinned ? (
-                                <Pin className="h-3.5 w-3.5" />
-                              ) : (
-                                <PinOff className="h-3.5 w-3.5" />
-                              )}
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </header>
-
-        {/* Right-Click Tab Context Menu */}
-        {tabContextMenu && contextTab && (
-          <div
-            ref={tabMenuRef}
-            style={{ left: tabContextMenu.x, top: tabContextMenu.y }}
-            className="fixed z-50 w-56 rounded-xl border border-slate-700/90 bg-slate-900/98 p-1.5 text-xs shadow-2xl shadow-black/80 backdrop-blur-md"
-          >
-            {renamingTabId === contextTab.tabId ? (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  applyTabRename(contextTab.tabId, renameDraft);
-                }}
-                className="p-1 space-y-1.5"
-              >
-                <input
-                  autoFocus
-                  value={renameDraft}
-                  onChange={(e) => setRenameDraft(e.target.value)}
-                  placeholder={contextTab.session.name}
-                  className="w-full rounded-md border border-indigo-500 bg-slate-950 px-2 py-1 text-xs text-white focus:outline-none"
-                />
-                <div className="flex justify-end gap-1">
-                  <button
-                    type="button"
-                    onClick={() => applyTabRename(contextTab.tabId, '')}
-                    className="rounded px-2 py-0.5 text-[11px] text-slate-400 hover:text-white"
-                  >
-                    Reset
-                  </button>
-                  <button
-                    type="submit"
-                    className="rounded bg-indigo-600 px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-indigo-500"
-                  >
-                    Save
-                  </button>
-                </div>
-              </form>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRenamingTabId(contextTab.tabId);
-                    setRenameDraft(contextTab.customTitle || contextTab.session.name);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800"
-                >
-                  <Edit2 className="h-3.5 w-3.5 text-indigo-400" />
-                  <span>Rename Tab</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    openSessionTab(contextTab.session);
-                    setTabContextMenu(null);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800"
-                >
-                  <Copy className="h-3.5 w-3.5 text-cyan-400" />
-                  <span>Duplicate Tab</span>
-                </button>
-
-                {contextTab.session.id !== '__host__' &&
-                  contextTab.session.id !== '__local__' &&
-                  contextTab.session.type !== 'local' &&
-                  contextTab.session.protocol !== 'vnc' &&
-                  contextTab.session.protocol !== 'rdp' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveTabId(contextTab.tabId);
-                        clearTabAlert(contextTab.tabId);
-                        setRightDrawer('sftp');
-                        setTabContextMenu(null);
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800"
-                    >
-                      <HardDrive className="h-3.5 w-3.5 text-sky-400" />
-                      <span>Open SFTP Browser</span>
-                    </button>
-                  )}
-
-                {broadcastMode &&
-                  contextTab.session.protocol !== 'vnc' &&
-                  contextTab.session.protocol !== 'rdp' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        toggleTabBroadcastMute(contextTab.tabId);
-                        setTabContextMenu(null);
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800"
-                    >
-                      <Radio
-                        className={`h-3.5 w-3.5 ${
-                          mutedBroadcastTabIds.includes(contextTab.tabId)
-                            ? 'text-amber-400'
-                            : 'text-slate-400'
-                        }`}
-                      />
-                      <span>
-                        {mutedBroadcastTabIds.includes(contextTab.tabId)
-                          ? 'Unmute Broadcast'
-                          : 'Mute Broadcast'}
-                      </span>
-                    </button>
-                  )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    tabRefs.current[contextTab.tabId]?.reconnect();
-                    setTabContextMenu(null);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800"
-                >
-                  <RefreshCw className="h-3.5 w-3.5 text-emerald-400" />
-                  <span>Reconnect Session</span>
-                </button>
-
-                {tabs.length >= 2 && (
-                  <button
-                    type="button"
-                    onClick={() => splitSideBySideWithTab(contextTab.tabId)}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800"
-                  >
-                    <Columns className="h-3.5 w-3.5 text-indigo-400" />
-                    <span>Split Side-by-Side</span>
-                  </button>
-                )}
-
-                <div className="my-1 border-t border-slate-800" />
-
-                <button
-                  type="button"
-                  disabled={tabs.length <= 1}
-                  onClick={() => {
-                    closeOtherTabs(contextTab.tabId);
-                    setTabContextMenu(null);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-slate-300 hover:bg-slate-800 disabled:opacity-40"
-                >
-                  <span>Close Other Tabs</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={contextTabIdx === -1 || contextTabIdx >= tabs.length - 1}
-                  onClick={() => {
-                    closeTabsToRight(contextTab.tabId);
-                    setTabContextMenu(null);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-slate-300 hover:bg-slate-800 disabled:opacity-40"
-                >
-                  <span>Close Tabs to the Right</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    closeTab(contextTab.tabId);
-                    setTabContextMenu(null);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-300 hover:bg-rose-500/15"
-                >
-                  <X className="h-3.5 w-3.5" />
-                  <span>Close Tab</span>
-                </button>
-              </>
-            )}
-          </div>
-        )}
-
         <div className="flex flex-1 min-h-0">
           <div
             ref={workspaceRef}
@@ -7164,6 +7493,7 @@ export default function App() {
           )}
         </div>
       </main>
+      </div>
 
       {pendingSnippetVars && (
         <SnippetVariablesModal
@@ -7531,7 +7861,7 @@ export default function App() {
 
       {showAboutModal && (
         <AboutModal
-          version="0.8.26.1"
+          version="0.8.27"
           onUpdateBadgeChange={(hasUpd) => setUpdateBadgeCount(hasUpd ? 1 : 0)}
           onClose={() => setShowAboutModal(false)}
         />

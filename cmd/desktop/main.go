@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	stdruntime "runtime"
 	"strings"
 	"time"
 
@@ -82,6 +83,9 @@ func main() {
 	}
 
 	dataDir := resolveDesktopDataDir()
+	useNativeLinuxTitlebar := strings.EqualFold(strings.TrimSpace(os.Getenv("NEDSHELL_NATIVE_TITLEBAR")), "1") ||
+		strings.EqualFold(strings.TrimSpace(os.Getenv("NEDSHELL_NATIVE_TITLEBAR")), "true")
+	framelessWindow := stdruntime.GOOS == "linux" && !useNativeLinuxTitlebar
 	app := &DesktopApp{}
 	inst, err := appserver.Start(appserver.Config{
 		DataDir:    dataDir,
@@ -115,6 +119,31 @@ func main() {
 			runtime.WindowFullscreen(app.ctx)
 			return true
 		},
+		WindowPlatform:  stdruntime.GOOS,
+		WindowFrameless: framelessWindow,
+		MinimizeWindow: func() {
+			if app.ctx != nil {
+				runtime.WindowMinimise(app.ctx)
+			}
+		},
+		ToggleMaximize: func() bool {
+			if app.ctx == nil {
+				return false
+			}
+			runtime.WindowToggleMaximise(app.ctx)
+			return runtime.WindowIsMaximised(app.ctx)
+		},
+		IsMaximized: func() bool {
+			if app.ctx == nil {
+				return false
+			}
+			return runtime.WindowIsMaximised(app.ctx)
+		},
+		CloseWindow: func() {
+			if app.ctx != nil {
+				runtime.Quit(app.ctx)
+			}
+		},
 	}, distFS)
 	if err != nil {
 		log.Fatalf("start embedded server: %v", err)
@@ -130,6 +159,7 @@ func main() {
 		MinWidth:         1024,
 		MinHeight:        680,
 		StartHidden:      true,
+		Frameless:        framelessWindow,
 		BackgroundColour: &options.RGBA{R: 9, G: 13, B: 22, A: 255},
 		AssetServer: &assetserver.Options{
 			Assets:  distFS,
@@ -139,9 +169,9 @@ func main() {
 		OnDomReady: app.domReady,
 		OnShutdown: app.shutdown,
 		Mac: &mac.Options{
-			TitleBar: mac.TitleBarDefault(),
+			TitleBar: mac.TitleBarHiddenInset(),
 			About: &mac.AboutInfo{
-				Title:   "NedShell v0.8.26.1",
+				Title:   "NedShell v0.8.27",
 				Message: "Self-Hosted Web SSH Workspace, SFTP Browser & Encrypted Vault\nCreated by Arash Foroughi",
 				Icon:    appIcon,
 			},
