@@ -139,8 +139,8 @@ export function TerminalAppearancePopover({
               </button>
               <button
                 type="button"
-                disabled={draft.appZoom >= 150}
-                onClick={() => update({ appZoom: Math.min(150, draft.appZoom + 5) })}
+                disabled={draft.appZoom >= 175}
+                onClick={() => update({ appZoom: Math.min(175, draft.appZoom + 5) })}
                 className="rounded p-0.5 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-30"
                 title="Zoom In Application"
               >

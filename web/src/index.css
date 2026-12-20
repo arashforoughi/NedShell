@@ -473,3 +473,51 @@ html, body, #root {
   --wails-draggable: no-drag;
   -webkit-app-region: no-drag;
 }
+
+/* Global UI Zoom scaling for micro pixel text utilities (safe with xterm.js) */
+.text-\[8\.5px\] { font-size: calc(8.5px * var(--app-zoom-factor, 1)) !important; }
+.text-\[9px\] { font-size: calc(9px * var(--app-zoom-factor, 1)) !important; }
+.text-\[10px\] { font-size: calc(10px * var(--app-zoom-factor, 1)) !important; }
+.text-\[11px\] { font-size: calc(11px * var(--app-zoom-factor, 1)) !important; }
+.text-\[12px\] { font-size: calc(12px * var(--app-zoom-factor, 1)) !important; }
+.text-\[13px\] { font-size: calc(13px * var(--app-zoom-factor, 1)) !important; }
+.text-\[14px\] { font-size: calc(14px * var(--app-zoom-factor, 1)) !important; }
+
+/* Dynamic full-bleed, container-aware Home Dashboard */
+.nedshell-home-container {
+  container-type: inline-size;
+  container-name: home-workspace;
+}
+
+.nedshell-home-inner {
+  padding: clamp(1.25rem, 2.4cqi, 2.5rem) clamp(1.25rem, 3cqi, 3rem);
+}
+
+.nedshell-home-title {
+  font-size: clamp(1.625rem, 1.3rem + 1cqi, 2.25rem);
+  line-height: 1.1;
+}
+
+.nedshell-home-grid-recent {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17.5rem), 1fr));
+  gap: 0.875rem;
+}
+
+.nedshell-home-grid-fav {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
+  gap: 0.875rem;
+}
+
+.nedshell-home-grid-folder {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
+  gap: 0.875rem;
+}
+
+.nedshell-home-grid-tunnel {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
+  gap: 0.75rem;
+}

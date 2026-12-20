@@ -487,8 +487,9 @@ const STORAGE_KEY = 'nedshell_terminal_settings';
 
 export function applyAppZoomToDocument(appZoom: number): void {
   if (typeof document === 'undefined') return;
-  const clamped = Number.isFinite(appZoom) ? Math.min(150, Math.max(75, Math.round(appZoom))) : 100;
+  const clamped = Number.isFinite(appZoom) ? Math.min(175, Math.max(75, Math.round(appZoom))) : 100;
   document.documentElement.style.removeProperty('zoom');
+  document.documentElement.style.setProperty('--app-zoom-factor', String(clamped / 100));
   document.documentElement.style.setProperty('font-size', `${(16 * clamped) / 100}px`, 'important');
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('resize'));
@@ -525,7 +526,7 @@ export function parseTerminalSettingsObject(parsed: Partial<TerminalSettings>): 
       ? parsed.cursorStyle
       : DEFAULT_TERMINAL_SETTINGS.cursorStyle;
   const appZoom =
-    typeof parsed.appZoom === 'number' && parsed.appZoom >= 75 && parsed.appZoom <= 150
+    typeof parsed.appZoom === 'number' && parsed.appZoom >= 75 && parsed.appZoom <= 175
       ? Math.round(parsed.appZoom)
       : DEFAULT_TERMINAL_SETTINGS.appZoom;
   const telemetryTheme: TelemetryThemeId =

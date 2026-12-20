@@ -1494,11 +1494,22 @@ export default function App() {
         return;
       }
 
-      if (matchesShortcut(e, shortcuts.appZoomIn) || ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && (e.code === 'Equal' || e.code === 'NumpadAdd' || e.key === '+'))) {
+      const homeVisibleForZoom = Boolean(document.querySelector('[data-home-dashboard="true"]'));
+
+      if (
+        matchesShortcut(e, shortcuts.appZoomIn) ||
+        ((e.ctrlKey || e.metaKey) &&
+          !e.altKey &&
+          (e.shiftKey || homeVisibleForZoom) &&
+          (e.code === 'Equal' ||
+            e.code === 'NumpadAdd' ||
+            e.key === '+' ||
+            (homeVisibleForZoom && e.key === '=')))
+      ) {
         e.preventDefault();
         e.stopPropagation();
         setTerminalSettings((prev) => {
-          const nextZoom = Math.min(150, (prev.appZoom || 100) + 5);
+          const nextZoom = Math.min(175, (prev.appZoom || 100) + 5);
           const next = { ...prev, appZoom: nextZoom };
           saveTerminalSettings(next);
           return next;
@@ -1506,7 +1517,15 @@ export default function App() {
         return;
       }
 
-      if (matchesShortcut(e, shortcuts.appZoomOut) || ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === '_' || e.code === 'NumpadSubtract' || (e.shiftKey && e.code === 'Minus')))) {
+      if (
+        matchesShortcut(e, shortcuts.appZoomOut) ||
+        ((e.ctrlKey || e.metaKey) &&
+          !e.altKey &&
+          (e.key === '_' ||
+            e.code === 'NumpadSubtract' ||
+            (e.shiftKey && e.code === 'Minus') ||
+            (homeVisibleForZoom && (e.code === 'Minus' || e.key === '-'))))
+      ) {
         e.preventDefault();
         e.stopPropagation();
         setTerminalSettings((prev) => {
@@ -1518,7 +1537,13 @@ export default function App() {
         return;
       }
 
-      if (matchesShortcut(e, shortcuts.appZoomReset) || ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && (e.code === 'Digit0' || e.code === 'Numpad0' || e.key === ')'))) {
+      if (
+        matchesShortcut(e, shortcuts.appZoomReset) ||
+        ((e.ctrlKey || e.metaKey) &&
+          !e.altKey &&
+          (e.shiftKey || homeVisibleForZoom) &&
+          (e.code === 'Digit0' || e.code === 'Numpad0' || e.key === ')'))
+      ) {
         e.preventDefault();
         e.stopPropagation();
         setTerminalSettings((prev) => {
@@ -4803,6 +4828,57 @@ export default function App() {
                         Restore Tabs: {restoreTabsOnStartup ? 'On' : 'Off'}
                       </button>
                     </div>
+                    <div data-tools-ui-zoom="true" className="flex items-center justify-between gap-2 pt-0.5">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                        UI Zoom
+                      </span>
+                      <div className="flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 p-0.5">
+                        <button
+                          type="button"
+                          disabled={(terminalSettings.appZoom || 100) <= 75}
+                          onClick={() =>
+                            setTerminalSettings((prev) => {
+                              const next = { ...prev, appZoom: Math.max(75, (prev.appZoom || 100) - 5) };
+                              saveTerminalSettings(next);
+                              return next;
+                            })
+                          }
+                          className="rounded px-1.5 py-0.5 font-mono text-[11px] font-bold text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35"
+                          title="Zoom Out Application UI"
+                        >
+                          −
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setTerminalSettings((prev) => {
+                              const next = { ...prev, appZoom: 100 };
+                              saveTerminalSettings(next);
+                              return next;
+                            })
+                          }
+                          className="min-w-[40px] rounded px-1 py-0.5 text-center font-mono text-[10px] font-semibold text-slate-100 hover:bg-slate-800 hover:text-cyan-300"
+                          title="Reset UI Zoom to 100%"
+                        >
+                          {terminalSettings.appZoom || 100}%
+                        </button>
+                        <button
+                          type="button"
+                          disabled={(terminalSettings.appZoom || 100) >= 175}
+                          onClick={() =>
+                            setTerminalSettings((prev) => {
+                              const next = { ...prev, appZoom: Math.min(175, (prev.appZoom || 100) + 5) };
+                              saveTerminalSettings(next);
+                              return next;
+                            })
+                          }
+                          className="rounded px-1.5 py-0.5 font-mono text-[11px] font-bold text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35"
+                          title="Zoom In Application UI"
+                        >
+                          +
+                        </button>
+                      </div>
+                    </div>
                     <div className="flex items-center justify-between text-[10px] text-slate-500">
                       <span>↑↓ navigate · ↵ run · ★ pin to top bar</span>
                       <span>{filteredItems.length} tools</span>
@@ -6756,11 +6832,14 @@ export default function App() {
               </div>
             )}
             {(tabs.length === 0 || showHomeOverlay) && (
-              <div className="absolute inset-0 z-30 h-full overflow-y-auto bg-[#090d16] px-6 py-8">
-                <div className="mx-auto max-w-5xl space-y-7">
+              <div
+                data-home-dashboard="true"
+                className="nedshell-home-container absolute inset-0 z-30 h-full w-full overflow-y-auto bg-[#090d16]"
+              >
+                <div className="nedshell-home-inner flex min-h-full w-full flex-col gap-7">
                   {/* Top Workspace Header */}
-                  <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-800/90 bg-slate-900/55 px-6 py-5 shadow-xl shadow-black/25">
-                    <div className="flex items-center gap-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-5 rounded-2xl border border-slate-800/90 bg-slate-900/60 px-6 py-5 shadow-xl shadow-black/25">
+                    <div className="flex items-center gap-4 min-w-0">
                       <button
                         type="button"
                         onClick={() => setShowAboutModal(true)}
@@ -6773,15 +6852,15 @@ export default function App() {
                           className="nedshell-brand-sheen pointer-events-none absolute inset-0 overflow-hidden rounded-xl"
                         />
                         <span className="nedshell-3d-pop relative z-10 my-auto flex shrink-0 items-center justify-center leading-none">
-                          <BrandLogo size={54} animated />
+                          <BrandLogo size={58} animated />
                           <span
                             aria-hidden="true"
                             className="nedshell-pulse-sweep z-20 rounded-[14px]"
                           />
                         </span>
                       </button>
-                      <div>
-                        <div className="flex items-center gap-1.5">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
                             onClick={() => setShowAboutModal(true)}
@@ -6793,69 +6872,69 @@ export default function App() {
                               aria-hidden="true"
                               className="nedshell-brand-sheen pointer-events-none absolute inset-0 overflow-hidden rounded-lg"
                             />
-                            <span className="relative z-10 flex items-baseline gap-0.5 leading-none transition-all duration-200 group-hover:brightness-110">
-                              <span className="text-2xl font-extrabold tracking-tight text-white">Ned</span>
-                              <span className="bg-gradient-to-r from-cyan-400 via-sky-400 to-indigo-400 bg-clip-text text-2xl font-extrabold tracking-tight text-transparent">
+                            <span className="nedshell-home-title relative z-10 flex items-baseline gap-0.5 font-extrabold tracking-tight transition-all duration-200 group-hover:brightness-110">
+                              <span className="text-white">Ned</span>
+                              <span className="bg-gradient-to-r from-cyan-400 via-sky-400 to-indigo-400 bg-clip-text text-transparent">
                                 Shell
                               </span>
                             </span>
                           </button>
-                          <span className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-indigo-300">
+                          <span className="rounded-full border border-indigo-500/35 bg-indigo-500/15 px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wider text-indigo-300">
                             Quick Launch
                           </span>
                         </div>
-                        <p className="mt-1 text-xs text-slate-400">
+                        <p className="mt-1.5 text-sm text-slate-300">
                           {sessions.length} saved host{sessions.length === 1 ? '' : 's'} •{' '}
                           {tunnels.filter((t) => t.running).length}/{tunnels.length} active tunnel
                           {tunnels.length === 1 ? '' : 's'} • Press{' '}
-                          <kbd className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-200">
-                            Ctrl+K
+                          <kbd className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 font-mono text-xs text-slate-100">
+                            {shortcuts.commandPalette.label}
                           </kbd>{' '}
                           anywhere
                         </p>
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2.5">
                       <button
                         type="button"
                         onClick={() => openHostTerminal()}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-200 transition-all hover:bg-emerald-500/25 hover:text-white"
+                        className="inline-flex items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2.5 text-sm font-semibold text-emerald-200 transition-all hover:bg-emerald-500/25 hover:text-white"
                       >
-                        <TerminalIcon className="h-3.5 w-3.5 text-emerald-400" />
+                        <TerminalIcon className="h-4 w-4 text-emerald-400" />
                         <span>Localhost</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => setQuickConnectPrefill('')}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-xs font-semibold text-amber-200 transition-all hover:bg-amber-500/25 hover:text-white"
+                        className="inline-flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2.5 text-sm font-semibold text-amber-200 transition-all hover:bg-amber-500/25 hover:text-white"
                       >
-                        <Zap className="h-3.5 w-3.5 text-amber-400" />
+                        <Zap className="h-4 w-4 text-amber-400" />
                         <span>Quick Connect</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => setEditingSession(null)}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg shadow-indigo-950/50 transition-all hover:bg-indigo-500"
+                        className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-indigo-950/50 transition-all hover:bg-indigo-500"
                       >
-                        <Plus className="h-3.5 w-3.5" />
+                        <Plus className="h-4 w-4" />
                         <span>New Server</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => setShowPalette(true)}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700/90 bg-slate-800/80 px-3 py-2 text-xs font-medium text-slate-200 transition-all hover:border-slate-600 hover:bg-slate-800 hover:text-white"
+                        className="inline-flex items-center gap-2 rounded-xl border border-slate-700/90 bg-slate-800/80 px-4 py-2.5 text-sm font-medium text-slate-200 transition-all hover:border-slate-600 hover:bg-slate-800 hover:text-white"
                       >
-                        <Command className="h-3.5 w-3.5 text-sky-400" />
+                        <Command className="h-4 w-4 text-sky-400" />
                         <span>Palette</span>
                       </button>
                       {deferredInstallPrompt && !isStandaloneApp && (
                         <button
                           type="button"
                           onClick={() => void triggerInstallApp()}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-500/45 bg-cyan-500/15 px-3.5 py-2 text-xs font-semibold text-cyan-200 transition-all hover:bg-cyan-500/25 hover:text-white"
+                          className="inline-flex items-center gap-2 rounded-xl border border-cyan-500/45 bg-cyan-500/15 px-4 py-2.5 text-sm font-semibold text-cyan-200 transition-all hover:bg-cyan-500/25 hover:text-white"
                         >
-                          <MonitorDown className="h-3.5 w-3.5 text-cyan-400" />
+                          <MonitorDown className="h-4 w-4 text-cyan-400" />
                           <span>Install App</span>
                         </button>
                       )}
@@ -6864,60 +6943,60 @@ export default function App() {
 
                   {/* Recent Connections Section */}
                   {recentSessions.length > 0 && (
-                    <section className="space-y-3">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
+                    <section className="space-y-3.5">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5">
                           <Clock className="h-4 w-4 text-cyan-400" />
-                          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-200">
                             Recent Connections
                           </h2>
-                          <span className="rounded-full bg-cyan-500/15 px-2 py-0.5 font-mono text-[10px] text-cyan-300">
-                            {Math.min(recentSessions.length, 3)}
+                          <span className="rounded-full bg-cyan-500/15 px-2.5 py-0.5 font-mono text-xs text-cyan-300">
+                            {Math.min(recentSessions.length, 6)}
                           </span>
                         </div>
                         <button
                           type="button"
                           onClick={clearRecentSessions}
-                          className="text-[11px] text-slate-400 hover:text-slate-200"
+                          className="text-xs font-medium text-slate-400 transition-colors hover:text-slate-100"
                         >
                           Clear History
                         </button>
                       </div>
 
-                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                        {recentSessions.slice(0, 3).map((sess) => (
+                      <div className="nedshell-home-grid-recent">
+                        {recentSessions.slice(0, 6).map((sess) => (
                           <button
                             key={`home-recent-${sess.id}`}
                             type="button"
                             onClick={() => openSessionTab(sess)}
-                            className="group flex items-center gap-2.5 rounded-xl border border-slate-800/90 bg-slate-900/60 p-3 text-left transition-all hover:border-cyan-500/45 hover:bg-slate-800/80 hover:shadow-lg"
+                            className="group flex items-center gap-3.5 rounded-xl border border-slate-800/90 bg-slate-900/65 p-4 text-left transition-all hover:border-cyan-500/45 hover:bg-slate-800/85 hover:shadow-lg"
                           >
-                            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-800 bg-slate-950/90">
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-800 bg-slate-950/90">
                               {sess.protocol === 'vnc' ? (
-                                <Monitor className="h-4 w-4 text-cyan-400" />
+                                <Monitor className="h-5 w-5 text-cyan-400" />
                               ) : sess.protocol === 'rdp' ? (
-                                <Monitor className="h-4 w-4 text-sky-400" />
+                                <Monitor className="h-5 w-5 text-sky-400" />
                               ) : (
-                                <Server className="h-4 w-4 text-indigo-400" />
+                                <Server className="h-5 w-5 text-indigo-400" />
                               )}
                             </div>
                             <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5">
-                                <span className="truncate text-xs font-semibold text-white group-hover:text-cyan-200">
+                              <div className="flex items-center gap-2">
+                                <span className="truncate text-sm font-semibold text-white group-hover:text-cyan-200">
                                   {sess.name}
                                 </span>
                                 {sess.protocol === 'vnc' && (
-                                  <span className="rounded bg-cyan-500/15 px-1 text-[9px] font-semibold text-cyan-300">
+                                  <span className="shrink-0 rounded bg-cyan-500/15 px-1.5 py-0.5 text-xs font-semibold text-cyan-300">
                                     VNC
                                   </span>
                                 )}
                                 {sess.protocol === 'rdp' && (
-                                  <span className="rounded bg-sky-500/15 px-1 text-[9px] font-semibold text-sky-300">
+                                  <span className="shrink-0 rounded bg-sky-500/15 px-1.5 py-0.5 text-xs font-semibold text-sky-300">
                                     RDP
                                   </span>
                                 )}
                               </div>
-                              <p className="mt-0.5 truncate font-mono text-[10px] text-slate-400">
+                              <p className="mt-0.5 truncate font-mono text-xs text-slate-400">
                                 {sess.username ? `${sess.username}@${sess.host}` : sess.host}
                               </p>
                             </div>
@@ -6927,16 +7006,16 @@ export default function App() {
                     </section>
                   )}
 
-                                    {/* Pinned Favorites Section */}
+                  {/* Pinned Favorites Section */}
                   {favoriteSessions.length > 0 && (
-                    <section className="space-y-3">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
+                    <section className="space-y-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5">
                           <Star className="h-4 w-4 text-amber-400 fill-amber-400" />
-                          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-200">
                             Pinned Favorites
                           </h2>
-                          <span className="rounded-full bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] text-amber-300">
+                          <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 font-mono text-xs text-amber-300">
                             {favoriteSessions.length}
                           </span>
                         </div>
@@ -6944,15 +7023,15 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => openClusterSessions(favoriteSessions, true)}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25 transition-colors"
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-500/25"
                           >
-                            <Layers className="h-3 w-3" />
+                            <Layers className="h-3.5 w-3.5" />
                             <span>Open All in Cluster Grid</span>
                           </button>
                         )}
                       </div>
 
-                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                      <div className="nedshell-home-grid-fav">
                         {favoriteSessions.map((sess) => {
                           const tags = parseSessionTags(sess.tags);
                           return (
@@ -6960,45 +7039,45 @@ export default function App() {
                               key={`home-fav-${sess.id}`}
                               type="button"
                               onClick={() => openSessionTab(sess)}
-                              className="group flex items-start justify-between gap-3 rounded-xl border border-slate-800/90 bg-slate-900/60 p-3.5 text-left transition-all hover:border-amber-500/45 hover:bg-slate-800/80 hover:shadow-lg"
+                              className="group flex items-start justify-between gap-3 rounded-xl border border-slate-800/90 bg-slate-900/65 p-4 text-left transition-all hover:border-amber-500/45 hover:bg-slate-800/85 hover:shadow-lg"
                             >
-                              <div className="flex items-start gap-3 min-w-0">
-                                <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-800 bg-slate-950/90">
+                              <div className="flex items-start gap-3.5 min-w-0">
+                                <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-800 bg-slate-950/90">
                                   {sess.protocol === 'vnc' ? (
-                                    <Monitor className="h-4 w-4 text-cyan-400" />
+                                    <Monitor className="h-5 w-5 text-cyan-400" />
                                   ) : sess.protocol === 'rdp' ? (
-                                    <Monitor className="h-4 w-4 text-sky-400" />
+                                    <Monitor className="h-5 w-5 text-sky-400" />
                                   ) : (
-                                    <Server className="h-4 w-4 text-indigo-400" />
+                                    <Server className="h-5 w-5 text-indigo-400" />
                                   )}
                                 </div>
                                 <div className="min-w-0">
-                                  <div className="flex items-center gap-1.5">
-                                    <span className="truncate text-xs font-semibold text-white group-hover:text-amber-200">
+                                  <div className="flex items-center gap-2">
+                                    <span className="truncate text-sm font-semibold text-white group-hover:text-amber-200">
                                       {sess.name}
                                     </span>
                                     {sess.protocol === 'vnc' && (
-                                      <span className="rounded bg-cyan-500/15 px-1 text-[9px] font-semibold text-cyan-300">
+                                      <span className="shrink-0 rounded bg-cyan-500/15 px-1.5 py-0.5 text-xs font-semibold text-cyan-300">
                                         VNC
                                       </span>
                                     )}
                                     {sess.protocol === 'rdp' && (
-                                      <span className="rounded bg-sky-500/15 px-1 text-[9px] font-semibold text-sky-300">
+                                      <span className="shrink-0 rounded bg-sky-500/15 px-1.5 py-0.5 text-xs font-semibold text-sky-300">
                                         RDP
                                       </span>
                                     )}
                                   </div>
-                                  <p className="mt-0.5 truncate font-mono text-[11px] text-slate-400">
+                                  <p className="mt-0.5 truncate font-mono text-xs text-slate-400">
                                     {sess.username ? `${sess.username}@${sess.host}` : sess.host}
                                   </p>
-                                  <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                                    <span className="rounded bg-slate-800/90 px-1.5 py-0.2 text-[10px] text-slate-400">
+                                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                                    <span className="rounded bg-slate-800/90 px-2 py-0.5 text-xs text-slate-300">
                                       {sess.folder_id || 'General'}
                                     </span>
-                                    {tags.slice(0, 2).map((tag) => (
+                                    {tags.slice(0, 3).map((tag) => (
                                       <span
                                         key={tag.raw}
-                                        className={`rounded border px-1.5 py-0 text-[9px] font-medium leading-4 ${tag.badgeClass}`}
+                                        className={`rounded border px-2 py-0.5 text-xs font-medium ${tag.badgeClass}`}
                                       >
                                         {tag.label}
                                       </span>
@@ -7006,7 +7085,7 @@ export default function App() {
                                   </div>
                                 </div>
                               </div>
-                              <Star className="h-3.5 w-3.5 shrink-0 text-amber-400 fill-amber-400" />
+                              <Star className="h-4 w-4 shrink-0 text-amber-400 fill-amber-400" />
                             </button>
                           );
                         })}
@@ -7016,66 +7095,66 @@ export default function App() {
 
                   {/* Folder Cards Section */}
                   {recentFolderEntries.length > 0 && (
-                    <section className="space-y-3">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
+                    <section className="space-y-3.5">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5">
                           <FolderOpen className="h-4 w-4 text-indigo-400" />
-                          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-200">
                             Recent Folders &amp; Clusters
                           </h2>
-                          <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-400">
+                          <span className="rounded-full bg-slate-800 px-2.5 py-0.5 font-mono text-xs text-slate-300">
                             {recentFolderEntries.length}
                           </span>
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                      <div className="nedshell-home-grid-folder">
                         {recentFolderEntries.map(([folderName, items]) => {
                           const style = resolveFolderPalette(folderName, folderColors);
                           return (
                             <div
                               key={`home-folder-${folderName}`}
-                              className={`flex flex-col justify-between gap-3 rounded-xl border p-3.5 transition-all ${style.headerBg}`}
+                              className={`flex flex-col justify-between gap-3.5 rounded-xl border p-4 transition-all ${style.headerBg}`}
                             >
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="flex items-center gap-2 min-w-0">
+                              <div className="flex items-center justify-between gap-2.5">
+                                <div className="flex items-center gap-2.5 min-w-0">
                                   <span
-                                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${style.iconWrap}`}
+                                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${style.iconWrap}`}
                                   >
                                     <FolderOpen className={`h-4 w-4 ${style.iconOpen}`} />
                                   </span>
-                                  <span className="truncate text-xs font-bold uppercase tracking-wider text-white">
+                                  <span className="truncate text-sm font-bold uppercase tracking-wider text-white">
                                     {folderName}
                                   </span>
                                 </div>
                                 <span
-                                  className={`shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${style.badge}`}
+                                  className={`shrink-0 rounded-md border px-2 py-0.5 font-mono text-xs font-semibold ${style.badge}`}
                                 >
                                   {items.length}
                                 </span>
                               </div>
 
                               {items.length > 0 ? (
-                                <div className="flex flex-wrap gap-1">
-                                  {items.slice(0, 3).map((s) => (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {items.slice(0, 5).map((s) => (
                                     <button
                                       key={`home-folder-item-${s.id}`}
                                       type="button"
                                       onClick={() => openSessionTab(s)}
-                                      className="max-w-full truncate rounded-md border border-slate-700/80 bg-slate-950/75 px-2 py-0.5 text-[10px] font-medium text-slate-300 hover:border-indigo-400/60 hover:text-white"
+                                      className="max-w-full truncate rounded-lg border border-slate-700/80 bg-slate-950/75 px-2.5 py-1 text-xs font-medium text-slate-200 transition-colors hover:border-indigo-400/60 hover:bg-slate-900 hover:text-white"
                                       title={`Connect to ${s.name}`}
                                     >
                                       {s.name}
                                     </button>
                                   ))}
-                                  {items.length > 3 && (
-                                    <span className="rounded-md px-1.5 py-0.5 text-[10px] text-slate-400">
-                                      +{items.length - 3} more
+                                  {items.length > 5 && (
+                                    <span className="rounded-lg px-2 py-1 text-xs text-slate-400">
+                                      +{items.length - 5} more
                                     </span>
                                   )}
                                 </div>
                               ) : (
-                                <p className="text-[11px] text-slate-500">Empty folder</p>
+                                <p className="text-xs text-slate-400">Empty folder</p>
                               )}
 
                               {folderName.toUpperCase() === '~/.SSH/CONFIG' && (
@@ -7084,7 +7163,7 @@ export default function App() {
                                   onClick={() => {
                                     openHostTerminal(false, 'sudo vim ~/.ssh/config', '~/.ssh/config (vim)');
                                   }}
-                                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/12 px-2.5 py-1.5 font-mono text-[11px] font-semibold text-amber-200 transition-colors hover:border-amber-400/60 hover:bg-amber-500/20 hover:text-white"
+                                  className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-amber-500/35 bg-amber-500/12 px-3 py-2 font-mono text-xs font-semibold text-amber-200 transition-colors hover:border-amber-400/60 hover:bg-amber-500/20 hover:text-white"
                                 >
                                   <span>sudo vim ~/.ssh/config</span>
                                 </button>
@@ -7096,20 +7175,20 @@ export default function App() {
                     </section>
                   )}
 
-                                    {/* SSH Tunnels Section */}
+                  {/* SSH Tunnels Section */}
                   {tunnels.length > 0 && (
-                    <section className="space-y-3">
-                      <div className="flex items-center gap-2">
+                    <section className="space-y-3.5">
+                      <div className="flex items-center gap-2.5">
                         <ArrowLeftRight className="h-4 w-4 text-cyan-400" />
-                        <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                        <h2 className="text-sm font-bold uppercase tracking-wider text-slate-200">
                           SSH Port-Forwarding Tunnels
                         </h2>
-                        <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-400">
+                        <span className="rounded-full bg-slate-800 px-2.5 py-0.5 font-mono text-xs text-slate-300">
                           {tunnels.filter((t) => t.running).length}/{tunnels.length} running
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                      <div className="nedshell-home-grid-tunnel">
                         {[...tunnels]
                           .sort((a, b) => {
                             if (Boolean(a.running) !== Boolean(b.running)) return a.running ? -1 : 1;
@@ -7121,78 +7200,78 @@ export default function App() {
                             return a.name.localeCompare(b.name);
                           })
                           .map((tun) => {
-                          const targetSess = sessions.find((s) => s.id === tun.session_id);
-                          const busy = togglingTunnelId === tun.id;
-                          const isConnecting = busy && !tun.running;
-                          const viaText =
-                            tun.session_id === '__direct__' || tun.direct_host
-                              ? `${tun.direct_user || 'root'}@${tun.direct_host}`
-                              : targetSess
-                              ? targetSess.name
-                              : '';
-                          return (
-                            <div
-                              key={`home-tun-${tun.id}`}
-                              className="flex items-center justify-between gap-2 rounded-lg border border-slate-800/90 bg-slate-900/55 px-2.5 py-2"
-                            >
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1.5">
-                                  <span
-                                    className={`h-2 w-2 shrink-0 rounded-full ${
-                                      isConnecting
-                                        ? 'bg-amber-400 animate-ping'
-                                        : tun.running
-                                        ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)]'
-                                        : 'bg-slate-600'
-                                    }`}
-                                  />
-                                  <span className="truncate text-[11px] font-semibold text-slate-100">
-                                    {tun.name}
-                                  </span>
-                                  <span className="shrink-0 rounded bg-slate-800 px-1 py-0 font-mono text-[8.5px] uppercase text-cyan-300">
-                                    {tun.type === 'socks5' ? '-D' : tun.type === 'remote' ? '-R' : '-L'}
-                                  </span>
-                                </div>
-                                <p className="mt-0.5 truncate font-mono text-[10px] text-slate-400">
-                                  {tun.type === 'socks5'
-                                    ? `${tun.local_host || '127.0.0.1'}:${tun.local_port}`
-                                    : `:${tun.local_port} → ${tun.remote_host}:${tun.remote_port}`}
-                                  {viaText ? ` · ${viaText}` : ''}
-                                </p>
-                              </div>
-
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => void handleQuickToggleTunnel(tun)}
-                                className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-semibold transition-colors ${
-                                  isConnecting
-                                    ? 'border-amber-500/40 bg-amber-500/15 text-amber-200 cursor-wait'
-                                    : tun.running
-                                    ? 'border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
-                                    : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
-                                }`}
+                            const targetSess = sessions.find((s) => s.id === tun.session_id);
+                            const busy = togglingTunnelId === tun.id;
+                            const isConnecting = busy && !tun.running;
+                            const viaText =
+                              tun.session_id === '__direct__' || tun.direct_host
+                                ? `${tun.direct_user || 'root'}@${tun.direct_host}`
+                                : targetSess
+                                ? targetSess.name
+                                : '';
+                            return (
+                              <div
+                                key={`home-tun-${tun.id}`}
+                                className="flex items-center justify-between gap-3 rounded-xl border border-slate-800/90 bg-slate-900/60 px-3.5 py-3"
                               >
-                                {isConnecting ? (
-                                  <>
-                                    <RefreshCw className="h-2.5 w-2.5 animate-spin" />
-                                    <span>Connecting...</span>
-                                  </>
-                                ) : tun.running ? (
-                                  <>
-                                    <Square className="h-2.5 w-2.5" />
-                                    <span>Stop</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Play className="h-2.5 w-2.5" />
-                                    <span>Start</span>
-                                  </>
-                                )}
-                              </button>
-                            </div>
-                          );
-                        })}
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2">
+                                    <span
+                                      className={`h-2.5 w-2.5 shrink-0 rounded-full ${
+                                        isConnecting
+                                          ? 'bg-amber-400 animate-ping'
+                                          : tun.running
+                                          ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)]'
+                                          : 'bg-slate-600'
+                                      }`}
+                                    />
+                                    <span className="truncate text-sm font-semibold text-slate-100">
+                                      {tun.name}
+                                    </span>
+                                    <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-xs uppercase text-cyan-300">
+                                      {tun.type === 'socks5' ? '-D' : tun.type === 'remote' ? '-R' : '-L'}
+                                    </span>
+                                  </div>
+                                  <p className="mt-1 truncate font-mono text-xs text-slate-400">
+                                    {tun.type === 'socks5'
+                                      ? `${tun.local_host || '127.0.0.1'}:${tun.local_port}`
+                                      : `:${tun.local_port} → ${tun.remote_host}:${tun.remote_port}`}
+                                    {viaText ? ` · ${viaText}` : ''}
+                                  </p>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleQuickToggleTunnel(tun)}
+                                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                                    isConnecting
+                                      ? 'border-amber-500/40 bg-amber-500/15 text-amber-200 cursor-wait'
+                                      : tun.running
+                                      ? 'border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
+                                      : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                                  }`}
+                                >
+                                  {isConnecting ? (
+                                    <>
+                                      <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                                      <span>Connecting...</span>
+                                    </>
+                                  ) : tun.running ? (
+                                    <>
+                                      <Square className="h-3 w-3" />
+                                      <span>Stop</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Play className="h-3 w-3" />
+                                      <span>Start</span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                            );
+                          })}
                       </div>
                     </section>
                   )}
@@ -7903,7 +7982,7 @@ export default function App() {
 
       {showAboutModal && (
         <AboutModal
-          version="0.8.27.2"
+          version="0.8.28"
           onUpdateBadgeChange={(hasUpd) => setUpdateBadgeCount(hasUpd ? 1 : 0)}
           onClose={() => setShowAboutModal(false)}
         />
