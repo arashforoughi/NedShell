@@ -92,9 +92,14 @@ func main() {
 	}
 
 	dataDir := resolveDesktopDataDir()
-	useLinuxFrameless := strings.EqualFold(strings.TrimSpace(os.Getenv("NEDSHELL_LINUX_FRAMELESS")), "1") ||
-		strings.EqualFold(strings.TrimSpace(os.Getenv("NEDSHELL_LINUX_FRAMELESS")), "true")
-	framelessWindow := stdruntime.GOOS == "linux" && useLinuxFrameless
+	useNativeLinuxTitlebar := strings.EqualFold(strings.TrimSpace(os.Getenv("NEDSHELL_NATIVE_TITLEBAR")), "1") ||
+		strings.EqualFold(strings.TrimSpace(os.Getenv("NEDSHELL_NATIVE_TITLEBAR")), "true")
+	framelessWindow := stdruntime.GOOS == "linux" && !useNativeLinuxTitlebar
+	if framelessWindow && strings.TrimSpace(os.Getenv("GDK_BACKEND")) == "" {
+		// On KDE Plasma / Wayland, KWin ignores GTK3 gtk_window_set_decorated(FALSE).
+		// Prefer X11/XWayland (with Wayland fallback) so frameless mode drops the OS titlebar cleanly.
+		_ = os.Setenv("GDK_BACKEND", "x11,wayland")
+	}
 	app := &DesktopApp{}
 	inst, err := appserver.Start(appserver.Config{
 		DataDir:    dataDir,
@@ -181,7 +186,7 @@ func main() {
 		Mac: &mac.Options{
 			TitleBar: mac.TitleBarHiddenInset(),
 			About: &mac.AboutInfo{
-				Title:   "NedShell v0.8.27.1",
+				Title:   "NedShell v0.8.27.2",
 				Message: "Self-Hosted Web SSH Workspace, SFTP Browser & Encrypted Vault\nCreated by Arash Foroughi",
 				Icon:    appIcon,
 			},
