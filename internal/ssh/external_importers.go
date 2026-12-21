@@ -24,6 +24,10 @@ func ParseImportConfig(format, rawConfig, defaultFolder, defaultUser, defaultCre
 		return ParseTabbyConfig(rawConfig, defaultFolder, defaultUser, defaultCredentialID)
 	case "mobaxterm":
 		return ParseMobaXtermConfig(rawConfig, defaultFolder, defaultUser, defaultCredentialID)
+	case "putty":
+		return ParsePuttyRegConfig(rawConfig, defaultFolder, defaultUser, defaultCredentialID)
+	case "termius":
+		return ParseTermiusConfig(rawConfig, defaultFolder, defaultUser, defaultCredentialID)
 	default:
 		return ParseSSHConfig(rawConfig, defaultFolder, defaultUser, defaultCredentialID)
 	}
@@ -31,6 +35,23 @@ func ParseImportConfig(format, rawConfig, defaultFolder, defaultUser, defaultCre
 
 func detectImportFormat(raw string) string {
 	cleaned := decodeTextWithBOM(raw)
+	trimmed := strings.TrimSpace(cleaned)
+	if strings.Contains(strings.ToLower(cleaned), `simontatham\putty\sessions`) ||
+		strings.HasPrefix(trimmed, "Windows Registry Editor") ||
+		strings.HasPrefix(trimmed, "REGEDIT4") {
+		return "putty"
+	}
+	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+		if strings.Contains(trimmed, `"hosts"`) || strings.Contains(trimmed, `"address"`) || strings.Contains(trimmed, `"hostname"`) {
+			return "termius"
+		}
+	}
+	if nl := strings.IndexByte(trimmed, '\n'); nl > 0 {
+		firstLine := strings.ToLower(trimmed[:nl])
+		if strings.Contains(firstLine, ",") && (strings.Contains(firstLine, "hostname") || strings.Contains(firstLine, "label")) {
+			return "termius"
+		}
+	}
 	if strings.Contains(cleaned, "[Bookmarks") || strings.Contains(cleaned, "SubRep=") {
 		return "mobaxterm"
 	}

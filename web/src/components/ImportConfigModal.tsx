@@ -27,7 +27,7 @@ interface ImportConfigModalProps {
   onClose: () => void;
 }
 
-type ImportFormat = 'ssh_config' | 'tabby' | 'mobaxterm';
+type ImportFormat = 'ssh_config' | 'tabby' | 'mobaxterm' | 'putty' | 'termius';
 
 interface KeyMapping {
   mode: 'existing' | 'new';
@@ -74,6 +74,24 @@ const FORMAT_META: Record<
     description:
       'Paste or upload a MobaXterm .mxtsessions export to import SSH, RDP, and VNC sessions, SubRep folders, gateways, and keys.',
     placeholder: `[Bookmarks]\nSubRep=Production\\K8s\nImgNum=41\nk8s-master-01= #109#0%10.24.0.15%22%root%%-1%-1%%%22%%0%0%0%C:\\Users\\arash\\.ssh\\id_ed25519%%-1%0%0%0%%1080%%0%0%1#MobaFont#10#0#0#-1#15#236,236,236#30,30,30#180,180,192#0#-1#0##xterm#-1#0#_Std_Colors_0_#80#24#0#1#-1#<none>##0#0#-1#0#0# #-1`,
+  },
+  putty: {
+    label: 'PuTTY Registry Export (.reg)',
+    shortLabel: 'PuTTY (.reg)',
+    fileHint: 'putty-sessions.reg',
+    accept: '.reg,.txt,*/*',
+    description:
+      'Export HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions from regedit to import SSH hosts, ports, users, and key paths.',
+    placeholder: `Windows Registry Editor Version 5.00\n\n[HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\Prod%20Web%2001]\n"Protocol"="ssh"\n"HostName"="10.24.0.15"\n"PortNumber"=dword:00000016\n"UserName"="ubuntu"`,
+  },
+  termius: {
+    label: 'Termius Export (JSON / CSV)',
+    shortLabel: 'Termius',
+    fileHint: 'termius-hosts.json / .csv',
+    accept: '.json,.csv,.txt,*/*',
+    description:
+      'Paste or upload a Termius JSON or CSV export to import hosts, groups, ports, usernames, tags, and SSH key references.',
+    placeholder: `Groups,Label,Tags,Hostname/IP,Protocol,Port,Username\nProduction,k8s-master-01,"k8s,prod",10.24.0.15,ssh,22,root\nStaging,api-stg,staging,10.24.1.20,ssh,2222,deploy`,
   },
 };
 
@@ -131,6 +149,10 @@ export function ImportConfigModal({
       setFormat('tabby');
     } else if (lower.endsWith('.mxtsessions') || lower.endsWith('.ini')) {
       setFormat('mobaxterm');
+    } else if (lower.endsWith('.reg')) {
+      setFormat('putty');
+    } else if (lower.endsWith('.json') || lower.endsWith('.csv')) {
+      setFormat('termius');
     }
     const text = await file.text();
     setConfigText(text);
@@ -348,6 +370,10 @@ export function ImportConfigModal({
                   ? 'text-purple-400'
                   : format === 'mobaxterm'
                   ? 'text-emerald-400'
+                  : format === 'putty'
+                  ? 'text-amber-400'
+                  : format === 'termius'
+                  ? 'text-cyan-400'
                   : 'text-sky-400'
               }`}
             />
@@ -372,7 +398,7 @@ export function ImportConfigModal({
               <label className="block text-xs font-medium text-slate-300 mb-1.5">
                 Import Source Format
               </label>
-              <div className="grid grid-cols-3 gap-2 rounded-xl border border-slate-800 bg-slate-950 p-1">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 rounded-xl border border-slate-800 bg-slate-950 p-1">
                 <button
                   type="button"
                   onClick={() => {
@@ -418,7 +444,39 @@ export function ImportConfigModal({
                   }`}
                 >
                   <Monitor className="h-3.5 w-3.5" />
-                  <span>MobaXterm (.mxtsessions)</span>
+                  <span>MobaXterm</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFormat('putty');
+                    setError('');
+                  }}
+                  className={`flex items-center justify-center gap-1.5 rounded-lg py-2 px-2.5 text-xs font-semibold transition-colors ${
+                    format === 'putty'
+                      ? 'bg-amber-600 text-white shadow-sm'
+                      : 'text-slate-400 hover:bg-slate-900 hover:text-white'
+                  }`}
+                >
+                  <Terminal className="h-3.5 w-3.5" />
+                  <span>PuTTY (.reg)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFormat('termius');
+                    setError('');
+                  }}
+                  className={`flex items-center justify-center gap-1.5 rounded-lg py-2 px-2.5 text-xs font-semibold transition-colors ${
+                    format === 'termius'
+                      ? 'bg-cyan-600 text-white shadow-sm'
+                      : 'text-slate-400 hover:bg-slate-900 hover:text-white'
+                  }`}
+                >
+                  <FileCode2 className="h-3.5 w-3.5" />
+                  <span>Termius</span>
                 </button>
               </div>
             </div>
