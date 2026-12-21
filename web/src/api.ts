@@ -71,6 +71,30 @@ export interface WeatherCity {
   longitude: number;
 }
 
+export interface LocalInterfaceInfo {
+  name: string;
+  ip: string;
+  is_primary?: boolean;
+}
+
+export interface NetworkInfoResponse {
+  public: {
+    ip: string;
+    country: string;
+    country_code: string;
+    region?: string;
+    city?: string;
+    isp?: string;
+    asn?: number;
+    provider: string;
+    error?: string;
+  };
+  private_ip: string;
+  private_interface?: string;
+  interfaces: LocalInterfaceInfo[];
+  updated_at: string;
+}
+
 export const api = {
   createTunnel: (rule: Omit<TunnelRule, 'id'>) =>
     request<TunnelRule>('/api/tunnels', {
@@ -916,6 +940,9 @@ export const api = {
 
   searchWeatherCities: (q: string) =>
     request<{ results: WeatherCity[] }>(`/api/weather/cities?q=${encodeURIComponent(q)}`),
+
+  getNetworkInfo: (refresh = false) =>
+    request<NetworkInfoResponse>(`/api/network/info${refresh ? '?refresh=1' : ''}`),
 
     checkForUpdate: () =>
     request<{

@@ -94,6 +94,7 @@ import { loadAlertSettings, saveAlertSettings, type AlertSettings } from './aler
 import { api } from './api';
 import { BrandLogo } from './components/BrandLogo';
 import { WeatherWidget } from './components/WeatherWidget';
+import { NetworkInfoCard } from './components/NetworkInfoCard';
 import { AboutModal, loadCheckUpdateOnLogin } from './components/AboutModal';
 import type { PaletteAction } from './components/CommandPaletteModal';
 import { LoginModal } from './components/LoginModal';
@@ -7492,8 +7493,15 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Home Weather Strip */}
-                  <WeatherWidget />
+                  {/* Home Weather & Network Telemetry Row */}
+                  <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+                    <div className="xl:col-span-7">
+                      <WeatherWidget />
+                    </div>
+                    <div className="xl:col-span-5">
+                      <NetworkInfoCard />
+                    </div>
+                  </div>
 
                   {/* Saved Workspaces Section */}
                   {savedWorkspaces.length > 0 && (

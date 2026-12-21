@@ -1710,6 +1710,7 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 	initRecordingRoutes(mux, recStore, prefsStore)
 	initUpdateRoutes(mux, currentAppVersion)
 	initWeatherRoutes(mux)
+	initNetworkInfoRoutes(mux)
 
 	mux.HandleFunc("GET /api/audit", func(w http.ResponseWriter, r *http.Request) {
 		category := r.URL.Query().Get("category")
