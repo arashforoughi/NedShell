@@ -2,7 +2,11 @@ package appserver
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/arashforoughi/NedShell/internal/audit"
@@ -127,6 +131,89 @@ func initExtraSFTPRoutes(mux *http.ServeMux, store *vault.Store, kh *ssh.KnownHo
 			"sent":        lastSent,
 			"total":       lastTotal,
 			"percent":     100,
+		})
+	})
+
+	mux.HandleFunc("POST /api/sftp/{id}/save-local-stream", func(w http.ResponseWriter, r *http.Request) {
+		sessionID := r.PathValue("id")
+		var req struct {
+			Path string `json:"path"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if strings.TrimSpace(req.Path) == "" {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("path is required"))
+			return
+		}
+		sh, err := resolveSFTPHops(sessionID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		homeDir, err := os.UserHomeDir()
+		if err != nil || strings.TrimSpace(homeDir) == "" {
+			homeDir = os.TempDir()
+		}
+		downloadsDir := filepath.Join(homeDir, "Downloads")
+		_ = os.MkdirAll(downloadsDir, 0755)
+
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.WriteHeader(http.StatusOK)
+
+		rc := http.NewResponseController(w)
+		var mu sync.Mutex
+		var lastSent, lastTotal int64
+		writeEvent := func(payload map[string]any) {
+			mu.Lock()
+			defer mu.Unlock()
+			b, err := json.Marshal(payload)
+			if err != nil {
+				return
+			}
+			_, _ = w.Write(append(b, '\n'))
+			_ = rc.Flush()
+		}
+
+		dst, err := mgr.TransferEntryWithProgress(
+			r.Context(),
+			sessionID,
+			sh,
+			req.Path,
+			"__host__",
+			nil,
+			downloadsDir,
+			func(p ssh.TransferProgress) {
+				lastSent = p.Sent
+				lastTotal = p.Total
+				writeEvent(map[string]any{
+					"type":        "progress",
+					"file_name":   p.FileName,
+					"sent":        p.Sent,
+					"total":       p.Total,
+					"percent":     p.Percent,
+					"files_done":  p.FilesDone,
+					"files_total": p.FilesTotal,
+				})
+			},
+		)
+		if err != nil {
+			writeEvent(map[string]any{
+				"type":  "error",
+				"error": err.Error(),
+			})
+			return
+		}
+		al.Record("sftp", "file.download_local", req.Path+" -> "+dst, "session="+sessionID, "ok")
+		writeEvent(map[string]any{
+			"type":       "done",
+			"saved_path": dst,
+			"sent":       lastSent,
+			"total":      lastTotal,
+			"percent":    100,
 		})
 	})
 

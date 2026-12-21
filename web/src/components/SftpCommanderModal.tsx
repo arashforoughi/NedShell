@@ -1,10 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { useEscapeKey } from '../hooks/usePanelDismiss';
 import {
   AlertCircle,
   ArrowLeftRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  ListOrdered,
   Loader2,
+  Trash2,
   ArrowRightLeft,
   ArrowUp,
   FileText,
@@ -39,6 +44,7 @@ interface RemoteEntry {
 interface DragPayload {
   side: 'local' | 'remote';
   entry: RemoteEntry;
+  entries?: RemoteEntry[];
 }
 
 function joinRemotePath(base: string, child: string): string {
@@ -57,17 +63,34 @@ function parentRemotePath(p: string): string {
   return /^[A-Za-z]:$/.test(parent) ? `${parent}/` : parent;
 }
 
-interface TransferRequest {
-  srcSessionId: string;
-  srcPath: string;
-  srcName: string;
-  dstSessionId: string;
-  dstDir: string;
-  targetSide: 'local' | 'remote';
-}
+type TransferQueueRequest =
+  | {
+      kind: 'transfer';
+      srcSessionId: string;
+      srcPath: string;
+      srcName: string;
+      dstSessionId: string;
+      dstDir: string;
+      targetSide: 'local' | 'remote';
+    }
+  | {
+      kind: 'upload';
+      dstSessionId: string;
+      dstDir: string;
+      targetSide: 'local' | 'remote';
+      file: File;
+    }
+  | {
+      kind: 'download';
+      srcSessionId: string;
+      srcPath: string;
+      srcName: string;
+    };
 
-interface ActiveTransferState {
+interface QueueTransferItem {
   id: number;
+  request: TransferQueueRequest;
+  kind: 'transfer' | 'upload' | 'download';
   name: string;
   srcLabel: string;
   dstLabel: string;
@@ -78,11 +101,12 @@ interface ActiveTransferState {
   percent: number;
   filesDone: number;
   filesTotal: number;
-  startedAt: number;
+  startedAt: number | null;
   speedBps: number;
   etaSec: number | null;
-  status: 'running' | 'done' | 'error' | 'cancelled';
+  status: 'queued' | 'running' | 'done' | 'error' | 'cancelled';
   error?: string;
+  savedPath?: string;
 }
 
 function formatEta(seconds: number | null): string {
@@ -156,7 +180,7 @@ interface CommanderPaneProps {
   isPointerTarget: boolean;
   onBeginPointerDrag: (payload: DragPayload & { startX: number; startY: number }) => void;
   onTransferSuccess: (targetSide: 'local' | 'remote') => void;
-  onRunTransfer: (req: TransferRequest) => Promise<void>;
+  onEnqueueTransfers: (reqs: TransferQueueRequest[]) => void;
   onOpenEditor: (targetSessId: string, entry: RemoteEntry) => void;
   refreshSignal: number;
 }
@@ -176,7 +200,7 @@ function CommanderPane({
   isPointerTarget,
   onBeginPointerDrag,
   onTransferSuccess,
-  onRunTransfer,
+  onEnqueueTransfers,
   onOpenEditor,
   refreshSignal,
 }: CommanderPaneProps) {
@@ -187,7 +211,9 @@ function CommanderPane({
   const [loading, setLoading] = useState(false);
   const [busyMsg, setBusyMsg] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
-  const [confirmDeleteEntry, setConfirmDeleteEntry] = useState<RemoteEntry | null>(null);
+  const [confirmDeleteEntries, setConfirmDeleteEntries] = useState<RemoteEntry[]>([]);
+  const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
+  const lastClickedIdxRef = useRef<number | null>(null);
   const [mkdirPromptOpen, setMkdirPromptOpen] = useState(false);
   const [mkdirPromptName, setMkdirPromptName] = useState('');
   const nameInputRef = useRef<HTMLInputElement | null>(null);
@@ -271,10 +297,17 @@ function CommanderPane({
 
   useEffect(() => {
     setSelectedPath(null);
+    setSelectedPaths([]);
+    lastClickedIdxRef.current = null;
     setNameInput('');
     setPermsInput('');
     void loadDir('.');
   }, [loadDir]);
+
+  useEffect(() => {
+    setSelectedPaths([]);
+    lastClickedIdxRef.current = null;
+  }, [cwd, targetSessionId]);
 
   useEffect(() => {
     if (refreshSignal > 0) {
@@ -282,17 +315,6 @@ function CommanderPane({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshSignal]);
-
-  const selectedEntry = useMemo(
-    () => entries.find((e) => e.path === selectedPath) || null,
-    [entries, selectedPath]
-  );
-
-  const handleSelectRow = (entry: RemoteEntry) => {
-    setSelectedPath(entry.path);
-    setNameInput(entry.name);
-    setPermsInput(entry.octal_mode ? entry.octal_mode.replace(/^0/, '') : '');
-  };
 
   const visibleEntries = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -302,6 +324,84 @@ function CommanderPane({
       return true;
     });
   }, [entries, filter, showHidden]);
+
+  const selectedPathSet = useMemo(() => new Set(selectedPaths), [selectedPaths]);
+
+  const selectedEntries = useMemo(() => {
+    if (selectedPaths.length > 0) {
+      return visibleEntries.filter((e) => selectedPathSet.has(e.path));
+    }
+    const single = visibleEntries.find((e) => e.path === selectedPath);
+    return single ? [single] : [];
+  }, [visibleEntries, selectedPaths.length, selectedPathSet, selectedPath]);
+
+  const selectedEntry = useMemo(
+    () => entries.find((e) => e.path === selectedPath) || selectedEntries[0] || null,
+    [entries, selectedPath, selectedEntries]
+  );
+
+  const allVisibleSelected =
+    visibleEntries.length > 0 && visibleEntries.every((e) => selectedPathSet.has(e.path));
+
+  const syncPrimarySelection = (entry: RemoteEntry | null) => {
+    setSelectedPath(entry ? entry.path : null);
+    setNameInput(entry ? entry.name : '');
+    setPermsInput(entry && entry.octal_mode ? entry.octal_mode.replace(/^0/, '') : '');
+  };
+
+  const handleSelectRow = (entry: RemoteEntry, idx: number, e: ReactMouseEvent<HTMLDivElement>) => {
+    if (e.shiftKey && lastClickedIdxRef.current !== null) {
+      const start = Math.min(lastClickedIdxRef.current, idx);
+      const end = Math.max(lastClickedIdxRef.current, idx);
+      const rangePaths = visibleEntries.slice(start, end + 1).map((item) => item.path);
+      setSelectedPaths(rangePaths);
+      syncPrimarySelection(entry);
+      return;
+    }
+    if (e.metaKey || e.ctrlKey) {
+      setSelectedPaths((prev) => {
+        const exists = prev.includes(entry.path);
+        const next = exists ? prev.filter((p) => p !== entry.path) : [...prev, entry.path];
+        if (!exists) {
+          syncPrimarySelection(entry);
+        } else if (selectedPath === entry.path) {
+          const fallback = visibleEntries.find((item) => next.includes(item.path)) || null;
+          syncPrimarySelection(fallback);
+        }
+        return next;
+      });
+      lastClickedIdxRef.current = idx;
+      return;
+    }
+    setSelectedPaths([entry.path]);
+    syncPrimarySelection(entry);
+    lastClickedIdxRef.current = idx;
+  };
+
+  const toggleRowCheckbox = (entry: RemoteEntry, idx: number) => {
+    setSelectedPaths((prev) => {
+      const exists = prev.includes(entry.path);
+      const next = exists ? prev.filter((p) => p !== entry.path) : [...prev, entry.path];
+      if (!exists) {
+        syncPrimarySelection(entry);
+      } else if (selectedPath === entry.path) {
+        const fallback = visibleEntries.find((item) => next.includes(item.path)) || null;
+        syncPrimarySelection(fallback);
+      }
+      return next;
+    });
+    lastClickedIdxRef.current = idx;
+  };
+
+  const toggleSelectAllVisible = () => {
+    if (allVisibleSelected) {
+      setSelectedPaths([]);
+      syncPrimarySelection(null);
+    } else {
+      setSelectedPaths(visibleEntries.map((e) => e.path));
+      syncPrimarySelection(visibleEntries[0] || null);
+    }
+  };
 
   const handleRename = async () => {
     if (!selectedEntry) {
@@ -333,28 +433,37 @@ function CommanderPane({
   };
 
   const handleDelete = () => {
-    if (!selectedEntry) {
-      setError('Select a file or folder first to delete');
+    if (selectedEntries.length === 0) {
+      setError('Select one or more files or folders first to delete');
       return;
     }
     setError('');
     setMkdirPromptOpen(false);
-    setConfirmDeleteEntry(selectedEntry);
+    setConfirmDeleteEntries(selectedEntries);
   };
 
   const executeConfirmedDelete = async () => {
-    const target = confirmDeleteEntry;
-    if (!target) return;
-    setConfirmDeleteEntry(null);
+    const targets = confirmDeleteEntries;
+    if (targets.length === 0) return;
+    setConfirmDeleteEntries([]);
     setError('');
-    setBusyMsg(`Deleting "${target.name}"...`);
+    setBusyMsg(
+      targets.length === 1
+        ? `Deleting "${targets[0].name}"...`
+        : `Deleting ${targets.length} selected items...`
+    );
     try {
-      await api.sftpDelete(targetSessionId, target.path);
-      setSelectedPath(null);
-      setNameInput('');
-      setPermsInput('');
+      for (const target of targets) {
+        await api.sftpDelete(targetSessionId, target.path);
+      }
+      setSelectedPaths([]);
+      syncPrimarySelection(null);
       await loadDir(cwd);
-      flashStatus(`Deleted "${target.name}"`);
+      flashStatus(
+        targets.length === 1
+          ? `Deleted "${targets[0].name}"`
+          : `Deleted ${targets.length} items`
+      );
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -387,7 +496,7 @@ function CommanderPane({
 
   const handleNewFolder = async () => {
     setError('');
-    setConfirmDeleteEntry(null);
+    setConfirmDeleteEntries([]);
     const clean = nameInput.trim();
     if (clean && (!selectedEntry || clean !== selectedEntry.name)) {
       await createFolderByName(clean);
@@ -462,92 +571,100 @@ function CommanderPane({
     }
   };
 
-  const handleDownloadSelected = async () => {
-    if (!selectedEntry || selectedEntry.is_dir) {
-      setError('Select a file first to download');
+  const handleDownloadSelected = () => {
+    if (selectedEntries.length === 0) {
+      setError('Select one or more files or folders first to download');
       return;
     }
     setError('');
-    setBusyMsg(`Downloading "${selectedEntry.name}" to ~/Downloads...`);
-    try {
-      const res = await api.sftpSaveToDownloads(targetSessionId, selectedEntry.path);
-      flashStatus(`Saved to ${res.saved_path}`);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusyMsg('');
-    }
+    onEnqueueTransfers(
+      selectedEntries.map((entry) => ({
+        kind: 'download' as const,
+        srcSessionId: targetSessionId,
+        srcPath: entry.path,
+        srcName: entry.name,
+      }))
+    );
+    flashStatus(
+      selectedEntries.length === 1
+        ? `Queued download "${selectedEntries[0].name}" → ~/Downloads`
+        : `Queued ${selectedEntries.length} downloads → ~/Downloads`
+    );
   };
 
-  const handleTransferToOtherPane = async () => {
-    if (!selectedEntry) {
-      setError('Select a file or folder to transfer');
+  const handleTransferToOtherPane = () => {
+    if (selectedEntries.length === 0) {
+      setError('Select one or more files or folders to transfer');
       return;
     }
     setError('');
-    try {
-      await onRunTransfer({
+    const targetSide = side === 'local' ? 'remote' : 'local';
+    onEnqueueTransfers(
+      selectedEntries.map((entry) => ({
+        kind: 'transfer' as const,
         srcSessionId: targetSessionId,
-        srcPath: selectedEntry.path,
-        srcName: selectedEntry.name,
+        srcPath: entry.path,
+        srcName: entry.name,
         dstSessionId: otherSessionId,
         dstDir: otherPaneCwd,
-        targetSide: side === 'local' ? 'remote' : 'local',
-      });
-      flashStatus(`Sent "${selectedEntry.name}" → ${otherPaneCwd}`);
-    } catch (err) {
-      if ((err as Error).name !== 'AbortError') {
-        setError((err as Error).message);
-      }
-    }
+        targetSide,
+      }))
+    );
+    flashStatus(
+      selectedEntries.length === 1
+        ? `Queued "${selectedEntries[0].name}" → ${otherPaneCwd}`
+        : `Queued ${selectedEntries.length} items → ${otherPaneCwd}`
+    );
   };
 
-  const handleBrowserFilesUpload = async (files: FileList | File[]) => {
+  const handleBrowserFilesUpload = (files: FileList | File[]) => {
     const list = Array.from(files);
     if (list.length === 0) return;
     setError('');
-    setBusyMsg(`Uploading ${list.length} file(s)...`);
-    try {
-      for (const f of list) {
-        await api.sftpUploadWithProgress(targetSessionId, cwd, f, () => {});
-      }
-      await loadDir(cwd);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusyMsg('');
-    }
+    onEnqueueTransfers(
+      list.map((file) => ({
+        kind: 'upload' as const,
+        dstSessionId: targetSessionId,
+        dstDir: cwd,
+        targetSide: side,
+        file,
+      }))
+    );
+    flashStatus(
+      list.length === 1
+        ? `Queued upload "${list[0].name}" → ${cwd}`
+        : `Queued ${list.length} uploads → ${cwd}`
+    );
   };
 
-  const handlePaneDrop = async (e: DragEvent<HTMLDivElement>) => {
+  const handlePaneDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.stopPropagation();
     setDropHighlight(false);
 
     if (draggedItem && draggedItem.side !== side) {
       const srcSess = otherSessionId;
+      const items = draggedItem.entries && draggedItem.entries.length > 0
+        ? draggedItem.entries
+        : [draggedItem.entry];
       setError('');
-      try {
-        await onRunTransfer({
+      onEnqueueTransfers(
+        items.map((entry) => ({
+          kind: 'transfer' as const,
           srcSessionId: srcSess,
-          srcPath: draggedItem.entry.path,
-          srcName: draggedItem.entry.name,
+          srcPath: entry.path,
+          srcName: entry.name,
           dstSessionId: targetSessionId,
           dstDir: cwd,
           targetSide: side,
-        });
-      } catch (err) {
-        if ((err as Error).name !== 'AbortError') {
-          setError((err as Error).message);
-        }
-      } finally {
-        onEndDrag();
-      }
+        }))
+      );
+      onEndDrag();
       return;
     }
 
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      await handleBrowserFilesUpload(e.dataTransfer.files);
+      handleBrowserFilesUpload(e.dataTransfer.files);
     }
   };
 
@@ -777,8 +894,33 @@ function CommanderPane({
       )}
 
       {/* Table Header */}
-      <div className="grid grid-cols-[1fr_92px_124px] items-center border-b border-slate-800 bg-slate-900/95 px-3 py-1.5 text-[11px] font-semibold text-slate-300 select-none">
-        <span>Name</span>
+      <div className="grid grid-cols-[26px_1fr_92px_124px] items-center border-b border-slate-800 bg-slate-900/95 px-3 py-1.5 text-[11px] font-semibold text-slate-300 select-none">
+        <input
+          type="checkbox"
+          checked={allVisibleSelected}
+          onChange={toggleSelectAllVisible}
+          title={allVisibleSelected ? 'Clear selection' : 'Select all visible items'}
+          className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-900 text-indigo-500 cursor-pointer"
+        />
+        <div className="flex items-center gap-2 min-w-0">
+          <span>Name</span>
+          {selectedEntries.length > 1 && (
+            <span className="inline-flex items-center gap-1 rounded bg-indigo-500/20 px-1.5 py-0 text-[10px] font-medium text-indigo-200">
+              <span>{selectedEntries.length} selected</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedPaths([]);
+                  syncPrimarySelection(null);
+                }}
+                className="text-indigo-300 hover:text-white"
+                title="Clear selection"
+              >
+                ×
+              </button>
+            </span>
+          )}
+        </div>
         <span className="text-right pr-3">Size</span>
         <span className="text-right">Modified</span>
       </div>
@@ -787,8 +929,9 @@ function CommanderPane({
       <div className="flex-1 overflow-y-auto divide-y divide-slate-800/40 bg-slate-950/35 text-xs">
         <div
           onClick={() => void loadDir(parentRemotePath(cwd))}
-          className="grid grid-cols-[1fr_92px_124px] items-center px-3 py-1.5 text-slate-300 hover:bg-slate-800/60 cursor-pointer select-none"
+          className="grid grid-cols-[26px_1fr_92px_124px] items-center px-3 py-1.5 text-slate-300 hover:bg-slate-800/60 cursor-pointer select-none"
         >
+          <span />
           <div className="flex items-center gap-2">
             <ArrowUp className="h-3.5 w-3.5 text-slate-400" />
             <span>Go up</span>
@@ -802,8 +945,8 @@ function CommanderPane({
         ) : visibleEntries.length === 0 ? (
           <div className="py-10 text-center text-xs text-slate-500">Empty directory</div>
         ) : (
-          visibleEntries.map((entry) => {
-            const isSelected = selectedPath === entry.path;
+          visibleEntries.map((entry, idx) => {
+            const isSelected = selectedPathSet.has(entry.path) || selectedPath === entry.path;
             const displaySize =
               calculatedSizes[entry.path] !== undefined
                 ? formatBytes(calculatedSizes[entry.path])
@@ -814,9 +957,20 @@ function CommanderPane({
                 key={entry.path}
                 onMouseDown={(e) => {
                   if (e.button !== 0) return;
-                  onBeginPointerDrag({ side, entry, startX: e.clientX, startY: e.clientY });
+                  if ((e.target as HTMLElement).closest('input[type="checkbox"]')) return;
+                  const dragList =
+                    selectedPathSet.has(entry.path) && selectedEntries.length > 1
+                      ? selectedEntries
+                      : [entry];
+                  onBeginPointerDrag({
+                    side,
+                    entry,
+                    entries: dragList,
+                    startX: e.clientX,
+                    startY: e.clientY,
+                  });
                 }}
-                onClick={() => handleSelectRow(entry)}
+                onClick={(e) => handleSelectRow(entry, idx, e)}
                 onDoubleClick={() => {
                   if (entry.is_dir) {
                     void loadDir(entry.path);
@@ -824,12 +978,19 @@ function CommanderPane({
                     onOpenEditor(targetSessionId, entry);
                   }
                 }}
-                className={`grid grid-cols-[1fr_92px_124px] items-center px-3 py-1.5 cursor-pointer select-none transition-colors ${
+                className={`grid grid-cols-[26px_1fr_92px_124px] items-center px-3 py-1.5 cursor-pointer select-none transition-colors ${
                   isSelected
                     ? 'bg-indigo-600/25 text-white'
                     : 'text-slate-200 hover:bg-slate-800/60'
                 }`}
               >
+                <input
+                  type="checkbox"
+                  checked={selectedPathSet.has(entry.path)}
+                  onChange={() => toggleRowCheckbox(entry, idx)}
+                  onClick={(e) => e.stopPropagation()}
+                  className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-900 text-indigo-500 cursor-pointer"
+                />
                 <div className="flex items-center gap-2 min-w-0 pr-2">
                   {entry.is_dir ? (
                     <Folder className="h-3.5 w-3.5 shrink-0 text-sky-400 fill-sky-400/20" />
@@ -852,10 +1013,26 @@ function CommanderPane({
 
       {/* Bottom Action Controls */}
       <div className="border-t border-slate-800 bg-slate-900 p-2.5 space-y-2">
-        {confirmDeleteEntry && (
+        {confirmDeleteEntries.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1.5 text-xs">
             <span className="text-rose-200 truncate">
-              Delete <span className="font-mono font-semibold text-white">{confirmDeleteEntry.name}</span>?
+              {confirmDeleteEntries.length === 1 ? (
+                <>
+                  Delete{' '}
+                  <span className="font-mono font-semibold text-white">
+                    {confirmDeleteEntries[0].name}
+                  </span>
+                  ?
+                </>
+              ) : (
+                <>
+                  Delete{' '}
+                  <span className="font-mono font-semibold text-white">
+                    {confirmDeleteEntries.length} selected items
+                  </span>
+                  ?
+                </>
+              )}
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
               <button
@@ -867,7 +1044,7 @@ function CommanderPane({
               </button>
               <button
                 type="button"
-                onClick={() => setConfirmDeleteEntry(null)}
+                onClick={() => setConfirmDeleteEntries([])}
                 className="rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-300 hover:text-white"
               >
                 Cancel
@@ -984,28 +1161,40 @@ function CommanderPane({
             Show Size
           </button>
 
-          {selectedEntry && !selectedEntry.is_dir && (
+          {selectedEntries.length > 0 && (
             <button
               type="button"
-              onClick={() => void handleDownloadSelected()}
-              className="rounded-md border border-slate-700/80 bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
+              onClick={() => handleDownloadSelected()}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-700/80 bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
+              title="Download selected item(s) to ~/Downloads with live progress"
             >
-              Download
+              <Download className="h-3 w-3" />
+              <span>
+                {selectedEntries.length > 1 ? `Download (${selectedEntries.length})` : 'Download'}
+              </span>
             </button>
           )}
 
           <button
             type="button"
-            onClick={() => void handleTransferToOtherPane()}
+            onClick={() => handleTransferToOtherPane()}
             title={
               side === 'local'
-                ? 'Transfer selected item to Right pane'
-                : 'Transfer selected item to Left pane'
+                ? 'Queue selected item(s) to Right pane'
+                : 'Queue selected item(s) to Left pane'
             }
             className="ml-auto inline-flex items-center gap-1 rounded-md border border-indigo-500/40 bg-indigo-500/20 px-2.5 py-1 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/30"
           >
             <ArrowLeftRight className="h-3 w-3" />
-            <span>{side === 'local' ? 'Send →' : '← Send'}</span>
+            <span>
+              {selectedEntries.length > 1
+                ? side === 'local'
+                  ? `Send ${selectedEntries.length} →`
+                  : `← Send ${selectedEntries.length}`
+                : side === 'local'
+                ? 'Send →'
+                : '← Send'}
+            </span>
           </button>
 
           <input
@@ -1034,6 +1223,7 @@ export function SftpCommanderModal({
   const [pointerDrag, setPointerDrag] = useState<{
     side: 'local' | 'remote';
     entry: RemoteEntry;
+    entries?: RemoteEntry[];
     startX: number;
     startY: number;
     x: number;
@@ -1041,128 +1231,319 @@ export function SftpCommanderModal({
     active: boolean;
   } | null>(null);
   const [pointerHoverSide, setPointerHoverSide] = useState<'local' | 'remote' | null>(null);
-  const [transferBanner, setTransferBanner] = useState('');
-  const [activeTransfer, setActiveTransfer] = useState<ActiveTransferState | null>(null);
+  const [transferQueue, setTransferQueue] = useState<QueueTransferItem[]>([]);
+  const [queueExpanded, setQueueExpanded] = useState(false);
+  const transferQueueRef = useRef<QueueTransferItem[]>([]);
   const transferAbortRef = useRef<AbortController | null>(null);
   const transferSeqRef = useRef(0);
+  const queueWorkerRunningRef = useRef(false);
+  const cancelledAllRef = useRef(false);
   const transferClearTimerRef = useRef<number | null>(null);
 
-  const runTransfer = useCallback(
-    async (req: TransferRequest) => {
-      if (transferClearTimerRef.current) {
-        window.clearTimeout(transferClearTimerRef.current);
-        transferClearTimerRef.current = null;
-      }
-      transferAbortRef.current?.abort();
-      const controller = new AbortController();
-      transferAbortRef.current = controller;
+  const updateQueue = useCallback((updater: (prev: QueueTransferItem[]) => QueueTransferItem[]) => {
+    setTransferQueue((prev) => {
+      const next = updater(prev);
+      transferQueueRef.current = next;
+      return next;
+    });
+  }, []);
 
-      const transferId = ++transferSeqRef.current;
-      const startedAt = Date.now();
-      const srcLabel = getEndpointLabel(req.srcSessionId, sessions);
-      const dstLabel = getEndpointLabel(req.dstSessionId, sessions);
+  const drainTransferQueue = useCallback(async () => {
+    if (queueWorkerRunningRef.current) return;
+    queueWorkerRunningRef.current = true;
+    cancelledAllRef.current = false;
 
-      setTransferBanner('');
-      setActiveTransfer({
-        id: transferId,
-        name: req.srcName,
-        srcLabel,
-        dstLabel,
-        dstDir: req.dstDir,
-        currentFile: req.srcName,
-        sent: 0,
-        total: 0,
-        percent: 0,
-        filesDone: 0,
-        filesTotal: 1,
-        startedAt,
-        speedBps: 0,
-        etaSec: null,
-        status: 'running',
-      });
+    if (transferClearTimerRef.current) {
+      window.clearTimeout(transferClearTimerRef.current);
+      transferClearTimerRef.current = null;
+    }
 
-      try {
-        await api.sftpTransferWithProgress(
-          req.srcSessionId,
-          req.srcPath,
-          req.dstSessionId,
-          req.dstDir,
-          (p) => {
-            if (transferSeqRef.current !== transferId) return;
-            const elapsedSec = Math.max(0.15, (Date.now() - startedAt) / 1000);
-            const speedBps = p.sent > 0 ? p.sent / elapsedSec : 0;
-            const remaining = Math.max(0, p.total - p.sent);
-            const etaSec = speedBps > 0 && p.total > 0 && p.percent < 100 ? remaining / speedBps : null;
-            setActiveTransfer((prev) => {
-              if (!prev || prev.id !== transferId) return prev;
-              return {
-                ...prev,
-                currentFile: p.file_name || prev.currentFile,
-                sent: p.sent,
-                total: p.total,
-                percent: p.percent,
-                filesDone: p.files_done,
-                filesTotal: p.files_total || prev.filesTotal,
-                speedBps,
-                etaSec,
-              };
-            });
-          },
-          controller.signal
+    try {
+      while (true) {
+        const nextItem = transferQueueRef.current.find((it) => it.status === 'queued');
+        if (!nextItem) break;
+
+        const itemId = nextItem.id;
+        const req = nextItem.request;
+        const startedAt = Date.now();
+        const controller = new AbortController();
+        transferAbortRef.current = controller;
+
+        updateQueue((prev) =>
+          prev.map((it) =>
+            it.id === itemId
+              ? { ...it, status: 'running', startedAt, percent: 0, sent: 0, speedBps: 0, etaSec: null }
+              : it
+          )
         );
 
-        if (req.targetSide === 'local') setLocalRefreshTick((t) => t + 1);
-        else setRemoteRefreshTick((t) => t + 1);
+        const applyProgress = (
+          sent: number,
+          total: number,
+          percent: number,
+          fileName?: string,
+          filesDone?: number,
+          filesTotal?: number
+        ) => {
+          const elapsedSec = Math.max(0.15, (Date.now() - startedAt) / 1000);
+          const speedBps = sent > 0 ? sent / elapsedSec : 0;
+          const remaining = Math.max(0, total - sent);
+          const etaSec = speedBps > 0 && total > 0 && percent < 100 ? remaining / speedBps : null;
+          updateQueue((prev) =>
+            prev.map((it) =>
+              it.id === itemId
+                ? {
+                    ...it,
+                    currentFile: fileName || it.currentFile,
+                    sent,
+                    total: total > 0 ? total : it.total,
+                    percent,
+                    filesDone: filesDone ?? it.filesDone,
+                    filesTotal: filesTotal || it.filesTotal,
+                    speedBps,
+                    etaSec,
+                  }
+                : it
+            )
+          );
+        };
 
-        if (transferSeqRef.current === transferId) {
-          setActiveTransfer((prev) =>
-            prev && prev.id === transferId
-              ? {
-                  ...prev,
-                  percent: 100,
-                  sent: prev.total > prev.sent ? prev.total : prev.sent,
-                  etaSec: 0,
-                  status: 'done',
-                }
-              : prev
+        try {
+          if (req.kind === 'transfer') {
+            await api.sftpTransferWithProgress(
+              req.srcSessionId,
+              req.srcPath,
+              req.dstSessionId,
+              req.dstDir,
+              (p) => applyProgress(p.sent, p.total, p.percent, p.file_name, p.files_done, p.files_total),
+              controller.signal
+            );
+            if (req.targetSide === 'local') setLocalRefreshTick((t) => t + 1);
+            else setRemoteRefreshTick((t) => t + 1);
+
+            updateQueue((prev) =>
+              prev.map((it) =>
+                it.id === itemId
+                  ? {
+                      ...it,
+                      percent: 100,
+                      sent: it.total > it.sent ? it.total : it.sent,
+                      etaSec: 0,
+                      status: 'done',
+                    }
+                  : it
+              )
+            );
+          } else if (req.kind === 'upload') {
+            await api.sftpUploadWithProgress(
+              req.dstSessionId,
+              req.dstDir,
+              req.file,
+              (pct) => {
+                applyProgress(
+                  Math.round((pct / 100) * req.file.size),
+                  req.file.size,
+                  pct,
+                  req.file.name,
+                  pct >= 100 ? 1 : 0,
+                  1
+                );
+              },
+              {
+                onBytes: (loaded, total) => {
+                  const pct = total > 0 ? Math.min(99.9, (loaded / total) * 100) : 0;
+                  applyProgress(loaded, total, pct, req.file.name, 0, 1);
+                },
+                signal: controller.signal,
+              }
+            );
+            if (req.targetSide === 'local') setLocalRefreshTick((t) => t + 1);
+            else setRemoteRefreshTick((t) => t + 1);
+
+            updateQueue((prev) =>
+              prev.map((it) =>
+                it.id === itemId
+                  ? {
+                      ...it,
+                      sent: req.file.size,
+                      total: req.file.size,
+                      percent: 100,
+                      filesDone: 1,
+                      filesTotal: 1,
+                      etaSec: 0,
+                      status: 'done',
+                    }
+                  : it
+              )
+            );
+          } else {
+            const res = await api.sftpSaveToDownloadsWithProgress(
+              req.srcSessionId,
+              req.srcPath,
+              (p) => applyProgress(p.sent, p.total, p.percent, p.file_name, p.files_done, p.files_total),
+              controller.signal
+            );
+            updateQueue((prev) =>
+              prev.map((it) =>
+                it.id === itemId
+                  ? {
+                      ...it,
+                      percent: 100,
+                      sent: it.total > it.sent ? it.total : it.sent,
+                      etaSec: 0,
+                      savedPath: res.saved_path,
+                      status: 'done',
+                    }
+                  : it
+              )
+            );
+          }
+        } catch (err) {
+          const isAbort = (err as Error).name === 'AbortError' || controller.signal.aborted;
+          updateQueue((prev) =>
+            prev.map((it) =>
+              it.id === itemId
+                ? {
+                    ...it,
+                    status: isAbort ? 'cancelled' : 'error',
+                    error: isAbort ? 'Transfer cancelled' : (err as Error).message,
+                  }
+                : it
+            )
           );
-          transferClearTimerRef.current = window.setTimeout(() => {
-            setActiveTransfer((prev) => (prev && prev.id === transferId ? null : prev));
-          }, 4000);
-        }
-      } catch (err) {
-        const isAbort = (err as Error).name === 'AbortError' || controller.signal.aborted;
-        if (transferSeqRef.current === transferId) {
-          setActiveTransfer((prev) =>
-            prev && prev.id === transferId
-              ? {
-                  ...prev,
-                  status: isAbort ? 'cancelled' : 'error',
-                  error: isAbort ? 'Transfer cancelled' : (err as Error).message,
-                }
-              : prev
-          );
-          if (isAbort) {
-            transferClearTimerRef.current = window.setTimeout(() => {
-              setActiveTransfer((prev) => (prev && prev.id === transferId ? null : prev));
-            }, 2500);
+          if (cancelledAllRef.current) {
+            break;
+          }
+        } finally {
+          if (transferAbortRef.current === controller) {
+            transferAbortRef.current = null;
           }
         }
-        throw err;
-      } finally {
-        if (transferAbortRef.current === controller) {
-          transferAbortRef.current = null;
-        }
       }
+    } finally {
+      queueWorkerRunningRef.current = false;
+      const snapshot = transferQueueRef.current;
+      const hasActive = snapshot.some((it) => it.status === 'running' || it.status === 'queued');
+      const hasErrors = snapshot.some((it) => it.status === 'error');
+      if (!hasActive && !hasErrors && snapshot.length > 0) {
+        transferClearTimerRef.current = window.setTimeout(() => {
+          setTransferQueue((prev) => {
+            const stillBusy = prev.some((it) => it.status === 'running' || it.status === 'queued' || it.status === 'error');
+            if (stillBusy) return prev;
+            transferQueueRef.current = [];
+            return [];
+          });
+          setQueueExpanded(false);
+        }, 5500);
+      }
+    }
+  }, [updateQueue]);
+
+  const enqueueTransfers = useCallback(
+    (reqs: TransferQueueRequest[]) => {
+      if (reqs.length === 0) return;
+      const created: QueueTransferItem[] = reqs.map((req) => {
+        const id = ++transferSeqRef.current;
+        if (req.kind === 'transfer') {
+          return {
+            id,
+            request: req,
+            kind: 'transfer',
+            name: req.srcName,
+            srcLabel: getEndpointLabel(req.srcSessionId, sessions),
+            dstLabel: getEndpointLabel(req.dstSessionId, sessions),
+            dstDir: req.dstDir,
+            currentFile: req.srcName,
+            sent: 0,
+            total: 0,
+            percent: 0,
+            filesDone: 0,
+            filesTotal: 1,
+            startedAt: null,
+            speedBps: 0,
+            etaSec: null,
+            status: 'queued',
+          };
+        }
+        if (req.kind === 'upload') {
+          return {
+            id,
+            request: req,
+            kind: 'upload',
+            name: req.file.name,
+            srcLabel: 'Browser Upload',
+            dstLabel: getEndpointLabel(req.dstSessionId, sessions),
+            dstDir: req.dstDir,
+            currentFile: req.file.name,
+            sent: 0,
+            total: req.file.size,
+            percent: 0,
+            filesDone: 0,
+            filesTotal: 1,
+            startedAt: null,
+            speedBps: 0,
+            etaSec: null,
+            status: 'queued',
+          };
+        }
+        return {
+          id,
+          request: req,
+          kind: 'download',
+          name: req.srcName,
+          srcLabel: getEndpointLabel(req.srcSessionId, sessions),
+          dstLabel: 'Localhost',
+          dstDir: '~/Downloads',
+          currentFile: req.srcName,
+          sent: 0,
+          total: 0,
+          percent: 0,
+          filesDone: 0,
+          filesTotal: 1,
+          startedAt: null,
+          speedBps: 0,
+          etaSec: null,
+          status: 'queued',
+        };
+      });
+
+      updateQueue((prev) => [...prev, ...created]);
+      void drainTransferQueue();
     },
-    [sessions]
+    [sessions, updateQueue, drainTransferQueue]
   );
 
-  const runTransferRef = useRef(runTransfer);
-  runTransferRef.current = runTransfer;
+  const enqueueTransfersRef = useRef(enqueueTransfers);
+  enqueueTransfersRef.current = enqueueTransfers;
+
+  const cancelAllTransfers = useCallback(() => {
+    cancelledAllRef.current = true;
+    updateQueue((prev) =>
+      prev.map((it) =>
+        it.status === 'queued'
+          ? { ...it, status: 'cancelled', error: 'Cancelled' }
+          : it
+      )
+    );
+    transferAbortRef.current?.abort();
+  }, [updateQueue]);
+
+  const removeQueuedItem = useCallback(
+    (id: number) => {
+      updateQueue((prev) => prev.filter((it) => it.id !== id));
+    },
+    [updateQueue]
+  );
+
+  const clearFinishedTransfers = useCallback(() => {
+    updateQueue((prev) =>
+      prev.filter((it) => it.status === 'running' || it.status === 'queued')
+    );
+  }, [updateQueue]);
 
   useEffect(() => {
     return () => {
+      cancelledAllRef.current = true;
       transferAbortRef.current?.abort();
       if (transferClearTimerRef.current) {
         window.clearTimeout(transferClearTimerRef.current);
@@ -1234,18 +1615,19 @@ export function SftpCommanderModal({
       const dstSess = targetSide === 'local' ? ctx.leftSessionId : ctx.rightSessionId;
       const dstDir = targetSide === 'local' ? ctx.localCwd : ctx.remoteCwd;
 
-      void runTransferRef
-        .current({
+      const draggedList =
+        current.entries && current.entries.length > 0 ? current.entries : [current.entry];
+      enqueueTransfersRef.current(
+        draggedList.map((entry) => ({
+          kind: 'transfer' as const,
           srcSessionId: srcSess,
-          srcPath: current.entry.path,
-          srcName: current.entry.name,
+          srcPath: entry.path,
+          srcName: entry.name,
           dstSessionId: dstSess,
           dstDir,
           targetSide,
-        })
-        .catch(() => {
-          // Error is shown in the transfer progress bar
-        });
+        }))
+      );
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
@@ -1326,138 +1708,244 @@ export function SftpCommanderModal({
         </div>
       </div>
 
-      {activeTransfer && (
-        <div
-          data-sftp-transfer-progress="true"
-          className={`border-b px-4 py-2.5 transition-colors ${
-            activeTransfer.status === 'error'
-              ? 'border-rose-500/35 bg-rose-950/35'
-              : activeTransfer.status === 'done'
-              ? 'border-emerald-500/35 bg-emerald-950/30'
-              : activeTransfer.status === 'cancelled'
-              ? 'border-amber-500/35 bg-amber-950/30'
-              : 'border-cyan-500/35 bg-slate-900/95'
-          }`}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2 min-w-0">
-              {activeTransfer.status === 'running' ? (
-                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-cyan-400" />
-              ) : activeTransfer.status === 'done' ? (
-                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-              ) : (
-                <AlertCircle
-                  className={`h-3.5 w-3.5 shrink-0 ${
-                    activeTransfer.status === 'cancelled' ? 'text-amber-400' : 'text-rose-400'
-                  }`}
-                />
-              )}
-              <span className="truncate font-semibold text-white" title={activeTransfer.name}>
-                {activeTransfer.status === 'done'
-                  ? `Copied "${activeTransfer.name}"`
-                  : activeTransfer.status === 'cancelled'
-                  ? `Cancelled "${activeTransfer.name}"`
-                  : activeTransfer.status === 'error'
-                  ? `Failed "${activeTransfer.name}"`
-                  : `Copying "${activeTransfer.name}"`}
-              </span>
-              <span className="hidden sm:inline truncate text-[11px] text-slate-400">
-                {activeTransfer.srcLabel} → {activeTransfer.dstLabel}:{activeTransfer.dstDir}
-              </span>
-              {activeTransfer.filesTotal > 1 && (
-                <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
-                  {activeTransfer.filesDone}/{activeTransfer.filesTotal} files
-                  {activeTransfer.status === 'running' && activeTransfer.currentFile
-                    ? ` · ${activeTransfer.currentFile}`
-                    : ''}
-                </span>
-              )}
-            </div>
+      {transferQueue.length > 0 && (() => {
+        const runningItem = transferQueue.find((it) => it.status === 'running') || null;
+        const primaryItem = runningItem || transferQueue[transferQueue.length - 1];
+        const queuedCount = transferQueue.filter((it) => it.status === 'queued').length;
+        const doneCount = transferQueue.filter((it) => it.status === 'done').length;
+        const errorCount = transferQueue.filter((it) => it.status === 'error').length;
+        const hasPendingOrRunning = Boolean(runningItem) || queuedCount > 0;
 
-            <div className="flex items-center gap-3 shrink-0 font-mono text-[11px]">
-              {activeTransfer.status === 'error' ? (
-                <span className="max-w-[320px] truncate text-rose-300" title={activeTransfer.error}>
-                  {activeTransfer.error}
-                </span>
-              ) : (
-                <>
-                  <span className="text-slate-200">
-                    {formatBytes(activeTransfer.sent)}
-                    {' / '}
-                    {activeTransfer.total > 0
-                      ? formatBytes(activeTransfer.total)
-                      : activeTransfer.status === 'done'
-                      ? formatBytes(activeTransfer.sent)
-                      : 'Calculating...'}
+        const verbFor = (it: QueueTransferItem) => {
+          if (it.status === 'done') {
+            return it.kind === 'upload' ? 'Uploaded' : it.kind === 'download' ? 'Downloaded' : 'Copied';
+          }
+          if (it.status === 'cancelled') return 'Cancelled';
+          if (it.status === 'error') return 'Failed';
+          if (it.status === 'queued') return 'Queued';
+          return it.kind === 'upload' ? 'Uploading' : it.kind === 'download' ? 'Downloading' : 'Copying';
+        };
+
+        return (
+          <div
+            data-sftp-transfer-progress="true"
+            className={`border-b transition-colors ${
+              primaryItem.status === 'error'
+                ? 'border-rose-500/35 bg-rose-950/35'
+                : primaryItem.status === 'done' && !hasPendingOrRunning
+                ? 'border-emerald-500/35 bg-emerald-950/30'
+                : primaryItem.status === 'cancelled' && !hasPendingOrRunning
+                ? 'border-amber-500/35 bg-amber-950/30'
+                : 'border-cyan-500/35 bg-slate-900/95'
+            }`}
+          >
+            <div className="px-4 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  {primaryItem.status === 'running' ? (
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-cyan-400" />
+                  ) : primaryItem.status === 'done' ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  ) : (
+                    <AlertCircle
+                      className={`h-3.5 w-3.5 shrink-0 ${
+                        primaryItem.status === 'cancelled' ? 'text-amber-400' : 'text-rose-400'
+                      }`}
+                    />
+                  )}
+                  <span className="truncate font-semibold text-white" title={primaryItem.name}>
+                    {verbFor(primaryItem)} &quot;{primaryItem.name}&quot;
                   </span>
-                  <span
-                    className={`font-bold ${
-                      activeTransfer.status === 'done'
-                        ? 'text-emerald-300'
-                        : activeTransfer.status === 'cancelled'
-                        ? 'text-amber-300'
-                        : 'text-cyan-300'
-                    }`}
-                  >
-                    {activeTransfer.percent.toFixed(1)}%
+                  <span className="hidden sm:inline truncate text-[11px] text-slate-400">
+                    {primaryItem.srcLabel} → {primaryItem.dstLabel}:{primaryItem.dstDir}
                   </span>
-                  {activeTransfer.status === 'running' && activeTransfer.speedBps > 0 && (
-                    <span className="hidden md:inline text-slate-400">
-                      {formatBytes(activeTransfer.speedBps)}/s
-                      {activeTransfer.etaSec !== null ? ` · ${formatEta(activeTransfer.etaSec)}` : ''}
+                  {primaryItem.filesTotal > 1 && (
+                    <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                      {primaryItem.filesDone}/{primaryItem.filesTotal} files
+                      {primaryItem.status === 'running' && primaryItem.currentFile
+                        ? ` · ${primaryItem.currentFile}`
+                        : ''}
                     </span>
                   )}
-                </>
-              )}
+                </div>
 
-              {activeTransfer.status === 'running' ? (
-                <button
-                  type="button"
-                  onClick={() => transferAbortRef.current?.abort()}
-                  className="rounded border border-rose-500/45 bg-rose-500/15 px-2 py-0.5 font-sans text-[11px] font-medium text-rose-200 transition-colors hover:bg-rose-500/25 hover:text-white"
-                >
-                  Cancel
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setActiveTransfer(null)}
-                  className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white"
-                  title="Dismiss"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
+                <div className="flex items-center gap-2.5 shrink-0 font-mono text-[11px]">
+                  {primaryItem.status === 'error' ? (
+                    <span className="max-w-[280px] truncate text-rose-300" title={primaryItem.error}>
+                      {primaryItem.error}
+                    </span>
+                  ) : (
+                    <>
+                      <span className="text-slate-200">
+                        {formatBytes(primaryItem.sent)}
+                        {' / '}
+                        {primaryItem.total > 0
+                          ? formatBytes(primaryItem.total)
+                          : primaryItem.status === 'done'
+                          ? formatBytes(primaryItem.sent)
+                          : 'Calculating...'}
+                      </span>
+                      <span
+                        className={`font-bold ${
+                          primaryItem.status === 'done'
+                            ? 'text-emerald-300'
+                            : primaryItem.status === 'cancelled'
+                            ? 'text-amber-300'
+                            : 'text-cyan-300'
+                        }`}
+                      >
+                        {primaryItem.percent.toFixed(1)}%
+                      </span>
+                      {primaryItem.status === 'running' && primaryItem.speedBps > 0 && (
+                        <span className="hidden md:inline text-slate-400">
+                          {formatBytes(primaryItem.speedBps)}/s
+                          {primaryItem.etaSec !== null ? ` · ${formatEta(primaryItem.etaSec)}` : ''}
+                        </span>
+                      )}
+                    </>
+                  )}
+
+                  {transferQueue.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setQueueExpanded((v) => !v)}
+                      className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800/90 px-2 py-0.5 font-sans text-[11px] font-medium text-slate-200 hover:border-slate-600 hover:text-white"
+                      title="Expand or collapse transfer queue"
+                    >
+                      <ListOrdered className="h-3 w-3 text-cyan-400" />
+                      <span>
+                        Queue ({doneCount}/{transferQueue.length}
+                        {queuedCount > 0 ? ` · ${queuedCount} left` : ''}
+                        {errorCount > 0 ? ` · ${errorCount} err` : ''})
+                      </span>
+                      {queueExpanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                    </button>
+                  )}
+
+                  {primaryItem.status === 'running' ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => transferAbortRef.current?.abort()}
+                        className="rounded border border-rose-500/45 bg-rose-500/15 px-2 py-0.5 font-sans text-[11px] font-medium text-rose-200 transition-colors hover:bg-rose-500/25 hover:text-white"
+                      >
+                        Cancel
+                      </button>
+                      {queuedCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={cancelAllTransfers}
+                          className="rounded border border-rose-500/45 bg-rose-600/25 px-2 py-0.5 font-sans text-[11px] font-medium text-rose-100 transition-colors hover:bg-rose-600/40"
+                        >
+                          Cancel All
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearFinishedTransfers();
+                        setQueueExpanded(false);
+                      }}
+                      className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                      title="Dismiss"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-800/90">
+                <div
+                  className={`h-full rounded-full transition-[width] duration-150 ease-out ${
+                    primaryItem.status === 'error'
+                      ? 'bg-rose-500'
+                      : primaryItem.status === 'done'
+                      ? 'bg-emerald-400'
+                      : primaryItem.status === 'cancelled'
+                      ? 'bg-amber-400'
+                      : 'bg-gradient-to-r from-cyan-400 via-sky-400 to-indigo-400'
+                  }`}
+                  style={{
+                    width: `${Math.max(
+                      primaryItem.status === 'running' && primaryItem.percent < 2 ? 2 : primaryItem.percent,
+                      0
+                    )}%`,
+                  }}
+                />
+              </div>
             </div>
-          </div>
 
-          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-800/90">
-            <div
-              className={`h-full rounded-full transition-[width] duration-150 ease-out ${
-                activeTransfer.status === 'error'
-                  ? 'bg-rose-500'
-                  : activeTransfer.status === 'done'
-                  ? 'bg-emerald-400'
-                  : activeTransfer.status === 'cancelled'
-                  ? 'bg-amber-400'
-                  : 'bg-gradient-to-r from-cyan-400 via-sky-400 to-indigo-400'
-              }`}
-              style={{
-                width: `${Math.max(
-                  activeTransfer.status === 'running' && activeTransfer.percent < 2 ? 2 : activeTransfer.percent,
-                  0
-                )}%`,
-              }}
-            />
+            {queueExpanded && transferQueue.length > 1 && (
+              <div className="max-h-44 overflow-y-auto border-t border-slate-800/90 bg-slate-950/75 px-4 py-2 space-y-1.5 text-[11px]">
+                <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400 pb-0.5">
+                  <span>Transfer Queue ({transferQueue.length} items)</span>
+                  <button
+                    type="button"
+                    onClick={clearFinishedTransfers}
+                    className="rounded px-1.5 py-0.5 font-sans normal-case text-slate-300 hover:bg-slate-800 hover:text-white"
+                  >
+                    Clear Finished
+                  </button>
+                </div>
+                {transferQueue.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-slate-900/70 px-2.5 py-1.5"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      {item.status === 'running' ? (
+                        <Loader2 className="h-3 w-3 shrink-0 animate-spin text-cyan-400" />
+                      ) : item.status === 'done' ? (
+                        <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-400" />
+                      ) : item.status === 'queued' ? (
+                        <ListOrdered className="h-3 w-3 shrink-0 text-slate-400" />
+                      ) : (
+                        <AlertCircle
+                          className={`h-3 w-3 shrink-0 ${
+                            item.status === 'cancelled' ? 'text-amber-400' : 'text-rose-400'
+                          }`}
+                        />
+                      )}
+                      <span className="truncate font-medium text-slate-200">{item.name}</span>
+                      <span className="hidden md:inline truncate text-[10px] text-slate-500">
+                        {item.srcLabel} → {item.dstLabel}:{item.dstDir}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0 font-mono text-[10px]">
+                      {item.status === 'error' ? (
+                        <span className="max-w-[180px] truncate text-rose-300" title={item.error}>
+                          {item.error}
+                        </span>
+                      ) : item.status === 'queued' ? (
+                        <span className="text-slate-400">Queued</span>
+                      ) : item.status === 'cancelled' ? (
+                        <span className="text-amber-300">Cancelled</span>
+                      ) : (
+                        <span className={item.status === 'done' ? 'text-emerald-300' : 'text-cyan-300'}>
+                          {item.percent.toFixed(0)}%
+                        </span>
+                      )}
+                      {item.status === 'queued' && (
+                        <button
+                          type="button"
+                          onClick={() => removeQueuedItem(item.id)}
+                          className="rounded p-0.5 text-slate-500 hover:bg-slate-800 hover:text-rose-300"
+                          title="Remove from queue"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
-        </div>
-      )}
-
-      {transferBanner && (
-        <div className="border-b border-cyan-500/30 bg-cyan-500/15 px-4 py-1.5 text-xs font-medium text-cyan-200">
-          {transferBanner}
-        </div>
-      )}
+        );
+      })()}
 
       {pointerDrag?.active && (
         <div
@@ -1465,7 +1953,11 @@ export function SftpCommanderModal({
           className="pointer-events-none fixed z-[60] flex items-center gap-2 rounded-lg border border-cyan-400/70 bg-slate-900/95 px-3 py-1.5 text-xs font-semibold text-cyan-200 shadow-2xl"
         >
           <UploadCloud className="h-3.5 w-3.5 text-cyan-400" />
-          <span className="max-w-[240px] truncate">{pointerDrag.entry.name}</span>
+          <span className="max-w-[240px] truncate">
+            {pointerDrag.entries && pointerDrag.entries.length > 1
+              ? `${pointerDrag.entry.name} (+ ${pointerDrag.entries.length - 1} more)`
+              : pointerDrag.entry.name}
+          </span>
           <span className="text-[10px] text-slate-400">→ Drop on target pane</span>
         </div>
       )}
@@ -1497,7 +1989,7 @@ export function SftpCommanderModal({
             if (targetSide === 'remote') setRemoteRefreshTick((t) => t + 1);
             else setLocalRefreshTick((t) => t + 1);
           }}
-          onRunTransfer={runTransfer}
+          onEnqueueTransfers={enqueueTransfers}
           onOpenEditor={(sessId, entry) => void handleOpenEditor(sessId, entry)}
           refreshSignal={localRefreshTick}
         />
@@ -1527,7 +2019,7 @@ export function SftpCommanderModal({
             if (targetSide === 'local') setLocalRefreshTick((t) => t + 1);
             else setRemoteRefreshTick((t) => t + 1);
           }}
-          onRunTransfer={runTransfer}
+          onEnqueueTransfers={enqueueTransfers}
           onOpenEditor={(sessId, entry) => void handleOpenEditor(sessId, entry)}
           refreshSignal={remoteRefreshTick}
         />

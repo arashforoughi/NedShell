@@ -573,11 +573,98 @@ export const api = {
     return `/api/sftp/${encodeURIComponent(sessionId)}/download?${q.toString()}`;
   },
 
+  async sftpSaveToDownloadsWithProgress(
+    sessionId: string,
+    remotePath: string,
+    onProgress: (p: SftpTransferProgress) => void,
+    signal?: AbortSignal
+  ): Promise<{ saved_path: string }> {
+    const res = await fetch(`/api/sftp/${encodeURIComponent(sessionId)}/save-local-stream`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: remotePath }),
+      signal,
+    });
+    if (!res.ok) {
+      throw new Error((await res.text()) || `Download failed (${res.status})`);
+    }
+    if (!res.body) {
+      return this.sftpSaveToDownloads(sessionId, remotePath);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let savedPath = "";
+
+    const handleLine = (rawLine: string) => {
+      const line = rawLine.trim();
+      if (!line) return;
+      const evt = JSON.parse(line) as {
+        type: "progress" | "done" | "error";
+        file_name?: string;
+        sent?: number;
+        total?: number;
+        percent?: number;
+        files_done?: number;
+        files_total?: number;
+        saved_path?: string;
+        error?: string;
+      };
+      if (evt.type === "progress") {
+        onProgress({
+          file_name: evt.file_name || "",
+          sent: evt.sent || 0,
+          total: evt.total || 0,
+          percent: evt.percent || 0,
+          files_done: evt.files_done || 0,
+          files_total: evt.files_total || 0,
+        });
+      } else if (evt.type === "done") {
+        savedPath = evt.saved_path || "";
+        onProgress({
+          file_name: evt.file_name || "",
+          sent: evt.sent || 0,
+          total: evt.total || 0,
+          percent: 100,
+          files_done: evt.files_total || 1,
+          files_total: evt.files_total || 1,
+        });
+      } else if (evt.type === "error") {
+        throw new Error(evt.error || "Download failed");
+      }
+    };
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let nlIdx = buffer.indexOf("\n");
+        while (nlIdx !== -1) {
+          const line = buffer.slice(0, nlIdx);
+          buffer = buffer.slice(nlIdx + 1);
+          handleLine(line);
+          nlIdx = buffer.indexOf("\n");
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        handleLine(buffer);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    return { saved_path: savedPath };
+  },
+
   sftpUploadWithProgress(
     sessionId: string,
     dirPath: string,
     file: File,
-    onProgress: (pct: number) => void
+    onProgress: (pct: number) => void,
+    options?: { onBytes?: (loaded: number, total: number) => void; signal?: AbortSignal }
   ): Promise<void> {
     return new Promise((resolve, reject) => {
       const q = new URLSearchParams({ path: dirPath });
@@ -585,21 +672,51 @@ export const api = {
       form.append("file", file);
 
       const xhr = new XMLHttpRequest();
+      const onAbort = () => {
+        xhr.abort();
+      };
+      if (options?.signal) {
+        if (options.signal.aborted) {
+          const abortErr = new Error("Upload cancelled");
+          abortErr.name = "AbortError";
+          reject(abortErr);
+          return;
+        }
+        options.signal.addEventListener("abort", onAbort, { once: true });
+      }
+      const cleanup = () => {
+        options?.signal?.removeEventListener("abort", onAbort);
+      };
+
       xhr.open("POST", `/api/sftp/${encodeURIComponent(sessionId)}/upload?${q.toString()}`);
       xhr.upload.onprogress = (ev) => {
-        if (ev.lengthComputable && ev.total > 0) {
-          onProgress(Math.min(100, Math.round((ev.loaded / ev.total) * 100)));
+        const total = ev.lengthComputable && ev.total > 0 ? ev.total : file.size;
+        if (total > 0) {
+          const pct = Math.min(100, Math.round((ev.loaded / total) * 100));
+          onProgress(pct);
+          options?.onBytes?.(ev.loaded, total);
         }
       };
       xhr.onload = () => {
+        cleanup();
         if (xhr.status >= 200 && xhr.status < 300) {
           onProgress(100);
+          options?.onBytes?.(file.size, file.size);
           resolve();
         } else {
           reject(new Error(xhr.responseText || `Upload failed (${xhr.status})`));
         }
       };
-      xhr.onerror = () => reject(new Error("Network error during SFTP upload"));
+      xhr.onabort = () => {
+        cleanup();
+        const abortErr = new Error("Upload cancelled");
+        abortErr.name = "AbortError";
+        reject(abortErr);
+      };
+      xhr.onerror = () => {
+        cleanup();
+        reject(new Error("Network error during SFTP upload"));
+      };
       xhr.send(form);
     });
   },
