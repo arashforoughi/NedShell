@@ -158,6 +158,7 @@ jobs:
           ### Native Desktop & Packages
           - **macOS (Apple Silicon & Intel):** Download \`NedShell_${VERSION}_macOS_universal.dmg\` and drag **NedShell** to \`/Applications\`.
           - **Debian / Ubuntu / RHEL / Fedora:** \`.deb\` and \`.rpm\` packages include both the \`systemd\` daemon (\`/usr/bin/nedshell\`) and the native GTK/WebKitGTK desktop app (\`/usr/bin/nedshell-desktop\`).
+            - **Windows 10/11 (x64):** Download \`NedShell_${VERSION}_windows_amd64-installer.exe\` (NSIS installer) or \`NedShell_${VERSION}_windows_amd64_portable.zip\` (standalone \`.exe\`). *(Unsigned build: if Windows SmartScreen prompts on first launch, click **More info → Run anyway**.)*
 
           ### Container Image
           \`\`\`bash
@@ -251,6 +252,130 @@ jobs:
           ### Native Desktop & Packages
           - **macOS (Apple Silicon & Intel):** Download \`NedShell_${VERSION}_macOS_universal.dmg\` and drag **NedShell** to \`/Applications\`.
           - **Debian / Ubuntu / RHEL / Fedora:** \`.deb\` and \`.rpm\` packages include both the \`systemd\` daemon (\`/usr/bin/nedshell\`) and the native GTK/WebKitGTK desktop app (\`/usr/bin/nedshell-desktop\`).
+            - **Windows 10/11 (x64):** Download \`NedShell_${VERSION}_windows_amd64-installer.exe\` (NSIS installer) or \`NedShell_${VERSION}_windows_amd64_portable.zip\` (standalone \`.exe\`). *(Unsigned build: if Windows SmartScreen prompts on first launch, click **More info → Run anyway**.)*
+
+          ### Container Image
+          \`\`\`bash
+          docker pull ghcr.io/arashforoughi/nedshell:${TAG}
+          \`\`\`
+          BODY
+          )
+
+          merge_checksums
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" --clobber "${files[@]}" SHA256SUMS.txt
+          else
+            if ! gh release create "${TAG}" --title "${TAG}" --generate-notes --notes "${RELEASE_BODY}" "${files[@]}" SHA256SUMS.txt; then
+              merge_checksums
+              gh release upload "${TAG}" --clobber "${files[@]}" SHA256SUMS.txt
+            fi
+          fi
+
+  windows-desktop:
+    runs-on: windows-latest
+    env:
+      GOPROXY: https://proxy.golang.org,direct
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26"
+
+      - name: Ensure NSIS is installed
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            if (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") {
+              "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            } else {
+              choco install nsis -y
+              "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
+
+      - name: Build frontend & native Windows Desktop App (.exe portable + NSIS installer)
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          npm --prefix web ci
+          npm --prefix web run build
+          mkdir -p cmd/desktop/dist dist
+          find cmd/desktop/dist -mindepth 1 ! -name '.gitkeep' -delete
+          cp -r web/dist/. cmd/desktop/dist/
+          go install github.com/wailsapp/wails/v2/cmd/wails@latest
+          WAILS_BIN="$(go env GOPATH)/bin/wails.exe"
+
+          # 1. Portable standalone NedShell.exe
+          (cd cmd/desktop && "$WAILS_BIN" build -platform windows/amd64 -skipbindings -s)
+          stage="$(mktemp -d)"
+          pkg_dir="${stage}/NedShell_${VERSION}_windows_amd64_portable"
+          mkdir -p "$pkg_dir"
+          cp cmd/desktop/build/bin/NedShell.exe "${pkg_dir}/NedShell.exe"
+          cp README.md LICENSE "$pkg_dir/" 2>/dev/null || true
+          powershell -NoProfile -Command "Compress-Archive -Path '${pkg_dir}' -DestinationPath 'dist/NedShell_${VERSION}_windows_amd64_portable.zip' -Force"
+
+          # 2. NSIS Windows Installer (.exe)
+          (cd cmd/desktop && "$WAILS_BIN" build -platform windows/amd64 -nsis -skipbindings -s)
+          installer="$(find cmd/desktop/build/bin -maxdepth 1 -iname '*-installer.exe' | head -n 1)"
+          if [ -z "$installer" ]; then
+            echo "ERROR: NSIS installer .exe not found in cmd/desktop/build/bin"
+            ls -la cmd/desktop/build/bin
+            exit 1
+          fi
+          cp "$installer" "dist/NedShell_${VERSION}_windows_amd64-installer.exe"
+          ls -lh dist/
+
+      - name: Upload Windows desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-desktop
+          path: dist/*windows*
+
+      - name: Publish Windows desktop assets to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+
+          cd dist
+          shopt -s nullglob
+          files=(*-installer.exe *_portable.zip)
+
+          merge_checksums() {
+            sha256sum "${files[@]}" > new.sha256
+            rm -f existing.sha256
+            gh release download "${TAG}" -p "SHA256SUMS.txt" -O existing.sha256 2>/dev/null || true
+            if [ -s existing.sha256 ]; then
+              cp existing.sha256 merged.sha256
+              for f in "${files[@]}"; do
+                grep -Fv "  ${f}" merged.sha256 > merged.tmp || true
+                mv merged.tmp merged.sha256
+              done
+              cat new.sha256 >> merged.sha256
+              sort -k2,2 merged.sha256 > SHA256SUMS.txt
+              rm -f existing.sha256 merged.sha256 new.sha256
+            else
+              sort -k2,2 new.sha256 > SHA256SUMS.txt
+              rm -f existing.sha256 new.sha256
+            fi
+          }
+
+          RELEASE_BODY=$(cat <<BODY
+          ### Native Desktop & Packages
+          - **macOS (Apple Silicon & Intel):** Download \`NedShell_${VERSION}_macOS_universal.dmg\` and drag **NedShell** to \`/Applications\`.
+          - **Debian / Ubuntu / RHEL / Fedora:** \`.deb\` and \`.rpm\` packages include both the \`systemd\` daemon (\`/usr/bin/nedshell\`) and the native GTK/WebKitGTK desktop app (\`/usr/bin/nedshell-desktop\`).
+          - **Windows 10/11 (x64):** Download \`NedShell_${VERSION}_windows_amd64-installer.exe\` (NSIS installer) or \`NedShell_${VERSION}_windows_amd64_portable.zip\` (standalone \`.exe\`). *(Unsigned build: if Windows SmartScreen prompts on first launch, click **More info → Run anyway**.)*
 
           ### Container Image
           \`\`\`bash

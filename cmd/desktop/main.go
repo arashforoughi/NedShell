@@ -19,6 +19,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/linux"
 	"github.com/wailsapp/wails/v2/pkg/options/mac"
+	"github.com/wailsapp/wails/v2/pkg/options/windows"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -94,8 +95,8 @@ func main() {
 	dataDir := resolveDesktopDataDir()
 	useNativeLinuxTitlebar := strings.EqualFold(strings.TrimSpace(os.Getenv("NEDSHELL_NATIVE_TITLEBAR")), "1") ||
 		strings.EqualFold(strings.TrimSpace(os.Getenv("NEDSHELL_NATIVE_TITLEBAR")), "true")
-	framelessWindow := stdruntime.GOOS == "linux" && !useNativeLinuxTitlebar
-	if framelessWindow && strings.TrimSpace(os.Getenv("GDK_BACKEND")) == "" {
+	framelessWindow := (stdruntime.GOOS == "linux" || stdruntime.GOOS == "windows") && !useNativeLinuxTitlebar
+	if stdruntime.GOOS == "linux" && framelessWindow && strings.TrimSpace(os.Getenv("GDK_BACKEND")) == "" {
 		// On KDE Plasma / Wayland, KWin ignores GTK3 gtk_window_set_decorated(FALSE).
 		// Prefer X11/XWayland (with Wayland fallback) so frameless mode drops the OS titlebar cleanly.
 		_ = os.Setenv("GDK_BACKEND", "x11,wayland")
@@ -202,6 +203,12 @@ func main() {
 				Message: "Self-Hosted Web SSH Workspace, SFTP Browser & Encrypted Vault\nCreated by Arash Foroughi",
 				Icon:    appIcon,
 			},
+		},
+		Windows: &windows.Options{
+			WebviewIsTransparent: false,
+			WindowIsTranslucent:  false,
+			DisableWindowIcon:    false,
+			Theme:                windows.Dark,
 		},
 		Linux: &linux.Options{
 			Icon:        appIcon,

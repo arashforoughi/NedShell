@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -218,6 +219,14 @@ func (m *TelemetryManager) CollectHostWithFallback(candidateHops []Hop, diskMoun
 
 func (m *TelemetryManager) CollectLocal(diskMount string) HostTelemetry {
 	mount := sanitizeDiskMount(diskMount)
+	if runtime.GOOS == "windows" {
+		return HostTelemetry{
+			Supported:   false,
+			DiskMount:   mount,
+			CollectedAt: time.Now().UTC(),
+			Error:       "local telemetry is not available on Windows",
+		}
+	}
 	m.mu.Lock()
 	if m.localSample != nil && m.localMount == mount && time.Since(m.localSampledAt) < 3*time.Second {
 		cached := *m.localSample

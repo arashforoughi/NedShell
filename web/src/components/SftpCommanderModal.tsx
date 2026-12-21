@@ -42,7 +42,7 @@ interface DragPayload {
 }
 
 function joinRemotePath(base: string, child: string): string {
-  if (child.startsWith('/')) return child;
+  if (child.startsWith('/') || /^[A-Za-z]:/.test(child)) return child;
   const cleanBase = base === '/' ? '' : base.replace(/\/+$/, '');
   return `${cleanBase}/${child}`;
 }
@@ -50,8 +50,11 @@ function joinRemotePath(base: string, child: string): string {
 function parentRemotePath(p: string): string {
   const clean = p.replace(/\/+$/, '');
   if (!clean || clean === '/') return '/';
+  if (/^[A-Za-z]:$/.test(clean)) return '/';
   const idx = clean.lastIndexOf('/');
-  return idx <= 0 ? '/' : clean.slice(0, idx);
+  if (idx <= 0) return '/';
+  const parent = clean.slice(0, idx);
+  return /^[A-Za-z]:$/.test(parent) ? `${parent}/` : parent;
 }
 
 interface TransferRequest {
@@ -116,14 +119,24 @@ function formatModTime(raw?: string): string {
 }
 
 function splitBreadcrumbs(cwd: string): Array<{ label: string; path: string }> {
-  const clean = cwd.trim();
-  if (!clean || clean === '.') return [{ label: '/', path: '/' }];
+  const clean = cwd.trim().replace(/\\/g, '/');
+  if (!clean || clean === '.' || clean === '/') return [{ label: '/', path: '/' }];
   const parts = clean.split('/').filter(Boolean);
+  const isWinDrive = /^[A-Za-z]:$/.test(parts[0] || '');
   const crumbs: Array<{ label: string; path: string }> = [{ label: '/', path: '/' }];
   let acc = '';
-  for (const part of parts) {
-    acc += `/${part}`;
-    crumbs.push({ label: part, path: acc });
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (isWinDrive && i === 0) {
+      acc = `${part}/`;
+      crumbs.push({ label: part, path: acc });
+    } else if (isWinDrive) {
+      acc = `${acc.replace(/\/+$/, '')}/${part}`;
+      crumbs.push({ label: part, path: acc });
+    } else {
+      acc += `/${part}`;
+      crumbs.push({ label: part, path: acc });
+    }
   }
   return crumbs;
 }

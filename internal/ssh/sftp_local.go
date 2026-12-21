@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -16,7 +17,80 @@ func isLocalHostSession(sessionID string) bool {
 	return sessionID == "__local__" || sessionID == "__host__"
 }
 
+func isWindowsDrivePrefix(p string) bool {
+	if len(p) < 2 || p[1] != ':' {
+		return false
+	}
+	c := p[0]
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+}
+
+func isWindowsDriveRoot(displayPath string) bool {
+	return len(displayPath) == 3 && isWindowsDrivePrefix(displayPath) && displayPath[2] == '/'
+}
+
+func normalizeWindowsPath(rawPath string) (actualPath string, displayPath string, err error) {
+	homeDir, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(homeDir) == "" {
+		homeDir = `C:\`
+	}
+	homeSlash := filepath.ToSlash(homeDir)
+	if len(homeSlash) == 2 && isWindowsDrivePrefix(homeSlash) {
+		homeSlash += "/"
+	}
+
+	p := strings.TrimSpace(strings.ReplaceAll(rawPath, `\`, "/"))
+	if p == "" || p == "." || p == "~" {
+		p = homeSlash
+	} else if p == "/" {
+		return "/", "/", nil
+	} else if strings.HasPrefix(p, "~/") {
+		p = path.Join(homeSlash, p[2:])
+	} else if strings.HasPrefix(p, "/") && len(p) >= 3 && isWindowsDrivePrefix(p[1:]) {
+		p = p[1:]
+	} else if !isWindowsDrivePrefix(p) {
+		p = path.Join(homeSlash, p)
+	}
+
+	clean := path.Clean(p)
+	if len(clean) == 2 && isWindowsDrivePrefix(clean) {
+		clean += "/"
+	}
+	if isWindowsDrivePrefix(clean) {
+		clean = strings.ToUpper(clean[:1]) + clean[1:]
+	}
+	if len(clean) == 2 && isWindowsDrivePrefix(clean) {
+		clean += "/"
+	}
+	return filepath.FromSlash(clean), clean, nil
+}
+
+func listWindowsDrives() []FileEntry {
+	var drives []FileEntry
+	for ch := 'A'; ch <= 'Z'; ch++ {
+		root := fmt.Sprintf("%c:\\", ch)
+		if info, err := os.Stat(root); err == nil && info.IsDir() {
+			label := fmt.Sprintf("%c:", ch)
+			drives = append(drives, FileEntry{
+				Name:      label,
+				Path:      fmt.Sprintf("%c:/", ch),
+				Size:      0,
+				Mode:      info.Mode().String(),
+				OctalMode: "0755",
+				ModTime:   info.ModTime(),
+				IsDir:     true,
+			})
+		}
+	}
+	return drives
+}
+
 func resolveHostFSPath(rawPath string) (actualPath string, displayPath string, uid int, gid int, err error) {
+	if runtime.GOOS == "windows" {
+		actual, display, normErr := normalizeWindowsPath(rawPath)
+		return actual, display, 0, 0, normErr
+	}
+
 	_, _, targetUser := HostTargetConfig()
 	homeDir, uid, gid := ResolveHostUserHome(targetUser)
 
@@ -52,6 +126,10 @@ func localListDir(dir string) (string, []FileEntry, error) {
 		return "", nil, err
 	}
 
+	if runtime.GOOS == "windows" && displayDir == "/" {
+		return "/", listWindowsDrives(), nil
+	}
+
 	dirEntries, err := os.ReadDir(actualDir)
 	if err != nil {
 		return displayDir, nil, err
@@ -77,9 +155,14 @@ func localListDir(dir string) (string, []FileEntry, error) {
 			}
 		}
 
+		entryPath := path.Join(displayDir, de.Name())
+		if runtime.GOOS == "windows" && isWindowsDriveRoot(displayDir) {
+			entryPath = displayDir + de.Name()
+		}
+
 		entries = append(entries, FileEntry{
 			Name:      de.Name(),
-			Path:      path.Join(displayDir, de.Name()),
+			Path:      entryPath,
 			Size:      size,
 			Mode:      info.Mode().String(),
 			OctalMode: fmt.Sprintf("%04o", effectiveMode.Perm()),
@@ -236,7 +319,7 @@ func localDelete(remotePath string) error {
 	if err != nil {
 		return err
 	}
-	if displayPath == "" || displayPath == "/" {
+	if displayPath == "" || displayPath == "/" || (runtime.GOOS == "windows" && isWindowsDriveRoot(displayPath)) {
 		return errors.New("refusing to delete root directory")
 	}
 	return os.RemoveAll(actualPath)

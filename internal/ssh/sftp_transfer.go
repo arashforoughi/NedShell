@@ -210,7 +210,7 @@ func (m *SFTPManager) TransferEntryWithProgress(
 	srcLocal := isLocalHostSession(srcID)
 	dstLocal := isLocalHostSession(dstID)
 
-	base := path.Base(strings.TrimRight(srcPath, "/"))
+	base := path.Base(strings.TrimRight(strings.ReplaceAll(srcPath, `\`, "/"), "/"))
 	if base == "" || base == "." || base == "/" {
 		return "", fmt.Errorf("invalid source path %q", srcPath)
 	}

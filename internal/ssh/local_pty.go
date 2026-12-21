@@ -16,8 +16,13 @@ import (
 	"sync"
 
 	"github.com/coder/websocket"
-	"github.com/creack/pty"
 )
+
+type localPTYSession interface {
+	io.ReadWriteCloser
+	Resize(cols, rows int) error
+	Wait() error
+}
 
 var (
 	hostNsOnce sync.Once
@@ -27,7 +32,7 @@ var (
 // canEnterHostNamespace checks if NedShell is running in a container with host PID/namespace access.
 func canEnterHostNamespace() bool {
 	hostNsOnce.Do(func() {
-		if !IsRunningInContainer() {
+		if runtime.GOOS == "windows" || !IsRunningInContainer() {
 			return
 		}
 		if _, err := exec.LookPath("nsenter"); err != nil {
@@ -49,7 +54,7 @@ func IsLocalPTYEnabled() bool {
 // ResolveLocalShell picks the best interactive shell available on the local machine.
 func ResolveLocalShell() string {
 	if runtime.GOOS == "windows" {
-		for _, c := range []string{strings.TrimSpace(os.Getenv("COMSPEC")), "pwsh.exe", "powershell.exe", "cmd.exe"} {
+		for _, c := range []string{"pwsh.exe", "powershell.exe", strings.TrimSpace(os.Getenv("COMSPEC")), "cmd.exe"} {
 			if c == "" {
 				continue
 			}
@@ -121,7 +126,6 @@ func runLocalOrHostCommand(args ...string) ([]byte, error) {
 		_, _, targetUser := HostTargetConfig()
 		nsArgs := []string{"-t", "1", "-m", "-u", "-i", "-n", "-p"}
 		if targetUser != "" {
-			// Run as targetUser on host if the user exists, otherwise root
 			quoted := make([]string, len(args))
 			for i, a := range args {
 				quoted[i] = "'" + strings.ReplaceAll(a, "'", "'\\''") + "'"
@@ -166,18 +170,17 @@ func ServeLocalTerminalWS(
 		defer registry.unregister(regID)
 	}
 
-	cmd := buildLocalShellCommand()
-	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 24, Cols: 80})
+	session, err := startLocalPTY(80, 24)
 	if err != nil {
 		_ = wsConn.Write(ctx, websocket.MessageBinary, []byte("\r\n\x1b[31mFailed to start local PTY: "+err.Error()+"\x1b[0m\r\n"))
 		return
 	}
 
+	var closeOnce sync.Once
 	cleanup := func() {
-		_ = ptmx.Close()
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
+		closeOnce.Do(func() {
+			_ = session.Close()
+		})
 	}
 	defer cleanup()
 
@@ -190,7 +193,7 @@ func ServeLocalTerminalWS(
 	go func() {
 		buf := make([]byte, 32*1024)
 		for {
-			n, readErr := ptmx.Read(buf)
+			n, readErr := session.Read(buf)
 			if n > 0 {
 				if writeErr := wsConn.Write(ctx, websocket.MessageBinary, buf[:n]); writeErr != nil {
 					cancel()
@@ -217,27 +220,31 @@ func ServeLocalTerminalWS(
 			}
 			switch msgType {
 			case websocket.MessageBinary:
-				if _, err := io.Copy(ptmx, bytes.NewReader(data)); err != nil {
+				if _, err := io.Copy(session, bytes.NewReader(data)); err != nil {
 					return
 				}
 			case websocket.MessageText:
 				var ctrl controlMsg
 				if json.Unmarshal(data, &ctrl) == nil && ctrl.Type == "resize" && ctrl.Cols > 0 && ctrl.Rows > 0 {
-					_ = pty.Setsize(ptmx, &pty.Winsize{
-						Rows: uint16(ctrl.Rows),
-						Cols: uint16(ctrl.Cols),
-					})
+					_ = session.Resize(ctrl.Cols, ctrl.Rows)
 				}
 			}
 		}
 	}()
 
-	_ = cmd.Wait()
+	_ = session.Wait()
 	_ = wsConn.Close(websocket.StatusNormalClosure, "local shell exited")
 }
 
 // ListLocalTmuxSessions inspects local/host tmux sessions when using the tmux bar on a Localhost tab.
 func ListLocalTmuxSessions() TmuxSessionsResult {
+	if runtime.GOOS == "windows" {
+		return TmuxSessionsResult{
+			Installed: false,
+			Sessions:  []TmuxSession{},
+			Error:     "tmux is not available on native Windows",
+		}
+	}
 	out, err := runLocalOrHostCommand("tmux", "list-sessions", "-F", "#{session_name}|#{session_windows}|#{session_attached}|#{session_created}")
 	trimmed := strings.TrimSpace(string(out))
 	if err != nil && (strings.Contains(trimmed, "not found") || strings.Contains(trimmed, "No such file")) && !strings.Contains(trimmed, "error connecting to") {
@@ -278,6 +285,9 @@ func ListLocalTmuxSessions() TmuxSessionsResult {
 
 // KillLocalTmuxSessions terminates selected local/host tmux sessions or the tmux server.
 func KillLocalTmuxSessions(names []string, killServer bool) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	if killServer {
 		out, err := runLocalOrHostCommand("tmux", "kill-server")
 		if err != nil && !strings.Contains(string(out), "no server running") {
