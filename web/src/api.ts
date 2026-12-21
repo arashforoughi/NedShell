@@ -34,6 +34,43 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+export interface WeatherDaily {
+  date: string;
+  weather_code: number;
+  condition: string;
+  temp_max_c: number;
+  temp_min_c: number;
+}
+
+export interface WeatherResponse {
+  provider: string;
+  city: string;
+  country?: string;
+  latitude: number;
+  longitude: number;
+  timezone?: string;
+  updated_at: string;
+  current: {
+    temp_c: number;
+    feels_like_c: number;
+    humidity: number;
+    wind_kmh: number;
+    weather_code: number;
+    condition: string;
+    is_day: boolean;
+  };
+  daily: WeatherDaily[];
+}
+
+export interface WeatherCity {
+  name: string;
+  admin1?: string;
+  country: string;
+  country_code?: string;
+  latitude: number;
+  longitude: number;
+}
+
 export const api = {
   createTunnel: (rule: Omit<TunnelRule, 'id'>) =>
     request<TunnelRule>('/api/tunnels', {
@@ -859,6 +896,26 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ filename, content }),
     }),
+
+  getWeather: (params: {
+    lat: number;
+    lon: number;
+    city: string;
+    country?: string;
+    refresh?: boolean;
+  }) => {
+    const q = new URLSearchParams({
+      lat: String(params.lat),
+      lon: String(params.lon),
+      city: params.city,
+    });
+    if (params.country) q.set('country', params.country);
+    if (params.refresh) q.set('refresh', '1');
+    return request<WeatherResponse>(`/api/weather?${q.toString()}`);
+  },
+
+  searchWeatherCities: (q: string) =>
+    request<{ results: WeatherCity[] }>(`/api/weather/cities?q=${encodeURIComponent(q)}`),
 
     checkForUpdate: () =>
     request<{

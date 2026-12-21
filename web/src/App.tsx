@@ -93,6 +93,7 @@ import {
 import { loadAlertSettings, saveAlertSettings, type AlertSettings } from './alertConfig';
 import { api } from './api';
 import { BrandLogo } from './components/BrandLogo';
+import { WeatherWidget } from './components/WeatherWidget';
 import { AboutModal, loadCheckUpdateOnLogin } from './components/AboutModal';
 import type { PaletteAction } from './components/CommandPaletteModal';
 import { LoginModal } from './components/LoginModal';
@@ -7491,6 +7492,9 @@ export default function App() {
                     </div>
                   </div>
 
+                  {/* Home Weather Strip */}
+                  <WeatherWidget />
+
                   {/* Saved Workspaces Section */}
                   {savedWorkspaces.length > 0 && (
                     <section className="space-y-3.5">
@@ -8330,6 +8334,8 @@ export default function App() {
           hasActiveTab={!!activeTab}
           actions={paletteActions}
           onOpenSession={openSessionTab}
+          shortcutLabel={shortcuts.commandPalette.label}
+          onOpenSessionSplit={(sess) => openSessionInSplit(sess, 'top-right')}
           onRunSnippet={(snip) => handleRunSnippet(snip.command, snip.auto_enter, snip.name)}
           onToggleTunnel={handleToggleTunnel}
           onOpenQuickConnect={(prefill) => setQuickConnectPrefill(prefill)}
