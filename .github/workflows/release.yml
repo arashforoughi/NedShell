@@ -315,12 +315,15 @@ jobs:
 
           # 1. Portable standalone NedShell.exe
           (cd cmd/desktop && "$WAILS_BIN" build -platform windows/amd64 -skipbindings -s)
-          stage="$(mktemp -d)"
-          pkg_dir="${stage}/NedShell_${VERSION}_windows_amd64_portable"
+          rm -rf dist/win-stage
+          pkg_dir="dist/win-stage/NedShell_${VERSION}_windows_amd64_portable"
           mkdir -p "$pkg_dir"
           cp cmd/desktop/build/bin/NedShell.exe "${pkg_dir}/NedShell.exe"
           cp README.md LICENSE "$pkg_dir/" 2>/dev/null || true
-          powershell -NoProfile -Command "Compress-Archive -Path '${pkg_dir}' -DestinationPath 'dist/NedShell_${VERSION}_windows_amd64_portable.zip' -Force"
+          win_pkg_dir="$(cygpath -w "$pkg_dir")"
+          win_zip_dest="$(cygpath -w "dist/NedShell_${VERSION}_windows_amd64_portable.zip")"
+          powershell -NoProfile -Command "Compress-Archive -Path '${win_pkg_dir}' -DestinationPath '${win_zip_dest}' -Force"
+          rm -rf dist/win-stage
 
           # 2. NSIS Windows Installer (.exe)
           (cd cmd/desktop && "$WAILS_BIN" build -platform windows/amd64 -nsis -skipbindings -s)
