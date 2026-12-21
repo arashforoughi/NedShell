@@ -304,6 +304,23 @@ const FS_HIDE_TOPBAR_KEY = 'nedshell_fs_hide_topbar';
 const FS_HIDE_SIDEBAR_KEY = 'nedshell_fs_hide_sidebar';
 const RESTORE_TABS_KEY = 'nedshell_restore_tabs_v1';
 const SAVED_TABS_KEY = 'nedshell_saved_tabs_v1';
+const SAVED_WORKSPACES_KEY = 'nedshell_saved_workspaces_v1';
+
+interface SavedWorkspaceTab {
+  sessionId: string;
+  type?: Session['type'];
+  label: string;
+}
+
+interface SavedWorkspace {
+  id: string;
+  name: string;
+  description?: string;
+  layoutMode: LayoutMode;
+  tabs: SavedWorkspaceTab[];
+  tunnelIds: string[];
+  updatedAt: string;
+}
 
 interface PersistedTabSnapshot {
   tabs: Array<{
@@ -1363,6 +1380,207 @@ export default function App() {
   const [showStorageModal, setShowStorageModal] = useState(false);
   const [showVaultModal, setShowVaultModal] = useState(false);
   const [vaultModalTab, setVaultModalTab] = useState<'credentials' | 'security'>('credentials');
+  const [savedWorkspaces, setSavedWorkspaces] = useState<SavedWorkspace[]>(() => {
+    try {
+      const raw = localStorage.getItem(SAVED_WORKSPACES_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw) as unknown;
+      return Array.isArray(parsed) ? (parsed as SavedWorkspace[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
+  const [editingWorkspaceId, setEditingWorkspaceId] = useState<string | null>(null);
+  const [wsNameDraft, setWsNameDraft] = useState('');
+  const [wsDescDraft, setWsDescDraft] = useState('');
+  const [wsLayoutDraft, setWsLayoutDraft] = useState<LayoutMode>('cols');
+  const [wsTabsDraft, setWsTabsDraft] = useState<SavedWorkspaceTab[]>([]);
+  const [wsTunnelIdsDraft, setWsTunnelIdsDraft] = useState<string[]>([]);
+  const [launchingWorkspaceId, setLaunchingWorkspaceId] = useState<string | null>(null);
+
+  const persistWorkspaces = useCallback((next: SavedWorkspace[]) => {
+    setSavedWorkspaces(next);
+    try {
+      localStorage.setItem(SAVED_WORKSPACES_KEY, JSON.stringify(next));
+    } catch {}
+    void api.savePreferences({ ui_state: { saved_workspaces: next } }).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!status.authenticated || !status.unlocked) return;
+    let cancelled = false;
+    api
+      .getPreferences()
+      .then((prefs) => {
+        if (cancelled) return;
+        const remote = prefs?.ui_state?.saved_workspaces;
+        if (Array.isArray(remote)) {
+          setSavedWorkspaces(remote as SavedWorkspace[]);
+          try {
+            localStorage.setItem(SAVED_WORKSPACES_KEY, JSON.stringify(remote));
+          } catch {}
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [status.authenticated, status.unlocked]);
+
+  const openSaveCurrentWorkspaceModal = useCallback(() => {
+    const orderedIds =
+      paneTabIds.length > 0
+        ? [
+            ...paneTabIds,
+            ...tabs.map((t) => t.tabId).filter((id) => !paneTabIds.includes(id)),
+          ]
+        : tabs.map((t) => t.tabId);
+    const tabMap = new Map(tabs.map((t) => [t.tabId, t]));
+    const capturedTabs: SavedWorkspaceTab[] = [];
+    for (const tid of orderedIds) {
+      const t = tabMap.get(tid);
+      if (!t) continue;
+      capturedTabs.push({
+        sessionId: t.session.type === 'local' ? '__local__' : t.session.id,
+        type: t.session.type,
+        label: t.customTitle || t.session.name || 'Localhost',
+      });
+    }
+    const activeTunnelIds = tunnels.filter((t) => t.running).map((t) => t.id);
+
+    setEditingWorkspaceId(null);
+    setWsNameDraft(
+      capturedTabs.length > 0
+        ? `Workspace (${capturedTabs.slice(0, 2).map((t) => t.label).join(' + ')})`
+        : ''
+    );
+    setWsDescDraft('');
+    setWsLayoutDraft(
+      capturedTabs.length >= 3 ? 'grid' : capturedTabs.length === 2 ? (layoutMode === 'single' ? 'cols' : layoutMode) : layoutMode
+    );
+    setWsTabsDraft(capturedTabs);
+    setWsTunnelIdsDraft(activeTunnelIds);
+    setWorkspaceModalOpen(true);
+  }, [tabs, paneTabIds, tunnels, layoutMode]);
+
+  const openEditWorkspaceModal = useCallback((ws: SavedWorkspace) => {
+    setEditingWorkspaceId(ws.id);
+    setWsNameDraft(ws.name);
+    setWsDescDraft(ws.description || '');
+    setWsLayoutDraft(ws.layoutMode);
+    setWsTabsDraft(ws.tabs);
+    setWsTunnelIdsDraft(ws.tunnelIds || []);
+    setWorkspaceModalOpen(true);
+  }, []);
+
+  const handleSaveWorkspaceSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = wsNameDraft.trim();
+    if (!cleanName) {
+      notify('Enter a workspace name first');
+      return;
+    }
+    if (wsTabsDraft.length === 0 && wsTunnelIdsDraft.length === 0) {
+      notify('Add at least one host/Localhost tab or tunnel to the workspace');
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const entry: SavedWorkspace = {
+      id: editingWorkspaceId || `ws_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: cleanName,
+      description: wsDescDraft.trim() || undefined,
+      layoutMode: wsLayoutDraft,
+      tabs: wsTabsDraft,
+      tunnelIds: wsTunnelIdsDraft,
+      updatedAt: nowIso,
+    };
+    const next = editingWorkspaceId
+      ? savedWorkspaces.map((w) => (w.id === editingWorkspaceId ? entry : w))
+      : [entry, ...savedWorkspaces];
+    persistWorkspaces(next);
+    setWorkspaceModalOpen(false);
+    notify(`Saved workspace "${cleanName}"`);
+  };
+
+  const handleDeleteWorkspace = (ws: SavedWorkspace) => {
+    const next = savedWorkspaces.filter((w) => w.id !== ws.id);
+    persistWorkspaces(next);
+    notify(`Deleted workspace "${ws.name}"`);
+  };
+
+  const launchWorkspace = async (ws: SavedWorkspace) => {
+      setLaunchingWorkspaceId(ws.id);
+      try {
+        const byId = new Map(sessions.map((s) => [s.id, s]));
+        const stamp = Date.now();
+        const launchedTabs: OpenTab[] = [];
+
+        ws.tabs.forEach((item, idx) => {
+          const tabId = `ws_${stamp}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+          if (item.type === 'local' || item.sessionId === '__local__') {
+            launchedTabs.push({
+              tabId,
+              session: {
+                id: '__local__',
+                type: 'local',
+                name: 'Localhost',
+                host: 'localhost',
+                port: 0,
+                username: 'local',
+                credential_id: '',
+              },
+              customTitle: item.label && item.label !== 'Localhost' ? item.label : undefined,
+            });
+          } else {
+            const sess = byId.get(item.sessionId);
+            if (sess) {
+              launchedTabs.push({ tabId, session: sess });
+            }
+          }
+        });
+
+        let startedTunnels = 0;
+        let failedTunnels = 0;
+        const tunnelsToStart = (ws.tunnelIds || []).filter((tid) => {
+          const found = tunnels.find((t) => t.id === tid);
+          return found && !found.running;
+        });
+        if (tunnelsToStart.length > 0) {
+          const results = await Promise.allSettled(tunnelsToStart.map((tid) => api.startTunnel(tid)));
+          results.forEach((r) => {
+            if (r.status === 'fulfilled') startedTunnels += 1;
+            else failedTunnels += 1;
+          });
+          void refreshAll();
+        }
+
+        if (launchedTabs.length > 0) {
+          const maxPanes = ws.layoutMode === 'single' ? 1 : ws.layoutMode === 'grid' ? 4 : 2;
+          const nextPanes = launchedTabs.slice(0, maxPanes).map((t) => t.tabId);
+          setTabs(launchedTabs);
+          setActiveTabId(launchedTabs[0].tabId);
+          setLayoutMode(ws.layoutMode);
+          setPaneTabIds(nextPanes);
+          setShowHomeOverlay(false);
+        }
+
+        const summaryParts: string[] = [];
+        if (launchedTabs.length > 0) {
+          summaryParts.push(`${launchedTabs.length} pane${launchedTabs.length === 1 ? '' : 's'} (${ws.layoutMode})`);
+        }
+        if (startedTunnels > 0) {
+          summaryParts.push(`${startedTunnels} tunnel${startedTunnels === 1 ? '' : 's'} started`);
+        }
+        if (failedTunnels > 0) {
+          summaryParts.push(`${failedTunnels} tunnel failed`);
+        }
+        notify(`Launched "${ws.name}"${summaryParts.length ? ` — ${summaryParts.join(', ')}` : ''}`);
+      } finally {
+        setLaunchingWorkspaceId(null);
+      }
+  };
+
   const [showAboutModal, setShowAboutModal] = useState(false);
   const [updateBadgeCount, setUpdateBadgeCount] = useState<number>(0);
   const [availableUpdate, setAvailableUpdate] = useState<{
@@ -2999,6 +3217,24 @@ export default function App() {
         keywords: 'fullscreen zen hide left sidebar panel chrome',
         onSelect: toggleFsHideSidebar,
       },
+      {
+        id: 'save-current-workspace',
+        label: 'Save Current Workspace Preset (Layout + Tunnels)',
+        subtitle: 'Save open tabs, split layout, and running tunnels for 1-click launch from Home',
+        keywords: 'workspace preset save layout split tunnels cluster snapshot',
+        onSelect: openSaveCurrentWorkspaceModal,
+      },
+      ...savedWorkspaces.map((ws) => ({
+        id: `launch-workspace-${ws.id}`,
+        label: `Launch Workspace: ${ws.name}`,
+        subtitle: `${ws.tabs.length} pane${ws.tabs.length === 1 ? '' : 's'} (${ws.layoutMode})${
+          ws.tunnelIds.length > 0 ? ` · ${ws.tunnelIds.length} tunnel${ws.tunnelIds.length === 1 ? '' : 's'}` : ''
+        }`,
+        keywords: `workspace preset launch ${ws.name} ${ws.tabs.map((t) => t.label).join(' ')}`,
+        onSelect: () => {
+          void launchWorkspace(ws);
+        },
+      })),
       {
         id: 'toggle-restore-tabs',
         label: restoreTabsOnStartup ? 'Startup: Disable Restore Last Tabs' : 'Startup: Enable Restore Last Tabs',
@@ -7227,6 +7463,15 @@ export default function App() {
                       </button>
                       <button
                         type="button"
+                        onClick={openSaveCurrentWorkspaceModal}
+                        className="inline-flex items-center gap-2 rounded-xl border border-violet-500/40 bg-violet-500/15 px-4 py-2.5 text-sm font-semibold text-violet-200 transition-all hover:bg-violet-500/25 hover:text-white"
+                        title="Save current split layout & active tunnels as a 1-click Workspace preset"
+                      >
+                        <Layers className="h-4 w-4 text-violet-400" />
+                        <span>{tabs.length > 0 ? 'Save Workspace' : 'New Workspace'}</span>
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => setShowPalette(true)}
                         className="inline-flex items-center gap-2 rounded-xl border border-slate-700/90 bg-slate-800/80 px-4 py-2.5 text-sm font-medium text-slate-200 transition-all hover:border-slate-600 hover:bg-slate-800 hover:text-white"
                       >
@@ -7245,6 +7490,138 @@ export default function App() {
                       )}
                     </div>
                   </div>
+
+                  {/* Saved Workspaces Section */}
+                  {savedWorkspaces.length > 0 && (
+                    <section className="space-y-3.5">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5">
+                          <Layers className="h-4 w-4 text-violet-400" />
+                          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-200">
+                            Saved Workspaces
+                          </h2>
+                          <span className="rounded-full bg-violet-500/15 px-2.5 py-0.5 font-mono text-xs text-violet-300">
+                            {savedWorkspaces.length}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={openSaveCurrentWorkspaceModal}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/35 bg-violet-500/10 px-2.5 py-1 text-xs font-medium text-violet-200 hover:bg-violet-500/20 hover:text-white"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>{tabs.length > 0 ? 'Snapshot Active Layout' : 'New Preset'}</span>
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
+                        {savedWorkspaces.map((ws) => {
+                          const isLaunching = launchingWorkspaceId === ws.id;
+                          const matchedTunnels = (ws.tunnelIds || [])
+                            .map((tid) => tunnels.find((t) => t.id === tid))
+                            .filter((t): t is TunnelItem => Boolean(t));
+                          return (
+                            <div
+                              key={ws.id}
+                              className="group flex flex-col justify-between gap-3 rounded-2xl border border-slate-800/90 bg-slate-900/70 p-4 transition-all hover:border-violet-500/45 hover:bg-slate-900"
+                            >
+                              <div className="space-y-2 min-w-0">
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-2">
+                                      <h3 className="truncate text-sm font-bold text-white">
+                                        {ws.name}
+                                      </h3>
+                                      <span className="shrink-0 rounded-md border border-violet-500/35 bg-violet-500/15 px-1.5 py-0.5 font-mono text-[10px] uppercase text-violet-200">
+                                        {ws.layoutMode}
+                                      </span>
+                                    </div>
+                                    {ws.description && (
+                                      <p className="mt-0.5 truncate text-xs text-slate-400">
+                                        {ws.description}
+                                      </p>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditWorkspaceModal(ws)}
+                                      className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                                      title="Edit workspace preset"
+                                    >
+                                      <Edit2 className="h-3.5 w-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteWorkspace(ws)}
+                                      className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-rose-300"
+                                      title="Delete workspace preset"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-wrap gap-1.5">
+                                  {ws.tabs.slice(0, 5).map((t, idx) => (
+                                    <span
+                                      key={`${ws.id}-tab-${idx}`}
+                                      className="inline-flex items-center gap-1 rounded-md border border-slate-700/80 bg-slate-950/80 px-2 py-0.5 text-[11px] text-slate-200"
+                                    >
+                                      {t.type === 'local' || t.sessionId === '__local__' ? (
+                                        <TerminalIcon className="h-3 w-3 text-emerald-400" />
+                                      ) : (
+                                        <Server className="h-3 w-3 text-sky-400" />
+                                      )}
+                                      <span className="max-w-[130px] truncate">{t.label}</span>
+                                    </span>
+                                  ))}
+                                  {ws.tabs.length > 5 && (
+                                    <span className="rounded-md bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
+                                      +{ws.tabs.length - 5} more
+                                    </span>
+                                  )}
+                                  {matchedTunnels.map((tun) => (
+                                    <span
+                                      key={tun.id}
+                                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] ${
+                                        tun.running
+                                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
+                                          : 'border-amber-500/35 bg-amber-500/10 text-amber-200'
+                                      }`}
+                                    >
+                                      <Radio className="h-3 w-3" />
+                                      <span className="max-w-[120px] truncate">
+                                        {tun.name} (:{tun.local_port})
+                                      </span>
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+
+                              <button
+                                type="button"
+                                disabled={isLaunching}
+                                onClick={() => void launchWorkspace(ws)}
+                                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-violet-600/90 px-3 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-violet-500 disabled:opacity-50"
+                              >
+                                <Play className="h-3.5 w-3.5" />
+                                <span>
+                                  {isLaunching
+                                    ? 'Launching Workspace...'
+                                    : `Launch ${ws.tabs.length} Pane${ws.tabs.length === 1 ? '' : 's'}${
+                                        matchedTunnels.length > 0
+                                          ? ` + ${matchedTunnels.length} Tunnel${matchedTunnels.length === 1 ? '' : 's'}`
+                                          : ''
+                                      }`}
+                                </span>
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
 
                   {/* Recent Connections Section */}
                   {recentSessions.length > 0 && (
@@ -8283,6 +8660,217 @@ export default function App() {
           onRefresh={() => void refreshAll()}
           onClose={() => setShowTopologyModal(false)}
         />
+      )}
+
+      {workspaceModalOpen && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setWorkspaceModalOpen(false);
+          }}
+        >
+          <form
+            onSubmit={handleSaveWorkspaceSubmit}
+            className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-700/90 bg-slate-900 shadow-2xl shadow-black/80"
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/85 px-5 py-3.5">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-violet-500/40 bg-violet-500/15 text-violet-300">
+                  <Layers className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-white">
+                    {editingWorkspaceId ? 'Edit Saved Workspace' : 'Save Workspace Preset'}
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Launch a split-pane host layout and required SSH/SOCKS5 tunnels in one click
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setWorkspaceModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-300 mb-1">Workspace Name</label>
+                  <input
+                    required
+                    value={wsNameDraft}
+                    onChange={(e) => setWsNameDraft(e.target.value)}
+                    placeholder="e.g. Prod K8s Cluster + SOCKS5"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-violet-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-300 mb-1">Description (optional)</label>
+                  <input
+                    value={wsDescDraft}
+                    onChange={(e) => setWsDescDraft(e.target.value)}
+                    placeholder="3 control-plane panes + bastion proxy"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-violet-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-300 mb-1.5">Split Layout Mode</label>
+                <div className="grid grid-cols-4 gap-2">
+                  {(
+                    [
+                      { id: 'single', label: 'Single', Icon: Square },
+                      { id: 'cols', label: '2 Columns', Icon: Columns },
+                      { id: 'rows', label: '2 Rows', Icon: Rows },
+                      { id: 'grid', label: '2×2 Grid', Icon: LayoutGrid },
+                    ] as const
+                  ).map(({ id, label, Icon }) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setWsLayoutDraft(id)}
+                      className={`flex items-center justify-center gap-1.5 rounded-lg border py-2 text-xs font-medium transition-colors ${
+                        wsLayoutDraft === id
+                          ? 'border-violet-500 bg-violet-500/20 text-white'
+                          : 'border-slate-700 bg-slate-950/70 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="font-medium text-slate-300">
+                    Panes / Tabs ({wsTabsDraft.length})
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setWsTabsDraft((prev) => [
+                        ...prev,
+                        { sessionId: '__local__', type: 'local', label: 'Localhost' },
+                      ])
+                    }
+                    className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/25"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>Add Localhost</span>
+                  </button>
+                </div>
+
+                {wsTabsDraft.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 rounded-xl border border-slate-800 bg-slate-950/70 p-2.5">
+                    {wsTabsDraft.map((t, idx) => (
+                      <span
+                        key={`draft-tab-${idx}`}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-200"
+                      >
+                        <span className="font-mono text-[10px] text-slate-500">{idx + 1}.</span>
+                        <span>{t.label}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWsTabsDraft((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="text-slate-400 hover:text-rose-300"
+                          title="Remove pane"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {sessions.length > 0 && (
+                  <div className="max-h-36 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/50 p-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {sessions.map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() =>
+                          setWsTabsDraft((prev) => [
+                            ...prev,
+                            { sessionId: s.id, type: 'ssh', label: s.name },
+                          ])
+                        }
+                        className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-1.5 text-left hover:border-violet-500/50 hover:bg-slate-800"
+                      >
+                        <span className="truncate font-medium text-slate-200">{s.name}</span>
+                        <span className="shrink-0 font-mono text-[10px] text-slate-500">
+                          + Add
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {tunnels.length > 0 && (
+                <div className="space-y-1.5">
+                  <label className="block font-medium text-slate-300">
+                    Auto-Start Tunnels ({wsTunnelIdsDraft.length} selected)
+                  </label>
+                  <div className="max-h-32 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/50 p-2 space-y-1">
+                    {tunnels.map((tun) => {
+                      const checked = wsTunnelIdsDraft.includes(tun.id);
+                      return (
+                        <label
+                          key={tun.id}
+                          className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 hover:bg-slate-900 cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setWsTunnelIdsDraft((prev) =>
+                                  prev.includes(tun.id)
+                                    ? prev.filter((id) => id !== tun.id)
+                                    : [...prev, tun.id]
+                                )
+                              }
+                              className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-900 text-violet-500"
+                            />
+                            <span className="truncate text-slate-200">{tun.name}</span>
+                          </div>
+                          <span className="shrink-0 font-mono text-[10px] text-slate-400">
+                            {tun.type.toUpperCase()} :{tun.local_port}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-slate-800 bg-slate-950/85 px-5 py-3">
+              <button
+                type="button"
+                onClick={() => setWorkspaceModalOpen(false)}
+                className="rounded-lg border border-slate-700 bg-slate-800/80 px-4 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-violet-600 px-4 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-violet-500"
+              >
+                {editingWorkspaceId ? 'Update Workspace' : 'Save Workspace'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       {showUpdatePopover && availableUpdate && (
