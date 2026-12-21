@@ -12,7 +12,7 @@
   "info": {
     "companyName": "Arash Foroughi",
     "productName": "NedShell",
-    "productVersion": "0.8.29",
+    "productVersion": "0.9.0",
     "copyright": "Copyright © 2026 Arash Foroughi",
     "comments": "Self-Hosted Web SSH Workspace, SFTP Browser & Encrypted Vault"
   }
