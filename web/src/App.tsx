@@ -1,5 +1,16 @@
 import {
-  useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ComponentType,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
 import { createPortal } from 'react-dom';
 import {
   DEFAULT_SHORTCUTS,
@@ -75,35 +86,103 @@ import {
   MonitorDown,
   Home,
   Network,
+  ExternalLink,
   PanelTop,
+  Sparkles,
 } from 'lucide-react';
 import { loadAlertSettings, saveAlertSettings, type AlertSettings } from './alertConfig';
 import { api } from './api';
-import { AlertSettingsModal } from './components/AlertSettingsModal';
-import { AuditLogDrawer } from './components/AuditLogDrawer';
 import { BrandLogo } from './components/BrandLogo';
 import { AboutModal, loadCheckUpdateOnLogin } from './components/AboutModal';
-import { CommandPaletteModal, type PaletteAction } from './components/CommandPaletteModal';
-import { ExportSessionsModal } from './components/ExportSessionsModal';
-import { ImportConfigModal } from './components/ImportConfigModal';
-import { KnownHostsModal } from './components/KnownHostsModal';
+import type { PaletteAction } from './components/CommandPaletteModal';
 import { LoginModal } from './components/LoginModal';
-import { QuickConnectModal } from './components/QuickConnectModal';
-import { SessionModal } from './components/SessionModal';
 import { SearchableSelect } from './components/SearchableSelect';
-import { SessionReplayModal } from './components/SessionReplayModal';
-import { SftpDrawer } from './components/SftpDrawer';
-import { SnippetsDrawer } from './components/SnippetsDrawer';
-import { SnippetVariablesModal } from './components/SnippetVariablesModal';
-import { StorageSettingsModal } from './components/StorageSettingsModal';
-import { ClipboardHistoryModal } from './components/ClipboardHistoryModal';
-import { TerminalAppearancePopover } from './components/TerminalAppearancePopover';
-import { RdpTab } from './components/RdpTab';
 import { TerminalTab, type TerminalTabHandle } from './components/TerminalTab';
-import { VncTab } from './components/VncTab';
-import { TunnelsDrawer } from './components/TunnelsDrawer';
-import { TopologyMapModal } from './components/TopologyMapModal';
-import { VaultModal } from './components/VaultModal';
+
+function lazyNamed<T extends ComponentType<any>>(
+  loader: () => Promise<{ default: T }>,
+  fallback: ReactNode = null
+) {
+  const Comp = lazy(loader);
+  return function SuspendedLazy(props: ComponentProps<T>) {
+    return (
+      <Suspense fallback={fallback}>
+        <Comp {...props} />
+      </Suspense>
+    );
+  };
+}
+
+const remoteViewerFallback = (
+  <div className="flex flex-1 items-center justify-center bg-slate-950 text-xs text-slate-400">
+    Loading remote display viewer...
+  </div>
+);
+
+const AlertSettingsModal = lazyNamed(() =>
+  import('./components/AlertSettingsModal').then((m) => ({ default: m.AlertSettingsModal }))
+);
+const AuditLogDrawer = lazyNamed(() =>
+  import('./components/AuditLogDrawer').then((m) => ({ default: m.AuditLogDrawer }))
+);
+const CommandPaletteModal = lazyNamed(() =>
+  import('./components/CommandPaletteModal').then((m) => ({ default: m.CommandPaletteModal }))
+);
+const ExportSessionsModal = lazyNamed(() =>
+  import('./components/ExportSessionsModal').then((m) => ({ default: m.ExportSessionsModal }))
+);
+const ImportConfigModal = lazyNamed(() =>
+  import('./components/ImportConfigModal').then((m) => ({ default: m.ImportConfigModal }))
+);
+const KnownHostsModal = lazyNamed(() =>
+  import('./components/KnownHostsModal').then((m) => ({ default: m.KnownHostsModal }))
+);
+const QuickConnectModal = lazyNamed(() =>
+  import('./components/QuickConnectModal').then((m) => ({ default: m.QuickConnectModal }))
+);
+const SessionModal = lazyNamed(() =>
+  import('./components/SessionModal').then((m) => ({ default: m.SessionModal }))
+);
+const SessionReplayModal = lazyNamed(() =>
+  import('./components/SessionReplayModal').then((m) => ({ default: m.SessionReplayModal }))
+);
+const SftpDrawer = lazyNamed(() =>
+  import('./components/SftpDrawer').then((m) => ({ default: m.SftpDrawer }))
+);
+const SnippetsDrawer = lazyNamed(() =>
+  import('./components/SnippetsDrawer').then((m) => ({ default: m.SnippetsDrawer }))
+);
+const SnippetVariablesModal = lazyNamed(() =>
+  import('./components/SnippetVariablesModal').then((m) => ({ default: m.SnippetVariablesModal }))
+);
+const StorageSettingsModal = lazyNamed(() =>
+  import('./components/StorageSettingsModal').then((m) => ({ default: m.StorageSettingsModal }))
+);
+const ClipboardHistoryModal = lazyNamed(() =>
+  import('./components/ClipboardHistoryModal').then((m) => ({ default: m.ClipboardHistoryModal }))
+);
+const TerminalAppearancePopover = lazyNamed(() =>
+  import('./components/TerminalAppearancePopover').then((m) => ({
+    default: m.TerminalAppearancePopover,
+  }))
+);
+const RdpTab = lazyNamed(
+  () => import('./components/RdpTab').then((m) => ({ default: m.RdpTab })),
+  remoteViewerFallback
+);
+const VncTab = lazyNamed(
+  () => import('./components/VncTab').then((m) => ({ default: m.VncTab })),
+  remoteViewerFallback
+);
+const TunnelsDrawer = lazyNamed(() =>
+  import('./components/TunnelsDrawer').then((m) => ({ default: m.TunnelsDrawer }))
+);
+const TopologyMapModal = lazyNamed(() =>
+  import('./components/TopologyMapModal').then((m) => ({ default: m.TopologyMapModal }))
+);
+const VaultModal = lazyNamed(() =>
+  import('./components/VaultModal').then((m) => ({ default: m.VaultModal }))
+);
 import { parseSessionTags, resolveSessionTabTheme } from './envTheme';
 import { formatDuration } from './sessionRecorder';
 import { extractSnippetVars } from './snippetVars';
@@ -1286,6 +1365,22 @@ export default function App() {
   const [vaultModalTab, setVaultModalTab] = useState<'credentials' | 'security'>('credentials');
   const [showAboutModal, setShowAboutModal] = useState(false);
   const [updateBadgeCount, setUpdateBadgeCount] = useState<number>(0);
+  const [availableUpdate, setAvailableUpdate] = useState<{
+    current_version: string;
+    latest_version: string;
+    tag_name: string;
+    html_url: string;
+    download_url?: string;
+    release_notes?: string;
+    published_at?: string;
+    asset_name?: string;
+    platform?: string;
+  } | null>(null);
+  const [updatePillDismissed, setUpdatePillDismissed] = useState(false);
+  const [showUpdatePopover, setShowUpdatePopover] = useState(false);
+  const [applyingTopUpdate, setApplyingTopUpdate] = useState(false);
+  const [topUpdateMessage, setTopUpdateMessage] = useState('');
+  const [topUpdateError, setTopUpdateError] = useState('');
   const [showKnownHosts, setShowKnownHosts] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
@@ -2120,18 +2215,24 @@ export default function App() {
   useEffect(() => {
     if (!status.authenticated || !loadCheckUpdateOnLogin()) return;
     let cancelled = false;
-    void (async () => {
+    const runCheck = async () => {
       try {
         const res = await api.checkForUpdate();
         if (!cancelled) {
           setUpdateBadgeCount(res.update_available ? 1 : 0);
+          setAvailableUpdate(res.update_available ? res : null);
         }
       } catch {
-        // Ignore transient network errors during login check
+        // Ignore transient network errors during update check
       }
-    })();
+    };
+    void runCheck();
+    const interval = window.setInterval(() => {
+      void runCheck();
+    }, 6 * 60 * 60 * 1000);
     return () => {
       cancelled = true;
+      window.clearInterval(interval);
     };
   }, [status.authenticated]);
 
@@ -4541,6 +4642,24 @@ export default function App() {
                 );
               });
             })()}
+
+            {availableUpdate && !updatePillDismissed && (
+              <div className="relative flex items-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowToolsMenu(false);
+                    setTabContextMenu(null);
+                    setShowUpdatePopover((v) => !v);
+                  }}
+                  className="nedshell-titlebar-nodrag inline-flex h-7 items-center gap-1.5 rounded-full border border-emerald-500/45 bg-emerald-500/15 px-2.5 text-[11px] font-semibold text-emerald-200 shadow-sm transition-colors hover:border-emerald-400/70 hover:bg-emerald-500/25 hover:text-white"
+                  title={`NedShell ${availableUpdate.tag_name} is available — click for release notes & update`}
+                >
+                  <Sparkles className="h-3 w-3 text-emerald-300" />
+                  <span>Update {availableUpdate.tag_name}</span>
+                </button>
+              </div>
+            )}
 
             <button
               ref={toolsBtnRef} data-drawer-toggle="true"
@@ -8164,6 +8283,123 @@ export default function App() {
           onRefresh={() => void refreshAll()}
           onClose={() => setShowTopologyModal(false)}
         />
+      )}
+
+      {showUpdatePopover && availableUpdate && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !applyingTopUpdate) {
+              setShowUpdatePopover(false);
+            }
+          }}
+        >
+          <div className="flex max-h-[82vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-700/90 bg-slate-900 shadow-2xl shadow-black/80">
+            <div className="flex items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/85 px-5 py-3.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-emerald-500/40 bg-emerald-500/15 text-emerald-300">
+                  <Sparkles className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-white">
+                    NedShell {availableUpdate.tag_name} Available
+                  </h3>
+                  <p className="truncate text-[11px] text-slate-400">
+                    Installed v{availableUpdate.current_version} → Latest v{availableUpdate.latest_version}
+                    {availableUpdate.asset_name ? ` · ${availableUpdate.asset_name}` : ''}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={applyingTopUpdate}
+                onClick={() => setShowUpdatePopover(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white disabled:opacity-40"
+                aria-label="Close update dialog"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3 text-xs">
+              <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
+                <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  <span>Release Notes</span>
+                  {availableUpdate.published_at && (
+                    <span className="font-mono font-normal normal-case text-slate-500">
+                      {new Date(availableUpdate.published_at).toLocaleDateString()}
+                    </span>
+                  )}
+                </div>
+                <pre className="whitespace-pre-wrap break-words font-sans text-xs leading-relaxed text-slate-200 max-h-64 overflow-y-auto">
+                  {availableUpdate.release_notes || 'View the GitHub Release page for full changelog details.'}
+                </pre>
+              </div>
+
+              {topUpdateMessage && (
+                <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-emerald-200">
+                  {topUpdateMessage}
+                </div>
+              )}
+              {topUpdateError && (
+                <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-rose-200">
+                  {topUpdateError}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 bg-slate-950/85 px-5 py-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={applyingTopUpdate}
+                  onClick={() => {
+                    setUpdatePillDismissed(true);
+                    setShowUpdatePopover(false);
+                  }}
+                  className="rounded-lg border border-slate-700 bg-slate-800/70 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-40"
+                >
+                  Remind Later
+                </button>
+                <a
+                  href={availableUpdate.download_url || availableUpdate.html_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/70 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-slate-600 hover:bg-slate-800 hover:text-white"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>Direct Download</span>
+                </a>
+              </div>
+
+              <button
+                type="button"
+                disabled={applyingTopUpdate}
+                onClick={async () => {
+                  setApplyingTopUpdate(true);
+                  setTopUpdateError('');
+                  setTopUpdateMessage('Downloading update package...');
+                  try {
+                    const res = await api.applyUpdate();
+                    setTopUpdateMessage(res.message || `Update ${res.tag_name} ready.`);
+                    if (res.installed) {
+                      setUpdateBadgeCount(0);
+                    }
+                  } catch (err) {
+                    setTopUpdateMessage('');
+                    setTopUpdateError((err as Error).message || 'Update failed');
+                  } finally {
+                    setApplyingTopUpdate(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-emerald-500 disabled:opacity-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>{applyingTopUpdate ? 'Downloading & Installing...' : 'Install & Relaunch'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {showAboutModal && (

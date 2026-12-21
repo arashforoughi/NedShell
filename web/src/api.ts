@@ -749,6 +749,10 @@ export const api = {
       latest_version: string;
       tag_name: string;
       html_url: string;
+      download_url?: string;
+      release_notes?: string;
+      published_at?: string;
+      pkg_kind?: string;
       update_available: boolean;
       platform?: string;
       asset_name?: string;

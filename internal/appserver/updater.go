@@ -25,10 +25,12 @@ type ghReleaseAsset struct {
 }
 
 type ghReleaseInfo struct {
-	TagName string           `json:"tag_name"`
-	Name    string           `json:"name"`
-	HTMLURL string           `json:"html_url"`
-	Assets  []ghReleaseAsset `json:"assets"`
+	TagName     string           `json:"tag_name"`
+	Name        string           `json:"name"`
+	Body        string           `json:"body"`
+	PublishedAt string           `json:"published_at"`
+	HTMLURL     string           `json:"html_url"`
+	Assets      []ghReleaseAsset `json:"assets"`
 }
 
 func normSemver(v string) string {
@@ -199,6 +201,18 @@ func selectReleaseAsset(assets []ghReleaseAsset) (*ghReleaseAsset, string, error
 		return nil, "linux-" + pkgFmt, fmt.Errorf("no compatible Linux %s asset found for architecture %s", pkgFmt, goarch)
 
 	case "windows":
+		for i := range assets {
+			nl := strings.ToLower(assets[i].Name)
+			if strings.Contains(nl, "windows") && strings.HasSuffix(nl, "-installer.exe") && assetMatchesArch(nl, goarch) {
+				return &assets[i], "windows-installer", nil
+			}
+		}
+		for i := range assets {
+			nl := strings.ToLower(assets[i].Name)
+			if strings.Contains(nl, "windows") && strings.Contains(nl, "portable") && strings.HasSuffix(nl, ".zip") && assetMatchesArch(nl, goarch) {
+				return &assets[i], "windows-portable-zip", nil
+			}
+		}
 		for i := range assets {
 			nl := strings.ToLower(assets[i].Name)
 			if strings.Contains(nl, "windows") && assetMatchesArch(nl, goarch) {
@@ -506,6 +520,11 @@ func installLinuxTarball(tarPath, exePath string) (bool, error) {
 	return true, nil
 }
 
+func installWindowsInstaller(installerPath string) error {
+	cmd := exec.Command(installerPath)
+	return cmd.Start()
+}
+
 func initUpdateRoutes(mux *http.ServeMux, currentAppVersion string) {
 	mux.HandleFunc("GET /api/update/check", func(w http.ResponseWriter, r *http.Request) {
 		rel, err := fetchLatestGitHubRelease(r.Context(), currentAppVersion)
@@ -520,14 +539,22 @@ func initUpdateRoutes(mux *http.ServeMux, currentAppVersion string) {
 		updateAvail := isNewerSemver(latestVer, currentAppVersion)
 		asset, pkgKind, _ := selectReleaseAsset(rel.Assets)
 		assetName := ""
+		downloadURL := rel.HTMLURL
 		if asset != nil {
 			assetName = asset.Name
+			if asset.BrowserDownloadURL != "" {
+				downloadURL = asset.BrowserDownloadURL
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"current_version":  normSemver(currentAppVersion),
 			"latest_version":   latestVer,
 			"tag_name":         rel.TagName,
 			"html_url":         rel.HTMLURL,
+			"download_url":     downloadURL,
+			"release_notes":    strings.TrimSpace(rel.Body),
+			"published_at":     rel.PublishedAt,
+			"pkg_kind":         pkgKind,
 			"update_available": updateAvail,
 			"platform":         runtime.GOOS + "/" + runtime.GOARCH + " (" + pkgKind + ")",
 			"asset_name":       assetName,
@@ -621,6 +648,28 @@ func initUpdateRoutes(mux *http.ServeMux, currentAppVersion string) {
 				"download_path": dlPath,
 				"message":       fmt.Sprintf("Downloaded %s to %s (%s)", chosenAsset.Name, dlPath, reason),
 			})
+			return
+
+		case "windows-installer":
+			if err := installWindowsInstaller(tmpPkg); err != nil {
+				dlPath := saveFallbackToDownloads(tmpPkg, chosenAsset.Name)
+				_ = os.RemoveAll(tmpDir)
+				writeErr(w, http.StatusInternalServerError, fmt.Errorf("failed to launch installer: %v (saved to %s)", err, dlPath))
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":          true,
+				"installed":   true,
+				"relaunching": true,
+				"tag_name":    rel.TagName,
+				"html_url":    rel.HTMLURL,
+				"asset_name":  chosenAsset.Name,
+				"message":     fmt.Sprintf("Launched Windows installer for %s (%s) — closing NedShell to complete upgrade...", rel.TagName, chosenAsset.Name),
+			})
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			time.AfterFunc(800*time.Millisecond, func() { os.Exit(0) })
 			return
 
 		case "linux-tar":
