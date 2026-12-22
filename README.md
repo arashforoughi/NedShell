@@ -4,7 +4,7 @@
   <p><strong>Self-Hosted Web SSH Workspace, SFTP Browser &amp; Port-Forwarding Controller</strong></p>
 
   <p>
-    <a href="https://github.com/arashforoughi/NedShell/releases"><img src="https://img.shields.io/badge/releases-v0.9.3-6366f1?style=flat-square&logo=github" alt="GitHub Releases" /></a>
+    <a href="https://github.com/arashforoughi/NedShell/releases"><img src="https://img.shields.io/badge/releases-v0.9.4-6366f1?style=flat-square&logo=github" alt="GitHub Releases" /></a>
     <img src="https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.26" />
     <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 19" />
     <img src="https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript 5" />
@@ -85,9 +85,9 @@ NedShell starts automatically as a `systemd` service on `http://127.0.0.1:8080` 
 
 ### 4. macOS Native Desktop App (`.dmg`)
 
-Download `NedShell_0.9.3_macOS_universal.dmg` (Apple Silicon & Intel) from **[GitHub Releases](https://github.com/arashforoughi/NedShell/releases)**, drag **NedShell** into `/Applications`, and launch it directly without a browser (vault data is stored in `~/Library/Application Support/NedShell`).
+Download `NedShell_0.9.4_macOS_universal.dmg` (Apple Silicon & Intel) from **[GitHub Releases](https://github.com/arashforoughi/NedShell/releases)**, drag **NedShell** into `/Applications`, and launch it directly without a browser (vault data is stored in `~/Library/Application Support/NedShell`).
 
-For **Windows 10/11 (x64)**, download `NedShell_0.9.3_windows_amd64-installer.exe` (NSIS installer) or `NedShell_0.9.3_windows_amd64_portable.zip` (standalone `.exe` with native ConPTY local PowerShell/CMD terminal).
+For **Windows 10/11 (x64)**, download `NedShell_0.9.4_windows_amd64-installer.exe` (NSIS installer) or `NedShell_0.9.4_windows_amd64_portable.zip` (standalone `.exe` with native ConPTY local PowerShell/CMD terminal).
 
 ### 5. Standalone Binaries (Linux / macOS / Windows)
 

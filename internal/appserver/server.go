@@ -1705,7 +1705,7 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 
 	// --- Activity & Connection Audit Log ---
 
-	const currentAppVersion = "0.9.3"
+	const currentAppVersion = "0.9.4"
 	initPreferenceRoutes(mux, prefsStore)
 	initRecordingRoutes(mux, recStore, prefsStore)
 	initUpdateRoutes(mux, currentAppVersion)
