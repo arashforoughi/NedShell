@@ -185,6 +185,7 @@ Icon=nedshell
 Terminal=false
 Categories=Network;System;Utility;
 Keywords=ssh;sftp;terminal;vault;rdp;vnc;
+StartupNotify=true
 StartupWMClass=nedshell
 DESKEOF
   chmod 0644 "${payload_dir}/usr/share/applications/nedshell.desktop"

@@ -50,6 +50,7 @@ type DesktopApp struct {
 	serverURL         string
 	inst              *appserver.Instance
 	startMaximizeOnce sync.Once
+	shutdownOnce      sync.Once
 }
 
 func (a *DesktopApp) showAndMaximize(ctx context.Context) {
@@ -79,11 +80,13 @@ func (a *DesktopApp) domReady(ctx context.Context) {
 }
 
 func (a *DesktopApp) shutdown(ctx context.Context) {
-	if a.inst != nil {
-		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = a.inst.Shutdown(c)
-	}
+	a.shutdownOnce.Do(func() {
+		if a.inst != nil {
+			c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = a.inst.Shutdown(c)
+		}
+	})
 }
 
 func main() {
@@ -177,18 +180,21 @@ func main() {
 
 	app.serverURL = "http://" + inst.Addr
 	app.inst = inst
+	defer app.shutdown(context.Background())
+
+	configureLinuxDesktopIdentity()
 
 	err = wails.Run(&options.App{
-		Title:            "NedShell",
+		Title:                  "NedShell",
 		BindingsAllowedOrigins: app.serverURL,
-		Width:            1440,
-		Height:           900,
-		MinWidth:         1024,
-		MinHeight:        680,
-		StartHidden:      true,
-		WindowStartState: options.Maximised,
-		Frameless:        framelessWindow,
-		BackgroundColour: &options.RGBA{R: 9, G: 13, B: 22, A: 255},
+		Width:                  1440,
+		Height:                 900,
+		MinWidth:               1024,
+		MinHeight:              680,
+		StartHidden:            true,
+		WindowStartState:       options.Maximised,
+		Frameless:              framelessWindow,
+		BackgroundColour:       &options.RGBA{R: 9, G: 13, B: 22, A: 255},
 		AssetServer: &assetserver.Options{
 			Assets:  distFS,
 			Handler: inst.Handler,
@@ -196,6 +202,15 @@ func main() {
 		OnStartup:  app.startup,
 		OnDomReady: app.domReady,
 		OnShutdown: app.shutdown,
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId: "com_arashforoughi_nedshell",
+			OnSecondInstanceLaunch: func(secondInstanceData options.SecondInstanceData) {
+				if app.ctx != nil {
+					runtime.WindowUnminimise(app.ctx)
+					runtime.WindowShow(app.ctx)
+				}
+			},
+		},
 		Mac: &mac.Options{
 			TitleBar: mac.TitleBarHiddenInset(),
 			About: &mac.AboutInfo{
