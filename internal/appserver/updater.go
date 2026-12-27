@@ -384,6 +384,11 @@ rm -rf "$DMG_DIR" "$SCRIPT_PATH"
 
 func spawnLinuxRelaunch(exePath string) error {
 	exePath = strings.TrimSuffix(exePath, " (deleted)")
+	if os.Getenv("NEDSHELL_PRINT_READY") == "1" {
+		if _, err := os.Stat("/usr/bin/nedshell-desktop"); err == nil {
+			exePath = "/usr/bin/nedshell-desktop"
+		}
+	}
 	scriptFile, err := os.CreateTemp("", "nedshell-relaunch-*.sh")
 	if err != nil {
 		return err

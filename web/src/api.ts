@@ -1,3 +1,26 @@
+interface NedShellDesktopBridge {
+  getWindowFullscreen: () => Promise<{ supported: boolean; fullscreen: boolean }>;
+  toggleWindowFullscreen: () => Promise<{ supported: boolean; fullscreen: boolean }>;
+  getWindowInfo: () => Promise<{
+    desktop: boolean;
+    platform: string;
+    frameless: boolean;
+    maximized: boolean;
+    fullscreen: boolean;
+  }>;
+  minimizeWindow: () => Promise<{ ok: boolean }>;
+  toggleMaximizeWindow: () => Promise<{ ok: boolean; maximized: boolean }>;
+  closeWindow: () => Promise<{ ok: boolean }>;
+  getWindowPosition: () => Promise<{ supported: boolean; x: number; y: number }>;
+  setWindowPosition: (x: number, y: number) => Promise<{ ok: boolean }>;
+}
+
+function getDesktopBridge(): NedShellDesktopBridge | null {
+  if (typeof window === 'undefined') return null;
+  const bridge = (window as unknown as { nedShellDesktop?: NedShellDesktopBridge }).nedShellDesktop;
+  return bridge ?? null;
+}
+
 export interface SftpTransferProgress {
   file_name: string;
   sent: number;
@@ -337,33 +360,57 @@ export const api = {
   deleteKnownHost: (id: string) =>
     request<{ deleted: string }>(`/api/known-hosts/${id}`, { method: 'DELETE' }),
 
-  getWindowFullscreen: () =>
-    request<{ supported: boolean; fullscreen: boolean }>('/api/window/fullscreen'),
-  toggleWindowFullscreen: () =>
-    request<{ supported: boolean; fullscreen: boolean }>('/api/window/fullscreen', {
+  getWindowFullscreen: () => {
+    const b = getDesktopBridge();
+    if (b) return b.getWindowFullscreen();
+    return request<{ supported: boolean; fullscreen: boolean }>('/api/window/fullscreen');
+  },
+  toggleWindowFullscreen: () => {
+    const b = getDesktopBridge();
+    if (b) return b.toggleWindowFullscreen();
+    return request<{ supported: boolean; fullscreen: boolean }>('/api/window/fullscreen', {
       method: 'POST',
-    }),
-  getWindowInfo: () =>
-    request<{
+    });
+  },
+  getWindowInfo: () => {
+    const b = getDesktopBridge();
+    if (b) return b.getWindowInfo();
+    return request<{
       desktop: boolean;
       platform: string;
       frameless: boolean;
       maximized: boolean;
       fullscreen: boolean;
-    }>('/api/window/info'),
-  minimizeWindow: () =>
-    request<{ ok: boolean }>('/api/window/minimize', { method: 'POST' }),
-  toggleMaximizeWindow: () =>
-    request<{ ok: boolean; maximized: boolean }>('/api/window/maximize', { method: 'POST' }),
-  closeWindow: () =>
-    request<{ ok: boolean }>('/api/window/close', { method: 'POST' }),
-  getWindowPosition: () =>
-    request<{ supported: boolean; x: number; y: number }>('/api/window/position'),
-  setWindowPosition: (x: number, y: number) =>
-    request<{ ok: boolean }>('/api/window/position', {
+    }>('/api/window/info');
+  },
+  minimizeWindow: () => {
+    const b = getDesktopBridge();
+    if (b) return b.minimizeWindow();
+    return request<{ ok: boolean }>('/api/window/minimize', { method: 'POST' });
+  },
+  toggleMaximizeWindow: () => {
+    const b = getDesktopBridge();
+    if (b) return b.toggleMaximizeWindow();
+    return request<{ ok: boolean; maximized: boolean }>('/api/window/maximize', { method: 'POST' });
+  },
+  closeWindow: () => {
+    const b = getDesktopBridge();
+    if (b) return b.closeWindow();
+    return request<{ ok: boolean }>('/api/window/close', { method: 'POST' });
+  },
+  getWindowPosition: () => {
+    const b = getDesktopBridge();
+    if (b) return b.getWindowPosition();
+    return request<{ supported: boolean; x: number; y: number }>('/api/window/position');
+  },
+  setWindowPosition: (x: number, y: number) => {
+    const b = getDesktopBridge();
+    if (b) return b.setWindowPosition(x, y);
+    return request<{ ok: boolean }>('/api/window/position', {
       method: 'POST',
       body: JSON.stringify({ x, y }),
-    }),
+    });
+  },
   openExternalURL: (url: string) =>
     request<{ ok: boolean }>('/api/system/open-url', {
       method: 'POST',

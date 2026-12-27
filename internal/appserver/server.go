@@ -976,6 +976,7 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 			cmd = exec.Command("/usr/bin/open", target)
 		case "windows":
 			cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", target)
+			hideWindow(cmd)
 		default:
 			cmd = exec.Command("xdg-open", target)
 		}
@@ -1868,7 +1869,9 @@ func readSystemClipboard() (string, error) {
 			lastErr = err
 			continue
 		}
-		out, err := exec.Command(path, args[1:]...).Output()
+		cmd := exec.Command(path, args[1:]...)
+		hideWindow(cmd)
+		out, err := cmd.Output()
 		if err == nil {
 			return string(out), nil
 		}
@@ -1902,6 +1905,7 @@ func writeSystemClipboard(text string) error {
 			continue
 		}
 		cmd := exec.Command(path, args[1:]...)
+		hideWindow(cmd)
 		cmd.Stdin = bytes.NewBufferString(text)
 		if err := cmd.Run(); err == nil {
 			return nil

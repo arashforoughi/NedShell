@@ -1,0 +1,17 @@
+{
+  "name": "nedshell-desktop",
+  "version": "0.9.7",
+  "description": "NedShell Linux Desktop (Chromium/Electron + Go Sidecar)",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "package:linux:x64": "electron-packager . NedShell --platform=linux --arch=x64 --out=dist --overwrite --ignore=\"^/(bin|dist)$\"",
+    "package:linux:arm64": "electron-packager . NedShell --platform=linux --arch=arm64 --out=dist --overwrite --ignore=\"^/(bin|dist)$\"",
+    "package:linux": "npm run package:linux:x64 && npm run package:linux:arm64"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "^45.8.2"
+  }
+}

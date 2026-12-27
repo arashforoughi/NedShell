@@ -127,12 +127,31 @@ SVCEOF
   fi
 
   local desktop_exec="xdg-open http://127.0.0.1:8080"
+  local desktop_dir_var="DESKTOP_DIR_${arch}"
+  local desktop_dir="${!desktop_dir_var:-}"
   local desktop_bin_var="DESKTOP_BIN_${arch}"
   local desktop_bin="${!desktop_bin_var:-}"
-  if [ -n "${desktop_bin}" ] && [ -f "${desktop_bin}" ]; then
+  local deb_depends="ca-certificates, adduser"
+
+  if [ -n "${desktop_dir}" ] && [ -d "${desktop_dir}" ]; then
+    mkdir -p "${pkg_root}/opt"
+    cp -a "${desktop_dir}" "${pkg_root}/opt/nedshell-desktop"
+    if [ -f "${pkg_root}/opt/nedshell-desktop/chrome-sandbox" ]; then
+      chmod 4755 "${pkg_root}/opt/nedshell-desktop/chrome-sandbox"
+    fi
+    cat << 'WRAPEOF' > "${pkg_root}/usr/bin/nedshell-desktop"
+#!/bin/sh
+export NEDSHELL_SERVER_BIN="/usr/bin/nedshell"
+exec /opt/nedshell-desktop/NedShell "$@"
+WRAPEOF
+    chmod 0755 "${pkg_root}/usr/bin/nedshell-desktop"
+    desktop_exec="/usr/bin/nedshell-desktop"
+    deb_depends="ca-certificates, adduser, libgtk-3-0t64 | libgtk-3-0, libnss3, libasound2t64 | libasound2, libgbm1, libxss1"
+  elif [ -n "${desktop_bin}" ] && [ -f "${desktop_bin}" ]; then
     cp "${desktop_bin}" "${pkg_root}/usr/bin/nedshell-desktop"
     chmod 0755 "${pkg_root}/usr/bin/nedshell-desktop"
     desktop_exec="/usr/bin/nedshell-desktop"
+    deb_depends="ca-certificates, adduser, libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0"
   fi
 
   cat << DESKEOF > "${pkg_root}/usr/share/applications/nedshell.desktop"
@@ -151,7 +170,7 @@ DESKEOF
   chmod 0644 "${pkg_root}/usr/share/applications/nedshell.desktop"
 
   local installed_kb
-  installed_kb="$(du -sk "${pkg_root}/usr" "${pkg_root}/etc" | awk '{sum+=$1} END {print sum}')"
+  installed_kb="$(du -sk "${pkg_root}/usr" "${pkg_root}/etc" $([ -d "${pkg_root}/opt" ] && echo "${pkg_root}/opt") | awk '{sum+=$1} END {print sum}')"
 
   cat << CTRLEOF > "${pkg_root}/DEBIAN/control"
 Package: nedshell
@@ -161,7 +180,7 @@ Priority: optional
 Architecture: ${arch}
 Installed-Size: ${installed_kb}
 Maintainer: Arash Foroughi <arash@arashforoughi.com>
-Depends: ca-certificates, adduser$(eval "d=\${DESKTOP_BIN_${arch}:-}"; if [ -n "$d" ] || { [ "${arch}" = "amd64" ] && [ -f "cmd/desktop/build/bin/NedShell" ]; }; then printf ', libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0'; fi)
+Depends: ${deb_depends}
 Recommends: guacd
 Homepage: https://github.com/arashforoughi/NedShell
 Description: Self-hosted Web SSH, SFTP, VNC/RDP Workspace & Encrypted Vault
@@ -190,6 +209,10 @@ if [ "$1" = "configure" ]; then
       nedshell >/dev/null
   fi
 
+  if [ -f /opt/nedshell-desktop/chrome-sandbox ]; then
+    chown root:root /opt/nedshell-desktop/chrome-sandbox
+    chmod 4755 /opt/nedshell-desktop/chrome-sandbox
+  fi
   install -d -o nedshell -g nedshell -m 0750 /var/lib/nedshell
   chown root:nedshell /etc/nedshell/nedshell.env
   chmod 0640 /etc/nedshell/nedshell.env

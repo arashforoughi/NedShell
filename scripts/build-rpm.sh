@@ -163,16 +163,37 @@ SYSEOF
   fi
 
   local desktop_exec="xdg-open http://127.0.0.1:8080"
+  local desktop_dir_var="DESKTOP_DIR_${go_arch}"
+  local desktop_dir="${!desktop_dir_var:-}"
   local desktop_bin_var="DESKTOP_BIN_${go_arch}"
   local desktop_bin="${!desktop_bin_var:-}"
   local rpm_desktop_install=""
   local rpm_desktop_file=""
-  if [ -n "${desktop_bin}" ] && [ -f "${desktop_bin}" ]; then
+  local rpm_desktop_recommends="Recommends:     guacd"
+
+  if [ -n "${desktop_dir}" ] && [ -d "${desktop_dir}" ]; then
+    mkdir -p "${payload_dir}/opt"
+    cp -a "${desktop_dir}" "${payload_dir}/opt/nedshell-desktop"
+    cat << 'WRAPEOF' > "${payload_dir}/usr/bin/nedshell-desktop"
+#!/bin/sh
+export NEDSHELL_SERVER_BIN="/usr/bin/nedshell"
+exec /opt/nedshell-desktop/NedShell "$@"
+WRAPEOF
+    chmod 0755 "${payload_dir}/usr/bin/nedshell-desktop"
+    desktop_exec="/usr/bin/nedshell-desktop"
+    rpm_desktop_install="mkdir -p %{buildroot}/opt
+cp -a /work/payload/opt/nedshell-desktop %{buildroot}/opt/nedshell-desktop
+install -m 0755 /work/payload/usr/bin/nedshell-desktop %{buildroot}/usr/bin/nedshell-desktop"
+    rpm_desktop_file="%attr(0755,root,root) /usr/bin/nedshell-desktop
+/opt/nedshell-desktop"
+    rpm_desktop_recommends="Recommends:     guacd, gtk3, nss, alsa-lib, mesa-libgbm"
+  elif [ -n "${desktop_bin}" ] && [ -f "${desktop_bin}" ]; then
     cp "${desktop_bin}" "${payload_dir}/usr/bin/nedshell-desktop"
     chmod 0755 "${payload_dir}/usr/bin/nedshell-desktop"
     desktop_exec="/usr/bin/nedshell-desktop"
     rpm_desktop_install="install -m 0755 /work/payload/usr/bin/nedshell-desktop %{buildroot}/usr/bin/nedshell-desktop"
     rpm_desktop_file="%attr(0755,root,root) /usr/bin/nedshell-desktop"
+    rpm_desktop_recommends="Recommends:     guacd, webkit2gtk4.1"
   fi
 
   cat << DESKEOF > "${payload_dir}/usr/share/applications/nedshell.desktop"
@@ -205,7 +226,7 @@ License:        MIT
 URL:            https://github.com/arashforoughi/NedShell
 Packager:       Arash Foroughi <arash@arashforoughi.com>
 Requires:       ca-certificates
-Recommends:     webkit2gtk4.1
+${rpm_desktop_recommends}
 Provides:       user(nedshell)
 Provides:       group(nedshell)
 
@@ -243,6 +264,10 @@ if command -v getent >/dev/null 2>&1 && command -v useradd >/dev/null 2>&1; then
 fi
 
 %post
+if [ -f /opt/nedshell-desktop/chrome-sandbox ]; then
+  chown root:root /opt/nedshell-desktop/chrome-sandbox 2>/dev/null || true
+  chmod 4755 /opt/nedshell-desktop/chrome-sandbox 2>/dev/null || true
+fi
 install -d -o nedshell -g nedshell -m 0750 /var/lib/nedshell 2>/dev/null || mkdir -p /var/lib/nedshell
 chown root:nedshell /etc/nedshell/nedshell.env 2>/dev/null || true
 chmod 0640 /etc/nedshell/nedshell.env 2>/dev/null || true

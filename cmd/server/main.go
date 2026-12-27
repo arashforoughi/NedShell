@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"flag"
+	"fmt"
 	"io/fs"
 	"log"
 	"os"
@@ -33,6 +34,9 @@ func main() {
 	}, distFS)
 	if err != nil {
 		log.Fatalf("start server: %v", err)
+	}
+	if os.Getenv("NEDSHELL_PRINT_READY") == "1" {
+		fmt.Printf("NEDSHELL_READY=http://%s\n", inst.Addr)
 	}
 
 	stop := make(chan os.Signal, 1)

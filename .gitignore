@@ -24,3 +24,6 @@ cmd/desktop/dist/*
 cmd/desktop/build/bin/
 web/wailsjs/
 .DS_Store
+desktop-electron/node_modules/
+desktop-electron/dist/
+desktop-electron/bin/
