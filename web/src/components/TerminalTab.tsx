@@ -362,10 +362,12 @@ return () => window.removeEventListener("keydown", onKey);
     useImperativeHandle(ref, () => ({
       toggleTmuxBar: () => setTmuxBarOpen((v) => !v),
       sendRaw: (data: string) => {
-        if (wsRef.current?.readyState === WebSocket.OPEN) {
-          wsRef.current.send(encoderRef.current.encode(data));
-        }
-      },
+      if (sendInputRef.current) {
+        sendInputRef.current(data);
+      } else if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(encoderRef.current.encode(data));
+      }
+    },
       pasteText: (data: string) => {
         if (!data) return;
         const t = termRef.current;
@@ -497,6 +499,7 @@ return () => window.removeEventListener("keydown", onKey);
   const [quickPasteOpen, setQuickPasteOpen] = useState(false);
   const quickPasteInputRef = useRef<HTMLInputElement | null>(null);
     const clipboardHintTimerRef = useRef<number | null>(null);
+  const sendInputRef = useRef<((data: string) => void) | null>(null);
     const lastCopiedRef = useRef<string>('');
 
     const flashClipboardHint = useCallback((label: string) => {
@@ -952,8 +955,13 @@ return () => window.removeEventListener("keydown", onKey);
         }
       };
 
+      sendInputRef.current = sendTerminalInput;
+
       ws.onclose = () => {
         clearPendingInput();
+        if (sendInputRef.current === sendTerminalInput) {
+          sendInputRef.current = null;
+        }
       setDisconnectedMsg(sessionId === '__host__' ? 'Localhost terminal disconnected' : sessionId === '__local__' ? 'Local terminal exited' : 'SSH session disconnected');
         term.write(sessionId === '__local__' || sessionId === '__host__' ? '\r\n\x1b[33m[Local session exited]\x1b[0m\r\n' : '\r\n\x1b[33m[SSH connection closed]\x1b[0m\r\n');
         setConnected(false);
@@ -1036,6 +1044,9 @@ return () => window.removeEventListener("keydown", onKey);
         containerEl.removeEventListener('mouseup', handleMouseUp);
         containerEl.removeEventListener('contextmenu', handleContextMenu);
         resizeObserver.disconnect();
+        if (sendInputRef.current === sendTerminalInput) {
+          sendInputRef.current = null;
+        }
         clearPendingInput();
         onDataDispose.dispose();
         ws.close();
@@ -1220,7 +1231,9 @@ return () => window.removeEventListener("keydown", onKey);
     const themeBg = (TERMINAL_THEMES[settings.theme] ?? TERMINAL_THEMES['deep-slate']).theme.background;
 
   const sendLocalRaw = (raw: string) => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
+    if (sendInputRef.current) {
+      sendInputRef.current(raw);
+    } else if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(encoderRef.current.encode(raw));
     }
   };
