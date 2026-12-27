@@ -1,3 +1,15 @@
+// Detect Linux WebKitGTK (Wails desktop) so CSS can disable CPU-heavy backdrop-filter blurs.
+// macOS WKWebView, Windows WebView2, and Chrome/Chromium/Firefox are unaffected.
+if (typeof navigator !== 'undefined' && typeof document !== 'undefined') {
+  const ua = navigator.userAgent || '';
+  const isLinuxWebKit =
+    /\bLinux\b/i.test(ua) &&
+    /AppleWebKit/i.test(ua) &&
+    !/Chrome|Chromium|Edg|OPR|Firefox/i.test(ua);
+  if (isLinuxWebKit) {
+    document.documentElement.dataset.webkitLinux = 'true';
+  }
+}
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'

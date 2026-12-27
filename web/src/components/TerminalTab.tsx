@@ -30,6 +30,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
+import { WebglAddon } from '@xterm/addon-webgl';
 import '@xterm/xterm/css/xterm.css';
 import { api } from '../api';
 import { SearchableSelect } from './SearchableSelect';
@@ -530,7 +531,7 @@ return () => window.removeEventListener("keydown", onKey);
       const preset = TERMINAL_THEMES[initCfg.theme] ?? TERMINAL_THEMES['deep-slate'];
 
       const term = new Terminal({
-        scrollback: 1000000,
+        scrollback: 50000,
         cursorBlink: initCfg.cursorBlink,
         cursorStyle: initCfg.cursorStyle,
         fontFamily: resolveTerminalFontFamily(initCfg.fontFamily),
@@ -558,6 +559,18 @@ return () => window.removeEventListener("keydown", onKey);
       term.loadAddon(searchAddon);
       term.loadAddon(new WebLinksAddon());
       term.open(containerRef.current);
+      let webglAddon: WebglAddon | null = null;
+      try {
+        const addon = new WebglAddon();
+        addon.onContextLoss(() => {
+          addon.dispose();
+          if (webglAddon === addon) webglAddon = null;
+        });
+        term.loadAddon(addon);
+        webglAddon = addon;
+      } catch {
+        // Fall back cleanly to the default xterm renderer when WebGL2 is unavailable
+      }
     term.onBell(() => {
       const cfg = alertSettingsRef.current;
       if (!cfg?.enabled || !cfg.bellEnabled) return;
@@ -1132,6 +1145,7 @@ return () => window.removeEventListener("keydown", onKey);
         clearPendingInput();
         onDataDispose.dispose();
         ws.close();
+        if (webglAddon) { webglAddon.dispose(); webglAddon = null; }
         term.dispose();
       };
     }, [sessionId, attempt, connectSeq]);
@@ -1149,7 +1163,7 @@ return () => window.removeEventListener("keydown", onKey);
     useEffect(() => {
       const term = termRef.current;
       const fitAddon = fitRef.current;
-      if (!term || !fitAddon) return;
+      if (!term || !fitAddon || !isVisible) return;
 
       const prev = prevTermOptsRef.current;
       const themeChanged = !prev || prev.theme !== settings.theme;
@@ -1258,6 +1272,7 @@ return () => window.removeEventListener("keydown", onKey);
       settings.cursorStyle,
       settings.cursorBlink,
       settings.appZoom,
+      isVisible,
     ]);
 
     // Refit PTY dimensions whenever visibility or telemetry footer changes

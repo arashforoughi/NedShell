@@ -540,3 +540,9 @@ html, body, #root {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
   gap: 0.75rem;
 }
+
+/* Disable software-composited backdrop-filter blurs on Linux WebKitGTK (Wails) */
+:root[data-webkit-linux="true"] [class*="backdrop-blur"] {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}

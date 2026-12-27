@@ -161,8 +161,8 @@ Priority: optional
 Architecture: ${arch}
 Installed-Size: ${installed_kb}
 Maintainer: Arash Foroughi <arash@arashforoughi.com>
-Depends: ca-certificates, adduser
-Recommends: guacd, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37
+Depends: ca-certificates, adduser$(eval "d=\${DESKTOP_BIN_${arch}:-}"; if [ -n "$d" ] || { [ "${arch}" = "amd64" ] && [ -f "cmd/desktop/build/bin/NedShell" ]; }; then printf ', libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0'; fi)
+Recommends: guacd
 Homepage: https://github.com/arashforoughi/NedShell
 Description: Self-hosted Web SSH, SFTP, VNC/RDP Workspace & Encrypted Vault
  NedShell compiles into a single static binary with an embedded web interface,
