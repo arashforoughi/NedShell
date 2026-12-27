@@ -174,6 +174,8 @@ SYSEOF
   if [ -n "${desktop_dir}" ] && [ -d "${desktop_dir}" ]; then
     mkdir -p "${payload_dir}/opt"
     cp -a "${desktop_dir}" "${payload_dir}/opt/nedshell-desktop"
+    chmod -R a+rX "${payload_dir}/opt/nedshell-desktop"
+    chmod 0755 "${payload_dir}/opt/nedshell-desktop" "${payload_dir}/opt/nedshell-desktop/NedShell"
     cat << 'WRAPEOF' > "${payload_dir}/usr/bin/nedshell-desktop"
 #!/bin/sh
 export NEDSHELL_SERVER_BIN="/usr/bin/nedshell"
@@ -183,6 +185,8 @@ WRAPEOF
     desktop_exec="/usr/bin/nedshell-desktop"
     rpm_desktop_install="mkdir -p %{buildroot}/opt
 cp -a /work/payload/opt/nedshell-desktop %{buildroot}/opt/nedshell-desktop
+chmod -R a+rX %{buildroot}/opt/nedshell-desktop
+chmod 0755 %{buildroot}/opt/nedshell-desktop %{buildroot}/opt/nedshell-desktop/NedShell
 install -m 0755 /work/payload/usr/bin/nedshell-desktop %{buildroot}/usr/bin/nedshell-desktop"
     rpm_desktop_file="%attr(0755,root,root) /usr/bin/nedshell-desktop
 /opt/nedshell-desktop"
@@ -264,6 +268,9 @@ if command -v getent >/dev/null 2>&1 && command -v useradd >/dev/null 2>&1; then
 fi
 
 %post
+if [ -d /opt/nedshell-desktop ]; then
+  chmod 0755 /opt/nedshell-desktop 2>/dev/null || true
+fi
 if [ -f /opt/nedshell-desktop/chrome-sandbox ]; then
   chown root:root /opt/nedshell-desktop/chrome-sandbox 2>/dev/null || true
   chmod 4755 /opt/nedshell-desktop/chrome-sandbox 2>/dev/null || true

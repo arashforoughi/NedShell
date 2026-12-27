@@ -136,6 +136,8 @@ SVCEOF
   if [ -n "${desktop_dir}" ] && [ -d "${desktop_dir}" ]; then
     mkdir -p "${pkg_root}/opt"
     cp -a "${desktop_dir}" "${pkg_root}/opt/nedshell-desktop"
+    chmod -R a+rX "${pkg_root}/opt/nedshell-desktop"
+    chmod 0755 "${pkg_root}/opt/nedshell-desktop" "${pkg_root}/opt/nedshell-desktop/NedShell"
     if [ -f "${pkg_root}/opt/nedshell-desktop/chrome-sandbox" ]; then
       chmod 4755 "${pkg_root}/opt/nedshell-desktop/chrome-sandbox"
     fi
@@ -209,6 +211,9 @@ if [ "$1" = "configure" ]; then
       nedshell >/dev/null
   fi
 
+  if [ -d /opt/nedshell-desktop ]; then
+    chmod 0755 /opt/nedshell-desktop
+  fi
   if [ -f /opt/nedshell-desktop/chrome-sandbox ]; then
     chown root:root /opt/nedshell-desktop/chrome-sandbox
     chmod 4755 /opt/nedshell-desktop/chrome-sandbox
