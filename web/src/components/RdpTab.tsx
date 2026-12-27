@@ -1,12 +1,19 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import {
+  Check,
   Clipboard,
+  Copy,
+  Download,
+  ExternalLink,
   Maximize2,
   Monitor,
+  Play,
   RefreshCw,
   Send,
+  Terminal,
   X,
 } from 'lucide-react';
+import { api, type RdpStatus } from '../api';
 // @ts-expect-error guacamole-common-js ships ESM without bundled TypeScript declarations
 import Guacamole from 'guacamole-common-js';
 
@@ -47,6 +54,104 @@ export function RdpTab({
   const [showClipboard, setShowClipboard] = useState(false);
   const [clipboardText, setClipboardText] = useState('');
   const [connectSeq, setConnectSeq] = useState(0);
+  const [rdpReadySeq, setRdpReadySeq] = useState(0);
+  const [rdpStatus, setRdpStatus] = useState<RdpStatus | null>(null);
+  const [startingGuacd, setStartingGuacd] = useState(false);
+  const [launchingNative, setLaunchingNative] = useState(false);
+  const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const handleStartGuacd = useCallback(async () => {
+    setStartingGuacd(true);
+    setActionMessage(null);
+    try {
+      const nextStatus = await api.startLocalGuacd();
+      setRdpStatus(nextStatus);
+      if (nextStatus.guacd_reachable) {
+        setActionMessage('Local guacd started. Connecting Web RDP...');
+        setConnectSeq((n) => n + 1);
+      } else {
+        setActionMessage('guacd started but port 4822 is still not reachable.');
+      }
+    } catch (err) {
+      setActionMessage(err instanceof Error ? err.message : 'Failed to start local guacd.');
+    } finally {
+      setStartingGuacd(false);
+    }
+  }, []);
+
+  const handleLaunchNative = useCallback(async (clientName?: string) => {
+    setLaunchingNative(true);
+    setActionMessage(null);
+    try {
+      const res = await api.launchNativeRdp(sessionId, clientName);
+      setActionMessage(`Launched native RDP client (${res.client}).`);
+    } catch (err) {
+      setActionMessage(err instanceof Error ? err.message : 'Failed to launch native RDP client.');
+    } finally {
+      setLaunchingNative(false);
+    }
+  }, [sessionId]);
+
+  const handleDownloadRdpFile = useCallback(async () => {
+    setActionMessage(null);
+    try {
+      const { filename, content } = await api.getRdpFile(sessionId);
+      const blob = new Blob([content], { type: 'application/x-rdp;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setActionMessage(`Downloaded ${filename}`);
+    } catch (err) {
+      setActionMessage(err instanceof Error ? err.message : 'Failed to generate .rdp file.');
+    }
+  }, [sessionId]);
+
+  const handleCopyCommand = useCallback(async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1800);
+    } catch {
+      setActionMessage('Copy failed — select and copy the command manually.');
+    }
+  }, []);
+
+  // Pre-flight check for guacd availability before opening Guacamole WebSocket
+  useEffect(() => {
+    let cancelled = false;
+    setStatus('connecting');
+    setStatusMessage('Checking RDP proxy (guacd)...');
+    setActionMessage(null);
+
+    api
+      .getRdpStatus()
+      .then((res) => {
+        if (cancelled) return;
+        setRdpStatus(res);
+        if (res.guacd_reachable) {
+          setRdpReadySeq((n) => n + 1);
+        } else {
+          setStatus('disconnected');
+          setStatusMessage(
+            `Embedded Web RDP requires Apache Guacamole's guacd service at ${res.guacd_address}.`
+          );
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setRdpReadySeq((n) => n + 1);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, rdpReadySeq]);
 
 
 
@@ -55,6 +160,7 @@ export function RdpTab({
   }, []);
 
   useEffect(() => {
+    if (rdpReadySeq === 0) return;
     const viewport = viewportRef.current;
     const displayHost = displayHostRef.current;
     if (!viewport || !displayHost) return;
@@ -82,6 +188,7 @@ export function RdpTab({
     tunnel.onerror = (err: any) => {
       setStatus('disconnected');
       setStatusMessage(err?.message || 'RDP tunnel error');
+      void api.getRdpStatus().then(setRdpStatus).catch(() => {});
     };
 
     client.onerror = (err: any) => {
@@ -268,6 +375,27 @@ export function RdpTab({
 
           <button
             type="button"
+            onClick={() =>
+              rdpStatus?.preferred_native
+                ? void handleLaunchNative(rdpStatus.preferred_native)
+                : void handleDownloadRdpFile()
+            }
+            disabled={launchingNative}
+            className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+            title={
+              rdpStatus?.preferred_native
+                ? `Open in native RDP client (${rdpStatus.preferred_native})`
+                : 'Download .rdp file for your native RDP client'
+            }
+          >
+            <ExternalLink className="h-3 w-3" />
+            <span className="hidden md:inline">
+              {rdpStatus?.preferred_native ? rdpStatus.preferred_native : '.rdp'}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleReconnect}
             className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-slate-700"
             title="Reconnect RDP session"
@@ -367,18 +495,163 @@ export function RdpTab({
         )}
 
         {status !== 'connected' && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/85 p-6 text-center backdrop-blur-xs">
-            <Monitor className="h-8 w-8 text-sky-400 mb-2" />
-            <p className="text-sm font-medium text-white">{sessionLabel}</p>
-            <p className="mt-1 text-xs text-slate-400 max-w-md">{statusMessage}</p>
-            {status === 'disconnected' && (
-              <button
-                type="button"
-                onClick={handleReconnect}
-                className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
-              >
-                <RefreshCw className="h-3.5 w-3.5" /> Reconnect RDP
-              </button>
+          <div className="absolute inset-0 flex flex-col items-center justify-center overflow-auto bg-slate-950/90 p-6 backdrop-blur-xs">
+            {status === 'disconnected' && rdpStatus && !rdpStatus.guacd_reachable ? (
+              <div className="w-full max-w-lg rounded-2xl border border-slate-800 bg-slate-900/95 p-5 text-left shadow-2xl">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-sky-500/30 bg-sky-500/10 text-sky-400">
+                    <Monitor className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <h3 className="text-sm font-semibold text-white">{sessionLabel}</h3>
+                    <p className="mt-0.5 text-xs text-slate-400">
+                      Embedded Web RDP needs <code className="rounded bg-slate-800 px-1 py-0.5 text-sky-300">guacd</code> running at{' '}
+                      <code className="rounded bg-slate-800 px-1 py-0.5 text-slate-200">{rdpStatus.guacd_address}</code>, or you can open this session in a native RDP app immediately.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Primary Actions */}
+                <div className="mt-4 flex flex-wrap gap-2">
+                  {rdpStatus.guacd_installed && (
+                    <button
+                      type="button"
+                      onClick={() => void handleStartGuacd()}
+                      disabled={startingGuacd}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      {startingGuacd ? 'Starting guacd...' : 'Start Local guacd & Connect'}
+                    </button>
+                  )}
+
+                  {rdpStatus.preferred_native && (
+                    <button
+                      type="button"
+                      onClick={() => void handleLaunchNative(rdpStatus.preferred_native)}
+                      disabled={launchingNative}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      {launchingNative ? 'Launching...' : `Open in ${rdpStatus.preferred_native}`}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadRdpFile()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                  >
+                    <Download className="h-3.5 w-3.5" /> Download .rdp
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleReconnect}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/70 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-700"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" /> Retry Web RDP
+                  </button>
+                </div>
+
+                {actionMessage && (
+                  <div className="mt-3 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
+                    {actionMessage}
+                  </div>
+                )}
+
+                {/* Setup Commands */}
+                <div className="mt-4 space-y-2.5 border-t border-slate-800 pt-3.5">
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                    <Terminal className="h-3.5 w-3.5 text-slate-500" />
+                    Enable Embedded Web RDP
+                  </div>
+
+                  {!rdpStatus.guacd_installed && (
+                    <div>
+                      <div className="mb-1 text-[11px] text-slate-400">Option 1 — Install guacd locally</div>
+                      <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-2">
+                        <code className="flex-1 overflow-x-auto whitespace-nowrap font-mono text-[11px] text-emerald-300">
+                          {rdpStatus.install_hint}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyCommand('install', rdpStatus.install_hint)}
+                          className="shrink-0 rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                          title="Copy command"
+                        >
+                          {copiedKey === 'install' ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-400" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <div className="mb-1 text-[11px] text-slate-400">
+                      {rdpStatus.guacd_installed ? 'Or run guacd via Docker' : 'Option 2 — Run guacd via Docker'}
+                      {rdpStatus.docker_available ? ' (Docker detected)' : ''}
+                    </div>
+                    <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-2">
+                      <code className="flex-1 overflow-x-auto whitespace-nowrap font-mono text-[11px] text-sky-300">
+                        {rdpStatus.docker_command}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyCommand('docker', rdpStatus.docker_command)}
+                        className="shrink-0 rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                        title="Copy Docker command"
+                      >
+                        {copiedKey === 'docker' ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-col items-center text-center">
+                <Monitor className="h-8 w-8 text-sky-400 mb-2" />
+                <p className="text-sm font-medium text-white">{sessionLabel}</p>
+                <p className="mt-1 text-xs text-slate-400 max-w-md">{statusMessage}</p>
+                {actionMessage && (
+                  <p className="mt-2 text-xs text-sky-300 max-w-md">{actionMessage}</p>
+                )}
+                {status === 'disconnected' && (
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleReconnect}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" /> Reconnect RDP
+                    </button>
+                    {rdpStatus?.preferred_native && (
+                      <button
+                        type="button"
+                        onClick={() => void handleLaunchNative(rdpStatus.preferred_native)}
+                        disabled={launchingNative}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" /> Open in {rdpStatus.preferred_native}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadRdpFile()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                    >
+                      <Download className="h-3.5 w-3.5" /> Download .rdp
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
           </div>
         )}

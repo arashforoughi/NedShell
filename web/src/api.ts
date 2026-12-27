@@ -970,4 +970,38 @@ export const api = {
       download_path?: string;
       message?: string;
     }>('/api/update/apply', { method: 'POST' }),
+
+  getRdpStatus: () => request<RdpStatus>('/api/rdp/status'),
+
+  startLocalGuacd: () =>
+    request<RdpStatus>('/api/rdp/guacd/start', { method: 'POST' }),
+
+  launchNativeRdp: (sessionId: string, client?: string) =>
+    request<{ ok: boolean; client: string }>(
+      `/api/rdp/${encodeURIComponent(sessionId)}/launch-native`,
+      {
+        method: 'POST',
+        body: JSON.stringify(client ? { client } : {}),
+      }
+    ),
+
+  getRdpFile: (sessionId: string) =>
+    request<{ filename: string; content: string }>(
+      `/api/rdp/${encodeURIComponent(sessionId)}/file`
+    ),
 };
+
+export interface RdpStatus {
+  guacd_reachable: boolean;
+  guacd_address: string;
+  guacd_installed: boolean;
+  guacd_path?: string;
+  guacd_managed_by_app: boolean;
+  docker_available: boolean;
+  platform: string;
+  native_clients?: string[];
+  preferred_native?: string;
+  install_hint: string;
+  docker_command: string;
+  in_container: boolean;
+}

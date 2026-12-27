@@ -1311,6 +1311,84 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 		auditLog.Record("rdp", "session.disconnect", targetLabel, fmt.Sprintf("duration=%s", time.Since(startedAt).Round(time.Second)), "ok")
 	})
 
+	// --- Smart RDP Diagnostics, Local guacd Starter & Native Client Fallback ---
+	mux.HandleFunc("GET /api/rdp/status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, ssh.GetRDPStatus())
+	})
+
+	mux.HandleFunc("POST /api/rdp/guacd/start", func(w http.ResponseWriter, r *http.Request) {
+		status, err := ssh.StartLocalGuacd()
+		if err != nil {
+			auditLog.Record("rdp", "guacd.start", status.GuacdAddress, err.Error(), "error")
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error":  err.Error(),
+				"status": status,
+			})
+			return
+		}
+		auditLog.Record("rdp", "guacd.start", status.GuacdAddress, "local guacd started", "ok")
+		writeJSON(w, http.StatusOK, status)
+	})
+
+	mux.HandleFunc("POST /api/rdp/{id}/launch-native", func(w http.ResponseWriter, r *http.Request) {
+		target, err := store.ResolveRemoteDesktopTarget(r.PathValue("id"))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		var req struct {
+			Client string `json:"client"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		clientName, launchErr := ssh.LaunchNativeRDP(
+			ssh.RDPConnectParams{
+				Host:       target.Session.Host,
+				Port:       target.Session.Port,
+				Username:   target.Session.Username,
+				Password:   target.Password,
+				Domain:     target.Session.Domain,
+				IgnoreCert: target.Session.IgnoreCert,
+				JumpHops:   target.JumpHops,
+			},
+			target.Session.Name,
+			req.Client,
+		)
+		targetLabel := fmt.Sprintf("%s@%s:%d", target.Session.Username, target.Session.Host, target.Session.Port)
+		if launchErr != nil {
+			auditLog.Record("rdp", "native.launch", targetLabel, launchErr.Error(), "error")
+			writeErr(w, http.StatusBadRequest, launchErr)
+			return
+		}
+		auditLog.Record("rdp", "native.launch", targetLabel, "client="+clientName, "ok")
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"client": clientName,
+		})
+	})
+
+	mux.HandleFunc("GET /api/rdp/{id}/file", func(w http.ResponseWriter, r *http.Request) {
+		target, err := store.ResolveRemoteDesktopTarget(r.PathValue("id"))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		filename, content := ssh.BuildRDPFile(
+			ssh.RDPConnectParams{
+				Host:       target.Session.Host,
+				Port:       target.Session.Port,
+				Username:   target.Session.Username,
+				Domain:     target.Session.Domain,
+				IgnoreCert: target.Session.IgnoreCert,
+			},
+			target.Session.Name,
+		)
+		writeJSON(w, http.StatusOK, map[string]string{
+			"filename": filename,
+			"content":  content,
+		})
+	})
+
 	// --- Interactive Localhost PTY Terminal ---
 	mux.HandleFunc("GET /api/ws/local", func(w http.ResponseWriter, r *http.Request) {
 		if ssh.IsContainerVMHost() {

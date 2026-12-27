@@ -301,7 +301,7 @@ func ServeRDPWS(
 		}
 	}()
 
-	guacdConn, err := net.DialTimeout("tcp", guacdAddress(), 10*time.Second)
+	guacdConn, _, err := DialGuacd(5 * time.Second)
 	if err != nil {
 		sendGuacErrorAndClose(
 			ctx,
