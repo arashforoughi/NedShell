@@ -9006,7 +9006,7 @@ export default function App() {
 
       {showAboutModal && (
         <AboutModal
-          version="0.9.8"
+          version="0.9.9"
           onUpdateBadgeChange={(hasUpd) => setUpdateBadgeCount(hasUpd ? 1 : 0)}
           onClose={() => setShowAboutModal(false)}
         />
