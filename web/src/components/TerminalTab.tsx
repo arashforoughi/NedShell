@@ -884,7 +884,76 @@ return () => window.removeEventListener("keydown", onKey);
         }
       };
 
+      const MAX_WS_CHUNK_BYTES = 2048;
+      const WS_BUFFER_HIGH_WATER = 64 * 1024;
+      const CHUNK_PACE_MS = 8;
+      const pendingInputChunks: Uint8Array<ArrayBuffer>[] = [];
+      let inputDrainTimer: number | null = null;
+
+      const clearPendingInput = () => {
+        pendingInputChunks.length = 0;
+        if (inputDrainTimer !== null) {
+          window.clearTimeout(inputDrainTimer);
+          inputDrainTimer = null;
+        }
+      };
+
+      const scheduleInputDrain = () => {
+        if (inputDrainTimer !== null) return;
+        inputDrainTimer = window.setTimeout(() => {
+          inputDrainTimer = null;
+          if (ws.readyState !== WebSocket.OPEN) {
+            pendingInputChunks.length = 0;
+            return;
+          }
+          if (ws.bufferedAmount > WS_BUFFER_HIGH_WATER) {
+            scheduleInputDrain();
+            return;
+          }
+          const next = pendingInputChunks.shift();
+          if (next) {
+            ws.send(next);
+          }
+          if (pendingInputChunks.length > 0) {
+            scheduleInputDrain();
+          }
+        }, CHUNK_PACE_MS);
+      };
+
+      const sendTerminalInput = (data: string) => {
+        if (ws.readyState !== WebSocket.OPEN || !data) return;
+        const bytes = encoderRef.current.encode(data);
+        if (
+          bytes.length <= MAX_WS_CHUNK_BYTES &&
+          pendingInputChunks.length === 0 &&
+          ws.bufferedAmount <= WS_BUFFER_HIGH_WATER
+        ) {
+          ws.send(bytes);
+          return;
+        }
+        for (let offset = 0; offset < bytes.length; ) {
+          let end = Math.min(offset + MAX_WS_CHUNK_BYTES, bytes.length);
+          // Avoid splitting inside a multi-byte UTF-8 sequence
+          while (end > offset && end < bytes.length && (bytes[end] & 0xc0) === 0x80) {
+            end--;
+          }
+          if (end === offset) {
+            end = Math.min(offset + MAX_WS_CHUNK_BYTES, bytes.length);
+          }
+          pendingInputChunks.push(bytes.slice(offset, end));
+          offset = end;
+        }
+        if (inputDrainTimer === null && ws.bufferedAmount <= WS_BUFFER_HIGH_WATER) {
+          const first = pendingInputChunks.shift();
+          if (first) ws.send(first);
+        }
+        if (pendingInputChunks.length > 0) {
+          scheduleInputDrain();
+        }
+      };
+
       ws.onclose = () => {
+        clearPendingInput();
       setDisconnectedMsg(sessionId === '__host__' ? 'Localhost terminal disconnected' : sessionId === '__local__' ? 'Local terminal exited' : 'SSH session disconnected');
         term.write(sessionId === '__local__' || sessionId === '__host__' ? '\r\n\x1b[33m[Local session exited]\x1b[0m\r\n' : '\r\n\x1b[33m[SSH connection closed]\x1b[0m\r\n');
         setConnected(false);
@@ -896,9 +965,7 @@ return () => window.removeEventListener("keydown", onKey);
           onBroadcastRef.current(data);
           return;
         }
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(encoderRef.current.encode(data));
-        }
+        sendTerminalInput(data);
       });
 
       const containerEl = containerRef.current;
@@ -969,6 +1036,7 @@ return () => window.removeEventListener("keydown", onKey);
         containerEl.removeEventListener('mouseup', handleMouseUp);
         containerEl.removeEventListener('contextmenu', handleContextMenu);
         resizeObserver.disconnect();
+        clearPendingInput();
         onDataDispose.dispose();
         ws.close();
         term.dispose();

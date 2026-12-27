@@ -156,6 +156,7 @@ func ServeLocalTerminalWS(
 		return
 	}
 	defer wsConn.CloseNow()
+	wsConn.SetReadLimit(16 * 1024 * 1024)
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
