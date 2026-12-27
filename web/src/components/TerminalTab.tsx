@@ -887,17 +887,49 @@ return () => window.removeEventListener("keydown", onKey);
         }
       };
 
-      const MAX_WS_CHUNK_BYTES = 2048;
-      const WS_BUFFER_HIGH_WATER = 64 * 1024;
-      const CHUNK_PACE_MS = 8;
+      // PTY-safe streaming paste: 256 B / 15 ms (~17 KiB/s) stays safely below
+      // macOS (1 KiB) and Linux (4 KiB) kernel TTY input buffers for unlimited-line pastes.
+      const MAX_WS_CHUNK_BYTES = 256;
+      const WS_BUFFER_HIGH_WATER = 32 * 1024;
+      const CHUNK_PACE_MS = 15;
+      const PROGRESS_HINT_THRESHOLD = 4096;
       const pendingInputChunks: Uint8Array<ArrayBuffer>[] = [];
       let inputDrainTimer: number | null = null;
+      let activeBracketedPaste = false;
+      let pasteTotalBytes = 0;
+      let pasteSentBytes = 0;
+      let lastPasteHintAt = 0;
+
+      const formatKB = (n: number) => (n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n} B`);
 
       const clearPendingInput = () => {
         pendingInputChunks.length = 0;
+        activeBracketedPaste = false;
+        pasteTotalBytes = 0;
+        pasteSentBytes = 0;
+        lastPasteHintAt = 0;
         if (inputDrainTimer !== null) {
           window.clearTimeout(inputDrainTimer);
           inputDrainTimer = null;
+        }
+      };
+
+      const updatePasteProgress = (done: boolean) => {
+        if (pasteTotalBytes < PROGRESS_HINT_THRESHOLD) return;
+        const now = Date.now();
+        if (done) {
+          flashClipboardHint(`Pasted ${formatKB(pasteTotalBytes)}`);
+          pasteTotalBytes = 0;
+          pasteSentBytes = 0;
+          lastPasteHintAt = 0;
+          return;
+        }
+        if (now - lastPasteHintAt >= 180) {
+          lastPasteHintAt = now;
+          const pct = Math.min(99, Math.round((pasteSentBytes / pasteTotalBytes) * 100));
+          flashClipboardHint(
+            `Pasting ${pct}% (${formatKB(pasteSentBytes)} / ${formatKB(pasteTotalBytes)}) • Ctrl+C to cancel`
+          );
         }
       };
 
@@ -906,7 +938,7 @@ return () => window.removeEventListener("keydown", onKey);
         inputDrainTimer = window.setTimeout(() => {
           inputDrainTimer = null;
           if (ws.readyState !== WebSocket.OPEN) {
-            pendingInputChunks.length = 0;
+            clearPendingInput();
             return;
           }
           if (ws.bufferedAmount > WS_BUFFER_HIGH_WATER) {
@@ -916,15 +948,33 @@ return () => window.removeEventListener("keydown", onKey);
           const next = pendingInputChunks.shift();
           if (next) {
             ws.send(next);
+            pasteSentBytes += next.length;
           }
           if (pendingInputChunks.length > 0) {
+            updatePasteProgress(false);
             scheduleInputDrain();
+          } else {
+            activeBracketedPaste = false;
+            updatePasteProgress(true);
           }
         }, CHUNK_PACE_MS);
       };
 
       const sendTerminalInput = (data: string) => {
         if (ws.readyState !== WebSocket.OPEN || !data) return;
+
+        // Allow Ctrl+C to immediately cancel an in-progress large paste
+        if (data === '\x03' && pendingInputChunks.length > 0) {
+          const wasBracketed = activeBracketedPaste;
+          clearPendingInput();
+          if (wasBracketed) {
+            ws.send(encoderRef.current.encode('\x1b[201~'));
+          }
+          ws.send(encoderRef.current.encode('\x03'));
+          flashClipboardHint('Paste cancelled');
+          return;
+        }
+
         const bytes = encoderRef.current.encode(data);
         if (
           bytes.length <= MAX_WS_CHUNK_BYTES &&
@@ -934,24 +984,56 @@ return () => window.removeEventListener("keydown", onKey);
           ws.send(bytes);
           return;
         }
+
+        if (data.startsWith('\x1b[200~')) {
+          activeBracketedPaste = true;
+        }
+        pasteTotalBytes += bytes.length;
+
         for (let offset = 0; offset < bytes.length; ) {
           let end = Math.min(offset + MAX_WS_CHUNK_BYTES, bytes.length);
-          // Avoid splitting inside a multi-byte UTF-8 sequence
-          while (end > offset && end < bytes.length && (bytes[end] & 0xc0) === 0x80) {
-            end--;
-          }
-          if (end === offset) {
-            end = Math.min(offset + MAX_WS_CHUNK_BYTES, bytes.length);
+          if (end < bytes.length) {
+            // 1. Avoid splitting inside a multi-byte UTF-8 sequence
+            while (end > offset && (bytes[end] & 0xc0) === 0x80) {
+              end--;
+            }
+            // 2. Avoid splitting inside an ANSI / bracketed-paste escape sequence
+            const escMin = Math.max(offset + 1, end - 8);
+            for (let i = end - 1; i >= escMin; i--) {
+              if (bytes[i] === 0x1b) {
+                end = i;
+                break;
+              }
+            }
+            // 3. Prefer splitting on a clean newline boundary when near the chunk end
+            const nlMin = Math.max(offset + 64, end - 64);
+            for (let i = end - 1; i >= nlMin; i--) {
+              if (bytes[i] === 0x0d || bytes[i] === 0x0a) {
+                end = i + 1;
+                break;
+              }
+            }
+            if (end <= offset) {
+              end = Math.min(offset + MAX_WS_CHUNK_BYTES, bytes.length);
+            }
           }
           pendingInputChunks.push(bytes.slice(offset, end));
           offset = end;
         }
+
         if (inputDrainTimer === null && ws.bufferedAmount <= WS_BUFFER_HIGH_WATER) {
           const first = pendingInputChunks.shift();
-          if (first) ws.send(first);
+          if (first) {
+            ws.send(first);
+            pasteSentBytes += first.length;
+          }
         }
         if (pendingInputChunks.length > 0) {
+          updatePasteProgress(false);
           scheduleInputDrain();
+        } else {
+          activeBracketedPaste = false;
+          updatePasteProgress(true);
         }
       };
 
