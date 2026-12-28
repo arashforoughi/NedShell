@@ -120,10 +120,18 @@ WantedBy=multi-user.target
 SVCEOF
   chmod 0644 "${pkg_root}/usr/lib/systemd/system/nedshell.service"
 
+  local icon_src=""
   if [ -f web/public/icon-512.png ]; then
-    cp web/public/icon-512.png "${pkg_root}/usr/share/icons/hicolor/512x512/apps/nedshell.png"
+    icon_src="web/public/icon-512.png"
   elif [ -f web/public/logo.png ]; then
-    cp web/public/logo.png "${pkg_root}/usr/share/icons/hicolor/512x512/apps/nedshell.png"
+    icon_src="web/public/logo.png"
+  fi
+  if [ -n "${icon_src}" ]; then
+    cp "${icon_src}" "${pkg_root}/usr/share/icons/hicolor/512x512/apps/nedshell.png"
+    chmod 0644 "${pkg_root}/usr/share/icons/hicolor/512x512/apps/nedshell.png"
+    mkdir -p "${pkg_root}/usr/share/pixmaps"
+    cp "${icon_src}" "${pkg_root}/usr/share/pixmaps/nedshell.png"
+    chmod 0644 "${pkg_root}/usr/share/pixmaps/nedshell.png"
   fi
 
   local desktop_exec="xdg-open http://127.0.0.1:8080"
@@ -136,6 +144,11 @@ SVCEOF
   if [ -n "${desktop_dir}" ] && [ -d "${desktop_dir}" ]; then
     mkdir -p "${pkg_root}/opt"
     cp -a "${desktop_dir}" "${pkg_root}/opt/nedshell-desktop"
+    if [ -n "${icon_src}" ]; then
+      mkdir -p "${pkg_root}/opt/nedshell-desktop/resources"
+      cp "${icon_src}" "${pkg_root}/opt/nedshell-desktop/resources/nedshell.png"
+      chmod 0644 "${pkg_root}/opt/nedshell-desktop/resources/nedshell.png"
+    fi
     chmod -R a+rX "${pkg_root}/opt/nedshell-desktop"
     chmod 0755 "${pkg_root}/opt/nedshell-desktop" "${pkg_root}/opt/nedshell-desktop/NedShell"
     if [ -f "${pkg_root}/opt/nedshell-desktop/chrome-sandbox" ]; then
@@ -144,7 +157,8 @@ SVCEOF
     cat << 'WRAPEOF' > "${pkg_root}/usr/bin/nedshell-desktop"
 #!/bin/sh
 export NEDSHELL_SERVER_BIN="/usr/bin/nedshell"
-exec /opt/nedshell-desktop/NedShell "$@"
+export CHROME_DESKTOP="nedshell.desktop"
+exec /opt/nedshell-desktop/NedShell --class=nedshell "$@"
 WRAPEOF
     chmod 0755 "${pkg_root}/usr/bin/nedshell-desktop"
     desktop_exec="/usr/bin/nedshell-desktop"
@@ -227,6 +241,7 @@ if [ "$1" = "configure" ]; then
     systemctl enable nedshell.service >/dev/null 2>&1 || true
     systemctl restart nedshell.service || true
   fi
+  touch --no-create /usr/share/icons/hicolor >/dev/null 2>&1 || true
   if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
   fi

@@ -5,6 +5,10 @@ const path = require('path');
 
 app.setName('NedShell');
 if (process.platform === 'linux') {
+  process.env.CHROME_DESKTOP = 'nedshell.desktop';
+  if (typeof app.setDesktopName === 'function') {
+    app.setDesktopName('nedshell.desktop');
+  }
   app.commandLine.appendSwitch('class', 'nedshell');
   app.commandLine.appendSwitch('enable-gpu-rasterization');
   app.commandLine.appendSwitch('ignore-gpu-blocklist');
@@ -51,9 +55,11 @@ function resolveSidecarBinary() {
 function resolveIconPath() {
   const candidates = [
     path.join(process.resourcesPath || '', 'nedshell.png'),
+    path.join(__dirname, 'nedshell.png'),
     path.join(__dirname, '..', 'web', 'public', 'icon-512.png'),
     path.join(__dirname, '..', 'cmd', 'desktop', 'build', 'appicon.png'),
     '/usr/share/icons/hicolor/512x512/apps/nedshell.png',
+    '/usr/share/pixmaps/nedshell.png',
   ];
   for (const p of candidates) {
     if (fs.existsSync(p)) return p;

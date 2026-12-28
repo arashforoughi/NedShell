@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -21,7 +22,101 @@ const updateReleaseRepo = "arashforoughi/NedShell"
 
 type ghReleaseAsset struct {
 	Name               string `json:"name"`
+	Size               int64  `json:"size"`
 	BrowserDownloadURL string `json:"browser_download_url"`
+}
+
+type updateProgressSnapshot struct {
+	Active          bool   `json:"active"`
+	Phase           string `json:"phase"`
+	TagName         string `json:"tag_name"`
+	LatestVersion   string `json:"latest_version"`
+	AssetName       string `json:"asset_name"`
+	HTMLURL         string `json:"html_url"`
+	PkgKind         string `json:"pkg_kind"`
+	DownloadedBytes int64  `json:"downloaded_bytes"`
+	TotalBytes      int64  `json:"total_bytes"`
+	Percent         int    `json:"percent"`
+	SpeedBPS        int64  `json:"speed_bps"`
+	ETASeconds      int64  `json:"eta_seconds"`
+	Installed       bool   `json:"installed"`
+	Relaunching     bool   `json:"relaunching"`
+	DownloadPath    string `json:"download_path,omitempty"`
+	Message         string `json:"message"`
+	Error           string `json:"error,omitempty"`
+	UpdatedAt       string `json:"updated_at"`
+}
+
+type updateJobManager struct {
+	mu     sync.Mutex
+	state  updateProgressSnapshot
+	cancel context.CancelFunc
+}
+
+func newUpdateJobManager() *updateJobManager {
+	return &updateJobManager{
+		state: updateProgressSnapshot{
+			Phase:      "idle",
+			ETASeconds: -1,
+			UpdatedAt:  time.Now().UTC().Format(time.RFC3339),
+		},
+	}
+}
+
+func (m *updateJobManager) snapshot() updateProgressSnapshot {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.state
+}
+
+func (m *updateJobManager) update(fn func(s *updateProgressSnapshot)) {
+	m.mu.Lock()
+	fn(&m.state)
+	m.state.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	m.mu.Unlock()
+}
+
+func (m *updateJobManager) tryStart() (context.Context, bool, updateProgressSnapshot) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.state.Active {
+		return nil, false, m.state
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancel = cancel
+	m.state = updateProgressSnapshot{
+		Active:     true,
+		Phase:      "checking",
+		Percent:    0,
+		ETASeconds: -1,
+		Message:    "Resolving latest release package...",
+		UpdatedAt:  time.Now().UTC().Format(time.RFC3339),
+	}
+	return ctx, true, m.state
+}
+
+func (m *updateJobManager) clearCancel() {
+	m.mu.Lock()
+	m.cancel = nil
+	m.mu.Unlock()
+}
+
+func (m *updateJobManager) cancelActive() updateProgressSnapshot {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.cancel != nil && (m.state.Phase == "checking" || m.state.Phase == "downloading") {
+		m.cancel()
+		m.cancel = nil
+		m.state.Active = false
+		m.state.Phase = "idle"
+		m.state.Percent = 0
+		m.state.SpeedBPS = 0
+		m.state.ETASeconds = -1
+		m.state.Error = ""
+		m.state.Message = "Update download canceled"
+		m.state.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	return m.state
 }
 
 type ghReleaseInfo struct {
@@ -225,13 +320,19 @@ func selectReleaseAsset(assets []ghReleaseAsset) (*ghReleaseAsset, string, error
 	return nil, goos + "/" + goarch, fmt.Errorf("unsupported platform %s/%s", goos, goarch)
 }
 
-func downloadAssetToFile(ctx context.Context, asset *ghReleaseAsset, destPath, currentVersion string) error {
+func downloadAssetToFileWithProgress(
+	ctx context.Context,
+	asset *ghReleaseAsset,
+	destPath string,
+	currentVersion string,
+	onProgress func(downloaded, total int64, speedBPS, etaSec int64, percent int),
+) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, asset.BrowserDownloadURL, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("User-Agent", "NedShell/"+currentVersion)
-	client := &http.Client{Timeout: 5 * time.Minute}
+	client := &http.Client{Timeout: 15 * time.Minute}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -240,25 +341,97 @@ func downloadAssetToFile(ctx context.Context, asset *ghReleaseAsset, destPath, c
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("download returned HTTP %d", resp.StatusCode)
 	}
+
+	total := resp.ContentLength
+	if total <= 0 && asset.Size > 0 {
+		total = asset.Size
+	}
+
 	f, err := os.Create(destPath)
 	if err != nil {
 		return err
 	}
-	n, copyErr := io.Copy(f, resp.Body)
-	closeErr := f.Close()
-	if copyErr != nil {
-		_ = os.Remove(destPath)
-		return copyErr
+
+	buf := make([]byte, 64*1024)
+	var downloaded int64
+	start := time.Now()
+	lastEmit := time.Time{}
+
+	emit := func(force bool) {
+		if onProgress == nil {
+			return
+		}
+		now := time.Now()
+		if !force && !lastEmit.IsZero() && now.Sub(lastEmit) < 120*time.Millisecond {
+			return
+		}
+		lastEmit = now
+		elapsed := now.Sub(start).Seconds()
+		var speed int64
+		if elapsed > 0.15 {
+			speed = int64(float64(downloaded) / elapsed)
+		}
+		percent := -1
+		var eta int64 = -1
+		if total > 0 {
+			percent = int((downloaded * 100) / total)
+			if percent > 100 {
+				percent = 100
+			}
+			if speed > 0 && elapsed > 0.4 && downloaded < total {
+				eta = (total - downloaded) / speed
+			} else if downloaded >= total {
+				eta = 0
+			}
+		}
+		onProgress(downloaded, total, speed, eta, percent)
 	}
-	if closeErr != nil {
+
+	emit(true)
+	for {
+		if err := ctx.Err(); err != nil {
+			_ = f.Close()
+			_ = os.Remove(destPath)
+			return err
+		}
+		nr, rErr := resp.Body.Read(buf)
+		if nr > 0 {
+			nw, wErr := f.Write(buf[:nr])
+			if wErr != nil {
+				_ = f.Close()
+				_ = os.Remove(destPath)
+				return wErr
+			}
+			downloaded += int64(nw)
+			emit(false)
+		}
+		if rErr != nil {
+			if rErr == io.EOF {
+				break
+			}
+			_ = f.Close()
+			_ = os.Remove(destPath)
+			return rErr
+		}
+	}
+
+	if closeErr := f.Close(); closeErr != nil {
 		_ = os.Remove(destPath)
 		return closeErr
 	}
-	if n == 0 {
+	if downloaded == 0 {
 		_ = os.Remove(destPath)
 		return fmt.Errorf("downloaded file %s is empty", asset.Name)
 	}
+	if total <= 0 {
+		total = downloaded
+	}
+	emit(true)
 	return nil
+}
+
+func downloadAssetToFile(ctx context.Context, asset *ghReleaseAsset, destPath, currentVersion string) error {
+	return downloadAssetToFileWithProgress(ctx, asset, destPath, currentVersion, nil)
 }
 
 func saveFallbackToDownloads(srcPath, assetName string) string {
@@ -566,148 +739,200 @@ func initUpdateRoutes(mux *http.ServeMux, currentAppVersion string) {
 		})
 	})
 
+	updateMgr := newUpdateJobManager()
+
+	mux.HandleFunc("GET /api/update/progress", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, updateMgr.snapshot())
+	})
+
+	mux.HandleFunc("POST /api/update/cancel", func(w http.ResponseWriter, r *http.Request) {
+		snap := updateMgr.cancelActive()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "progress": snap})
+	})
+
 	mux.HandleFunc("POST /api/update/apply", func(w http.ResponseWriter, r *http.Request) {
-		rel, err := fetchLatestGitHubRelease(r.Context(), currentAppVersion)
-		if err != nil {
-			writeErr(w, http.StatusBadGateway, err)
+		ctx, started, snap := updateMgr.tryStart()
+		if !started {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":              true,
+				"started":         false,
+				"already_running": true,
+				"progress":        snap,
+				"message":         snap.Message,
+			})
 			return
 		}
 
-		chosenAsset, pkgKind, err := selectReleaseAsset(rel.Assets)
-		if err != nil || chosenAsset == nil {
-			writeErr(w, http.StatusNotFound, fmt.Errorf("could not match release package for %s/%s: %v", runtime.GOOS, runtime.GOARCH, err))
-			return
-		}
+		go func() {
+			defer updateMgr.clearCancel()
 
-		exePath, _ := os.Executable()
-		exePath = strings.TrimSuffix(exePath, " (deleted)")
+			fail := func(msg string) {
+				updateMgr.update(func(s *updateProgressSnapshot) {
+					if s.Phase == "idle" {
+						return
+					}
+					s.Active = false
+					s.Phase = "error"
+					s.SpeedBPS = 0
+					s.ETASeconds = -1
+					s.Error = msg
+					s.Message = ""
+				})
+			}
 
-		tmpDir, err := os.MkdirTemp("", "nedshell-update-*")
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
-		tmpPkg := filepath.Join(tmpDir, filepath.Base(chosenAsset.Name))
-		if err := downloadAssetToFile(r.Context(), chosenAsset, tmpPkg, currentAppVersion); err != nil {
-			_ = os.RemoveAll(tmpDir)
-			writeErr(w, http.StatusBadGateway, fmt.Errorf("failed to download %s: %v", chosenAsset.Name, err))
-			return
-		}
+			rel, err := fetchLatestGitHubRelease(ctx, currentAppVersion)
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				fail(err.Error())
+				return
+			}
 
-		switch pkgKind {
-		case "macos-dmg":
-			if _, err := installMacOSDMG(tmpPkg); err != nil {
+			chosenAsset, pkgKind, err := selectReleaseAsset(rel.Assets)
+			if err != nil || chosenAsset == nil {
+				fail(fmt.Sprintf("could not match release package for %s/%s: %v", runtime.GOOS, runtime.GOARCH, err))
+				return
+			}
+
+			exePath, _ := os.Executable()
+			exePath = strings.TrimSuffix(exePath, " (deleted)")
+
+			tmpDir, err := os.MkdirTemp("", "nedshell-update-*")
+			if err != nil {
+				fail(err.Error())
+				return
+			}
+			tmpPkg := filepath.Join(tmpDir, filepath.Base(chosenAsset.Name))
+
+			updateMgr.update(func(s *updateProgressSnapshot) {
+				s.Phase = "downloading"
+				s.TagName = rel.TagName
+				s.LatestVersion = normSemver(rel.TagName)
+				s.AssetName = chosenAsset.Name
+				s.HTMLURL = rel.HTMLURL
+				s.PkgKind = pkgKind
+				s.TotalBytes = chosenAsset.Size
+				s.Percent = 0
+				s.Message = fmt.Sprintf("Downloading %s...", chosenAsset.Name)
+			})
+
+			err = downloadAssetToFileWithProgress(ctx, chosenAsset, tmpPkg, currentAppVersion, func(downloaded, total, speedBPS, etaSec int64, percent int) {
+				updateMgr.update(func(s *updateProgressSnapshot) {
+					if s.Phase == "idle" {
+						return
+					}
+					s.DownloadedBytes = downloaded
+					s.TotalBytes = total
+					s.SpeedBPS = speedBPS
+					s.ETASeconds = etaSec
+					s.Percent = percent
+				})
+			})
+			if err != nil {
+				_ = os.RemoveAll(tmpDir)
+				if ctx.Err() != nil {
+					return
+				}
+				fail(fmt.Sprintf("failed to download %s: %v", chosenAsset.Name, err))
+				return
+			}
+
+			updateMgr.update(func(s *updateProgressSnapshot) {
+				s.Phase = "installing"
+				s.Percent = 100
+				s.SpeedBPS = 0
+				s.ETASeconds = 0
+				if pkgKind == "linux-deb" || pkgKind == "linux-rpm" {
+					s.Message = fmt.Sprintf("Waiting for authorization & installing %s...", chosenAsset.Name)
+				} else {
+					s.Message = fmt.Sprintf("Installing %s...", chosenAsset.Name)
+				}
+			})
+
+			setRelaunching := func(msg string) {
+				updateMgr.update(func(s *updateProgressSnapshot) {
+					s.Active = true
+					s.Phase = "relaunching"
+					s.Installed = true
+					s.Relaunching = true
+					s.Percent = 100
+					s.Message = msg
+				})
+				time.AfterFunc(1200*time.Millisecond, func() { os.Exit(0) })
+			}
+
+			switch pkgKind {
+			case "macos-dmg":
+				if _, err := installMacOSDMG(tmpPkg); err != nil {
+					dlPath := saveFallbackToDownloads(tmpPkg, chosenAsset.Name)
+					_ = os.RemoveAll(tmpDir)
+					fail(fmt.Sprintf("%v (package saved to %s)", err, dlPath))
+					return
+				}
+				setRelaunching(fmt.Sprintf("Installed %s (%s) — relaunching NedShell...", rel.TagName, chosenAsset.Name))
+				return
+
+			case "linux-rpm", "linux-deb":
+				okInstall, reason, installErr := installLinuxPackage(tmpPkg, pkgKind, exePath)
+				if installErr != nil {
+					_ = os.RemoveAll(tmpDir)
+					fail(installErr.Error())
+					return
+				}
+				if okInstall {
+					_ = os.RemoveAll(tmpDir)
+					setRelaunching(fmt.Sprintf("Installed %s (%s) — relaunching NedShell...", rel.TagName, chosenAsset.Name))
+					return
+				}
 				dlPath := saveFallbackToDownloads(tmpPkg, chosenAsset.Name)
 				_ = os.RemoveAll(tmpDir)
-				writeErr(w, http.StatusInternalServerError, fmt.Errorf("%v (package saved to %s)", err, dlPath))
-				return
-			}
-			writeJSON(w, http.StatusOK, map[string]any{
-				"ok":          true,
-				"installed":   true,
-				"relaunching": true,
-				"tag_name":    rel.TagName,
-				"html_url":    rel.HTMLURL,
-				"asset_name":  chosenAsset.Name,
-				"message":     fmt.Sprintf("Installed %s (%s) — relaunching NedShell...", rel.TagName, chosenAsset.Name),
-			})
-			if f, ok := w.(http.Flusher); ok {
-				f.Flush()
-			}
-			time.AfterFunc(800*time.Millisecond, func() { os.Exit(0) })
-			return
-
-		case "linux-rpm", "linux-deb":
-			okInstall, reason, installErr := installLinuxPackage(tmpPkg, pkgKind, exePath)
-			if installErr != nil {
-				_ = os.RemoveAll(tmpDir)
-				writeErr(w, http.StatusInternalServerError, installErr)
-				return
-			}
-			if okInstall {
-				_ = os.RemoveAll(tmpDir)
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok":          true,
-					"installed":   true,
-					"relaunching": true,
-					"tag_name":    rel.TagName,
-					"html_url":    rel.HTMLURL,
-					"asset_name":  chosenAsset.Name,
-					"message":     fmt.Sprintf("Installed %s (%s) — relaunching NedShell...", rel.TagName, chosenAsset.Name),
+				updateMgr.update(func(s *updateProgressSnapshot) {
+					s.Active = false
+					s.Phase = "completed"
+					s.Installed = false
+					s.Relaunching = false
+					s.DownloadPath = dlPath
+					s.Message = fmt.Sprintf("Downloaded %s to %s (%s)", chosenAsset.Name, dlPath, reason)
 				})
-				if f, ok := w.(http.Flusher); ok {
-					f.Flush()
-				}
-				time.AfterFunc(800*time.Millisecond, func() { os.Exit(0) })
 				return
+
+			case "windows-installer":
+				if err := installWindowsInstaller(tmpPkg); err != nil {
+					dlPath := saveFallbackToDownloads(tmpPkg, chosenAsset.Name)
+					_ = os.RemoveAll(tmpDir)
+					fail(fmt.Sprintf("failed to launch installer: %v (saved to %s)", err, dlPath))
+					return
+				}
+				setRelaunching(fmt.Sprintf("Launched Windows installer for %s (%s) — closing NedShell to complete upgrade...", rel.TagName, chosenAsset.Name))
+				return
+
+			case "linux-tar":
+				if okTar, err := installLinuxTarball(tmpPkg, exePath); err == nil && okTar {
+					_ = os.RemoveAll(tmpDir)
+					setRelaunching(fmt.Sprintf("Installed %s (%s) — relaunching NedShell...", rel.TagName, chosenAsset.Name))
+					return
+				}
 			}
+
 			dlPath := saveFallbackToDownloads(tmpPkg, chosenAsset.Name)
 			_ = os.RemoveAll(tmpDir)
-			writeJSON(w, http.StatusOK, map[string]any{
-				"ok":            true,
-				"installed":     false,
-				"relaunching":   false,
-				"tag_name":      rel.TagName,
-				"html_url":      rel.HTMLURL,
-				"asset_name":    chosenAsset.Name,
-				"download_path": dlPath,
-				"message":       fmt.Sprintf("Downloaded %s to %s (%s)", chosenAsset.Name, dlPath, reason),
+			updateMgr.update(func(s *updateProgressSnapshot) {
+				s.Active = false
+				s.Phase = "completed"
+				s.Installed = false
+				s.Relaunching = false
+				s.DownloadPath = dlPath
+				s.Message = fmt.Sprintf("Downloaded %s to %s", chosenAsset.Name, dlPath)
 			})
-			return
+		}()
 
-		case "windows-installer":
-			if err := installWindowsInstaller(tmpPkg); err != nil {
-				dlPath := saveFallbackToDownloads(tmpPkg, chosenAsset.Name)
-				_ = os.RemoveAll(tmpDir)
-				writeErr(w, http.StatusInternalServerError, fmt.Errorf("failed to launch installer: %v (saved to %s)", err, dlPath))
-				return
-			}
-			writeJSON(w, http.StatusOK, map[string]any{
-				"ok":          true,
-				"installed":   true,
-				"relaunching": true,
-				"tag_name":    rel.TagName,
-				"html_url":    rel.HTMLURL,
-				"asset_name":  chosenAsset.Name,
-				"message":     fmt.Sprintf("Launched Windows installer for %s (%s) — closing NedShell to complete upgrade...", rel.TagName, chosenAsset.Name),
-			})
-			if f, ok := w.(http.Flusher); ok {
-				f.Flush()
-			}
-			time.AfterFunc(800*time.Millisecond, func() { os.Exit(0) })
-			return
-
-		case "linux-tar":
-			if okTar, err := installLinuxTarball(tmpPkg, exePath); err == nil && okTar {
-				_ = os.RemoveAll(tmpDir)
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok":          true,
-					"installed":   true,
-					"relaunching": true,
-					"tag_name":    rel.TagName,
-					"html_url":    rel.HTMLURL,
-					"asset_name":  chosenAsset.Name,
-					"message":     fmt.Sprintf("Installed %s (%s) — relaunching NedShell...", rel.TagName, chosenAsset.Name),
-				})
-				if f, ok := w.(http.Flusher); ok {
-					f.Flush()
-				}
-				time.AfterFunc(800*time.Millisecond, func() { os.Exit(0) })
-				return
-			}
-		}
-
-		dlPath := saveFallbackToDownloads(tmpPkg, chosenAsset.Name)
-		_ = os.RemoveAll(tmpDir)
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":            true,
-			"installed":     false,
-			"relaunching":   false,
-			"tag_name":      rel.TagName,
-			"html_url":      rel.HTMLURL,
-			"asset_name":    chosenAsset.Name,
-			"download_path": dlPath,
-			"message":       fmt.Sprintf("Downloaded %s to %s", chosenAsset.Name, dlPath),
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"ok":              true,
+			"started":         true,
+			"already_running": false,
+			"progress":        snap,
+			"message":         snap.Message,
 		})
 	})
 }

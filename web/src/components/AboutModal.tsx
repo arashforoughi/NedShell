@@ -1,8 +1,24 @@
 import { ArrowDownToLine, Check, Copy, KeyRound, Lock, RefreshCw, Shield, Sparkles, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { api } from '../api';
+import { api, type UpdateProgress } from '../api';
 import { useEscapeKey } from '../hooks/usePanelDismiss';
 import { BrandLogo } from './BrandLogo';
+
+export function formatUpdateBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export function formatUpdateETA(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '';
+  if (seconds < 60) return `~${Math.round(seconds)}s left`;
+  const m = Math.floor(seconds / 60);
+  const s = Math.round(seconds % 60);
+  return `~${m}m ${s}s left`;
+}
 
 export const AUTO_UPDATE_ON_LOGIN_KEY = 'nedshell_check_update_on_login';
 
@@ -36,12 +52,18 @@ interface UpdateCheckState {
 
 interface AboutModalProps {
   version?: string;
+  updateProgress?: UpdateProgress | null;
+  onStartUpdate?: () => void | Promise<void>;
+  onCancelUpdate?: () => void | Promise<void>;
   onUpdateBadgeChange?: (hasUpdate: boolean) => void;
   onClose: () => void;
 }
 
 export function AboutModal({
   version = '0.9.9',
+  updateProgress = null,
+  onStartUpdate,
+  onCancelUpdate,
   onUpdateBadgeChange,
   onClose,
 }: AboutModalProps) {
@@ -107,32 +129,36 @@ export function AboutModal({
   };
 
   useEffect(() => {
+    if (updateProgress?.active) return;
     void runCheckForUpdate();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const isBgBusy = Boolean(updateProgress?.active || upd.installing);
+  const bgError = updateProgress?.phase === 'error' ? updateProgress.error || '' : '';
+  const bgDoneMsg = updateProgress?.phase === 'completed' ? updateProgress.message || '' : '';
+  const displayError = bgError || upd.errorMessage;
+  const pct = updateProgress && updateProgress.percent >= 0 ? Math.min(100, updateProgress.percent) : null;
+
   const handleInstallUpdate = async () => {
+    setUpd((prev) => ({ ...prev, errorMessage: '' }));
+    if (onStartUpdate) {
+      await onStartUpdate();
+      return;
+    }
     setUpd((prev) => ({
       ...prev,
       installing: true,
       errorMessage: '',
-      statusMessage: 'Downloading & installing update...',
+      statusMessage: 'Starting update download...',
     }));
     try {
       const res = await api.applyUpdate();
       setUpd((prev) => ({
         ...prev,
-        installing: Boolean(res.relaunching),
-        updateAvailable: false,
-        statusMessage:
-          res.message ||
-          (res.relaunching
-            ? `Installed ${res.tag_name || ''} — relaunching NedShell...`
-            : res.download_path
-            ? `Downloaded ${res.asset_name || 'update'} to ${res.download_path}`
-            : `Updated to ${res.tag_name || ''}`),
+        installing: Boolean(res.relaunching || res.progress?.active),
+        statusMessage: res.message || 'Downloading update in background...',
       }));
-      onUpdateBadgeChange?.(false);
     } catch (err) {
       setUpd((prev) => ({
         ...prev,
@@ -207,12 +233,12 @@ export function AboutModal({
               <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   type="button"
-                  disabled={upd.checking || upd.installing}
+                  disabled={upd.checking || isBgBusy}
                   onClick={() => void runCheckForUpdate()}
                   title="Click to check GitHub for the latest release"
                   className="group inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-slate-700/80 bg-slate-800/75 px-3 py-1 text-xs font-medium text-slate-200 transition-all hover:border-purple-400/45 hover:bg-slate-800 hover:text-white active:scale-[0.98] disabled:cursor-default disabled:opacity-60"
                 >
-                  {upd.checking || upd.installing ? (
+                  {upd.checking || isBgBusy ? (
                     <RefreshCw className="h-3.5 w-3.5 animate-spin text-cyan-400" />
                   ) : upd.updateAvailable ? (
                     <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]" />
@@ -222,8 +248,12 @@ export function AboutModal({
                     <Check className="h-3.5 w-3.5 text-emerald-400" />
                   )}
                   <span>
-                    {upd.installing
-                      ? 'Installing...'
+                    {isBgBusy
+                      ? updateProgress?.phase === 'downloading' && pct !== null
+                        ? `Downloading ${pct}%`
+                        : updateProgress?.phase === 'relaunching'
+                        ? 'Relaunching...'
+                        : 'Installing...'
                       : upd.checking
                       ? 'Checking...'
                       : upd.updateAvailable
@@ -232,7 +262,7 @@ export function AboutModal({
                       ? 'Retry check'
                       : 'Up to date'}
                   </span>
-                  {!upd.checking && !upd.installing && (
+                  {!upd.checking && !isBgBusy && (
                     <RefreshCw className="ml-0.5 h-3 w-3 text-slate-400 transition-transform duration-300 group-hover:rotate-180 group-hover:text-cyan-300" />
                   )}
                 </button>
@@ -263,23 +293,18 @@ export function AboutModal({
                 </label>
               </div>
 
-              {/* Conditional Update / Status Banner */}
-              {(upd.updateAvailable || upd.errorMessage || (upd.installing && upd.statusMessage)) && (
-                <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                  {upd.updateAvailable && (
-                    <>
+              {/* Conditional Update / Live Background Progress Bar */}
+              {(upd.updateAvailable || displayError || bgDoneMsg || updateProgress?.active || (upd.installing && upd.statusMessage)) && (
+                <div className="space-y-2 pt-0.5">
+                  {upd.updateAvailable && !isBgBusy && (
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        disabled={upd.installing}
                         onClick={() => void handleInstallUpdate()}
-                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-emerald-500/45 bg-emerald-500/18 px-3 py-1 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/28 disabled:opacity-50"
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-emerald-500/45 bg-emerald-500/18 px-3 py-1 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/28"
                       >
                         <ArrowDownToLine className="h-3.5 w-3.5 text-emerald-300" />
-                        <span>
-                          {upd.installing
-                            ? 'Installing...'
-                            : `Install ${upd.tagName || `v${upd.latestVersion}`}`}
-                        </span>
+                        <span>{`Install ${upd.tagName || `v${upd.latestVersion}`}`}</span>
                       </button>
                       {upd.htmlUrl && (
                         <a
@@ -290,13 +315,90 @@ export function AboutModal({
                           Release notes
                         </a>
                       )}
-                    </>
+                    </div>
                   )}
-                  {upd.installing && upd.statusMessage && (
-                    <span className="text-xs text-cyan-300">{upd.statusMessage}</span>
+
+                  {updateProgress?.active && (
+                    <div className="rounded-xl border border-cyan-500/30 bg-slate-950/75 p-2.5 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-medium text-cyan-200 truncate">
+                          {updateProgress.phase === 'checking' && 'Preparing download...'}
+                          {updateProgress.phase === 'downloading' &&
+                            `Downloading ${updateProgress.asset_name || updateProgress.tag_name || 'update'}`}
+                          {updateProgress.phase === 'installing' &&
+                            (updateProgress.message || 'Installing update...')}
+                          {updateProgress.phase === 'relaunching' &&
+                            (updateProgress.message || 'Relaunching NedShell...')}
+                        </span>
+                        <span className="font-mono font-semibold text-cyan-300 shrink-0">
+                          {updateProgress.phase === 'downloading'
+                            ? pct !== null
+                              ? `${pct}%`
+                              : '...'
+                            : '100%'}
+                        </span>
+                      </div>
+
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800/90">
+                        {updateProgress.phase === 'downloading' && pct === null ? (
+                          <div className="h-full w-1/3 animate-pulse rounded-full bg-gradient-to-r from-cyan-500 via-sky-400 to-emerald-400" />
+                        ) : (
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-cyan-500 via-sky-400 to-emerald-400 transition-[width] duration-200 ease-out"
+                            style={{
+                              width: `${updateProgress.phase === 'checking' ? 8 : pct ?? 100}%`,
+                            }}
+                          />
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400">
+                        <span className="font-mono truncate">
+                          {updateProgress.phase === 'downloading' ? (
+                            <>
+                              {formatUpdateBytes(updateProgress.downloaded_bytes)}
+                              {updateProgress.total_bytes > 0
+                                ? ` / ${formatUpdateBytes(updateProgress.total_bytes)}`
+                                : ''}
+                              {updateProgress.speed_bps > 0
+                                ? ` • ${formatUpdateBytes(updateProgress.speed_bps)}/s`
+                                : ''}
+                              {updateProgress.eta_seconds > 0
+                                ? ` • ${formatUpdateETA(updateProgress.eta_seconds)}`
+                                : ''}
+                            </>
+                          ) : (
+                            'Safe to close — runs in the background'
+                          )}
+                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {updateProgress.phase === 'downloading' && (
+                            <span className="hidden sm:inline text-slate-500">
+                              Runs in background
+                            </span>
+                          )}
+                          {updateProgress.phase === 'downloading' && onCancelUpdate && (
+                            <button
+                              type="button"
+                              onClick={() => void onCancelUpdate()}
+                              className="cursor-pointer rounded border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-300 hover:border-rose-500/50 hover:text-rose-200"
+                            >
+                              Cancel
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
                   )}
-                  {upd.errorMessage && (
-                    <span className="text-xs text-rose-400">{upd.errorMessage}</span>
+
+                  {!updateProgress?.active && bgDoneMsg && (
+                    <span className="block text-xs text-emerald-300">{bgDoneMsg}</span>
+                  )}
+                  {!updateProgress?.active && upd.installing && upd.statusMessage && (
+                    <span className="block text-xs text-cyan-300">{upd.statusMessage}</span>
+                  )}
+                  {displayError && (
+                    <span className="block text-xs text-rose-400">{displayError}</span>
                   )}
                 </div>
               )}

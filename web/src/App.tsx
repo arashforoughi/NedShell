@@ -91,11 +91,11 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { loadAlertSettings, saveAlertSettings, type AlertSettings } from './alertConfig';
-import { api } from './api';
+import { api, type UpdateProgress } from './api';
 import { BrandLogo } from './components/BrandLogo';
 import { WeatherWidget } from './components/WeatherWidget';
 import { NetworkInfoCard } from './components/NetworkInfoCard';
-import { AboutModal, loadCheckUpdateOnLogin } from './components/AboutModal';
+import { AboutModal, formatUpdateBytes, formatUpdateETA, loadCheckUpdateOnLogin } from './components/AboutModal';
 import type { PaletteAction } from './components/CommandPaletteModal';
 import { LoginModal } from './components/LoginModal';
 import { SearchableSelect } from './components/SearchableSelect';
@@ -1598,6 +1598,8 @@ export default function App() {
   } | null>(null);
   const [updatePillDismissed, setUpdatePillDismissed] = useState(false);
   const [showUpdatePopover, setShowUpdatePopover] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
+  const prevUpdatePhaseRef = useRef<string>('idle');
   const [applyingTopUpdate, setApplyingTopUpdate] = useState(false);
   const [topUpdateMessage, setTopUpdateMessage] = useState('');
   const [topUpdateError, setTopUpdateError] = useState('');
@@ -1936,6 +1938,42 @@ export default function App() {
         e.stopPropagation();
         toggleSidebarVisibility();
         return;
+      }
+
+      const splitTargetEl = e.target as HTMLElement | null;
+      const inFormInputForSplit = Boolean(
+        splitTargetEl &&
+          !splitTargetEl.classList?.contains('xterm-helper-textarea') &&
+          (splitTargetEl.tagName === 'INPUT' ||
+            splitTargetEl.tagName === 'TEXTAREA' ||
+            splitTargetEl.tagName === 'SELECT' ||
+            splitTargetEl.isContentEditable)
+      );
+      if (!inFormInputForSplit) {
+        if (matchesShortcut(e, shortcuts.splitCols)) {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleSplitLayoutRef.current('cols');
+          return;
+        }
+        if (matchesShortcut(e, shortcuts.splitRows)) {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleSplitLayoutRef.current('rows');
+          return;
+        }
+        if (matchesShortcut(e, shortcuts.splitGrid)) {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleSplitLayoutRef.current('grid');
+          return;
+        }
+        if (matchesShortcut(e, shortcuts.splitSingle)) {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleSplitLayoutRef.current('single');
+          return;
+        }
       }
 
       const isBareF =
@@ -2500,6 +2538,124 @@ export default function App() {
     return () => clearInterval(timer);
   }, [status.authenticated, status.unlocked, status.auto_lock_minutes, refreshAll]);
 
+  const toggleSplitLayoutRef = useRef<(targetMode: LayoutMode) => void>(() => {});
+
+  const startBackgroundUpdate = useCallback(async () => {
+    setApplyingTopUpdate(true);
+    setTopUpdateError('');
+    setTopUpdateMessage('Starting update download...');
+    try {
+      const res = await api.applyUpdate();
+      if (res.progress) {
+        setUpdateProgress(res.progress);
+      } else {
+        setUpdateProgress((prev) => ({
+          active: true,
+          phase: 'checking',
+          tag_name: availableUpdate?.tag_name || prev?.tag_name || '',
+          latest_version: availableUpdate?.latest_version || prev?.latest_version || '',
+          asset_name: availableUpdate?.asset_name || prev?.asset_name || '',
+          html_url: availableUpdate?.html_url || prev?.html_url || '',
+          pkg_kind: prev?.pkg_kind || '',
+          downloaded_bytes: 0,
+          total_bytes: 0,
+          percent: 0,
+          speed_bps: 0,
+          eta_seconds: -1,
+          installed: false,
+          relaunching: false,
+          message: res.message || 'Downloading update in background...',
+          updated_at: new Date().toISOString(),
+        }));
+      }
+      notify('Downloading update in background — you can keep working');
+    } catch (err) {
+      const msg = (err as Error).message || 'Update failed';
+      setTopUpdateMessage('');
+      setTopUpdateError(msg);
+      setApplyingTopUpdate(false);
+      notify(`Update error: ${msg}`);
+    }
+  }, [availableUpdate]);
+
+  const cancelBackgroundUpdate = useCallback(async () => {
+    try {
+      const res = await api.cancelUpdate();
+      setUpdateProgress(res.progress);
+      setApplyingTopUpdate(false);
+      setTopUpdateMessage('');
+      setTopUpdateError('');
+      notify('Update download canceled');
+    } catch {
+      // Ignore cancel errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!status.authenticated) return;
+    let cancelled = false;
+    api
+      .getUpdateProgress()
+      .then((snap) => {
+        if (cancelled) return;
+        if (snap && snap.phase !== 'idle') {
+          setUpdateProgress(snap);
+          setApplyingTopUpdate(Boolean(snap.active));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [status.authenticated]);
+
+  useEffect(() => {
+    if (!updateProgress?.active) return;
+    let cancelled = false;
+    const timer = window.setInterval(async () => {
+      try {
+        const snap = await api.getUpdateProgress();
+        if (cancelled) return;
+        setUpdateProgress(snap);
+        setApplyingTopUpdate(Boolean(snap.active));
+        if (snap.message) setTopUpdateMessage(snap.message);
+        if (snap.phase === 'error') {
+          setTopUpdateError(snap.error || 'Update failed');
+        }
+      } catch {
+        // Ignore transient poll errors during restart
+      }
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [updateProgress?.active]);
+
+  useEffect(() => {
+    const nextPhase = updateProgress?.phase || 'idle';
+    const prevPhase = prevUpdatePhaseRef.current;
+    prevUpdatePhaseRef.current = nextPhase;
+    if (nextPhase === prevPhase) return;
+    if (nextPhase === 'relaunching') {
+      setUpdateBadgeCount(0);
+      setTopUpdateMessage(updateProgress?.message || 'Update installed — relaunching NedShell...');
+      notify(updateProgress?.message || 'Update installed — relaunching NedShell...');
+    } else if (nextPhase === 'completed') {
+      setApplyingTopUpdate(false);
+      setUpdateBadgeCount(0);
+      setTopUpdateMessage(updateProgress?.message || 'Update downloaded.');
+      notify(updateProgress?.message || 'Update downloaded.');
+    } else if (nextPhase === 'error') {
+      setApplyingTopUpdate(false);
+      setTopUpdateMessage('');
+      setTopUpdateError(updateProgress?.error || 'Update failed');
+      notify(`Update failed: ${updateProgress?.error || 'unknown error'}`);
+    } else if (nextPhase === 'idle' && prevPhase !== 'idle') {
+      setApplyingTopUpdate(false);
+    }
+  }, [updateProgress?.phase, updateProgress?.message, updateProgress?.error]);
+
   const changeLayoutMode = (nextMode: LayoutMode) => {
     setLayoutMode(nextMode);
     if (nextMode === 'single') {
@@ -2530,6 +2686,31 @@ export default function App() {
       }
       return filled.slice(0, cap);
     });
+  };
+
+  toggleSplitLayoutRef.current = (targetMode: LayoutMode) => {
+    if (targetMode === 'single') {
+      changeLayoutMode('single');
+      notify('Layout: Single pane');
+      return;
+    }
+    const nextMode: LayoutMode = layoutMode === targetMode ? 'single' : targetMode;
+    changeLayoutMode(nextMode);
+    const label =
+      nextMode === 'single'
+        ? 'Single pane'
+        : nextMode === 'cols'
+        ? tabs.length >= 2
+          ? 'Side-by-side split'
+          : 'Side-by-side split (open another tab for pane 2)'
+        : nextMode === 'rows'
+        ? tabs.length >= 2
+          ? 'Top / bottom split'
+          : 'Top / bottom split (open another tab for pane 2)'
+        : tabs.length >= 2
+        ? 'Grid split'
+        : 'Grid split (open another tab for more panes)';
+    notify(`Layout: ${label}`);
   };
 
   const selectTab = (tabId: string) => {
@@ -4881,20 +5062,65 @@ export default function App() {
               });
             })()}
 
-            {availableUpdate && !updatePillDismissed && (
+            {((availableUpdate && !updatePillDismissed) || updateProgress?.active) && (
               <div className="relative flex items-center">
                 <button
                   type="button"
                   onClick={() => {
                     setShowToolsMenu(false);
                     setTabContextMenu(null);
-                    setShowUpdatePopover((v) => !v);
+                    if (availableUpdate) {
+                      setShowUpdatePopover((v) => !v);
+                    } else {
+                      setShowAboutModal(true);
+                    }
                   }}
-                  className="nedshell-titlebar-nodrag inline-flex h-7 items-center gap-1.5 rounded-full border border-emerald-500/45 bg-emerald-500/15 px-2.5 text-[11px] font-semibold text-emerald-200 shadow-sm transition-colors hover:border-emerald-400/70 hover:bg-emerald-500/25 hover:text-white"
-                  title={`NedShell ${availableUpdate.tag_name} is available — click for release notes & update`}
+                  className={`nedshell-titlebar-nodrag relative inline-flex h-7 items-center gap-1.5 overflow-hidden rounded-full border px-2.5 text-[11px] font-semibold shadow-sm transition-colors ${
+                    updateProgress?.active
+                      ? 'border-cyan-500/50 bg-slate-900/90 text-cyan-100 hover:border-cyan-400/75'
+                      : 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200 hover:border-emerald-400/70 hover:bg-emerald-500/25 hover:text-white'
+                  }`}
+                  title={
+                    updateProgress?.active
+                      ? updateProgress.message || 'Downloading NedShell update in background'
+                      : `NedShell ${availableUpdate?.tag_name || ''} is available — click for release notes & update`
+                  }
                 >
-                  <Sparkles className="h-3 w-3 text-emerald-300" />
-                  <span>Update {availableUpdate.tag_name}</span>
+                  {updateProgress?.active && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-y-0 left-0 bg-gradient-to-r from-cyan-500/35 to-emerald-500/35 transition-[width] duration-200 ease-out"
+                      style={{
+                        width: `${
+                          updateProgress.phase === 'downloading'
+                            ? updateProgress.percent >= 0
+                              ? Math.max(4, Math.min(100, updateProgress.percent))
+                              : 35
+                            : updateProgress.phase === 'checking'
+                            ? 10
+                            : 100
+                        }%`,
+                      }}
+                    />
+                  )}
+                  <span className="relative z-10 inline-flex items-center gap-1.5">
+                    {updateProgress?.active ? (
+                      <Download className="h-3 w-3 animate-pulse text-cyan-300" />
+                    ) : (
+                      <Sparkles className="h-3 w-3 text-emerald-300" />
+                    )}
+                    <span>
+                      {updateProgress?.active
+                        ? updateProgress.phase === 'downloading' && updateProgress.percent >= 0
+                          ? `Updating ${updateProgress.percent}%`
+                          : updateProgress.phase === 'relaunching'
+                          ? 'Relaunching...'
+                          : updateProgress.phase === 'installing'
+                          ? 'Installing...'
+                          : 'Preparing...'
+                        : `Update ${availableUpdate?.tag_name || ''}`}
+                    </span>
+                  </span>
                 </button>
               </div>
             )}
@@ -8938,7 +9164,51 @@ export default function App() {
                 </pre>
               </div>
 
-              {topUpdateMessage && (
+              {updateProgress?.active && (
+                <div className="rounded-lg border border-cyan-500/35 bg-slate-950/80 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-cyan-200 truncate">
+                      {updateProgress.phase === 'checking'
+                        ? 'Preparing download...'
+                        : updateProgress.phase === 'downloading'
+                        ? `Downloading ${updateProgress.asset_name || updateProgress.tag_name || 'update'}`
+                        : updateProgress.message || 'Installing update...'}
+                    </span>
+                    <span className="font-mono font-semibold text-cyan-300 shrink-0">
+                      {updateProgress.phase === 'downloading'
+                        ? updateProgress.percent >= 0
+                          ? `${updateProgress.percent}%`
+                          : '...'
+                        : '100%'}
+                    </span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                    {updateProgress.phase === 'downloading' && updateProgress.percent < 0 ? (
+                      <div className="h-full w-1/3 animate-pulse rounded-full bg-gradient-to-r from-cyan-500 via-sky-400 to-emerald-400" />
+                    ) : (
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-cyan-500 via-sky-400 to-emerald-400 transition-[width] duration-200 ease-out"
+                        style={{
+                          width: `${updateProgress.phase === 'checking' ? 8 : Math.max(0, Math.min(100, updateProgress.percent))}%`,
+                        }}
+                      />
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
+                    <span>
+                      {updateProgress.phase === 'downloading'
+                        ? `${formatUpdateBytes(updateProgress.downloaded_bytes)}${
+                            updateProgress.total_bytes > 0 ? ` / ${formatUpdateBytes(updateProgress.total_bytes)}` : ''
+                          }${updateProgress.speed_bps > 0 ? ` • ${formatUpdateBytes(updateProgress.speed_bps)}/s` : ''}${
+                            updateProgress.eta_seconds > 0 ? ` • ${formatUpdateETA(updateProgress.eta_seconds)}` : ''
+                          }`
+                        : 'Runs in the background if closed'}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {!updateProgress?.active && topUpdateMessage && (
                 <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-emerald-200">
                   {topUpdateMessage}
                 </div>
@@ -8954,15 +9224,25 @@ export default function App() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  disabled={applyingTopUpdate}
                   onClick={() => {
-                    setUpdatePillDismissed(true);
+                    if (!updateProgress?.active) {
+                      setUpdatePillDismissed(true);
+                    }
                     setShowUpdatePopover(false);
                   }}
-                  className="rounded-lg border border-slate-700 bg-slate-800/70 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-40"
+                  className="rounded-lg border border-slate-700 bg-slate-800/70 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
                 >
-                  Remind Later
+                  {updateProgress?.active ? 'Hide (Continues)' : 'Remind Later'}
                 </button>
+                {updateProgress?.phase === 'downloading' && (
+                  <button
+                    type="button"
+                    onClick={() => void cancelBackgroundUpdate()}
+                    className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-500/20"
+                  >
+                    Cancel
+                  </button>
+                )}
                 <a
                   href={availableUpdate.download_url || availableUpdate.html_url}
                   target="_blank"
@@ -8976,28 +9256,22 @@ export default function App() {
 
               <button
                 type="button"
-                disabled={applyingTopUpdate}
-                onClick={async () => {
-                  setApplyingTopUpdate(true);
-                  setTopUpdateError('');
-                  setTopUpdateMessage('Downloading update package...');
-                  try {
-                    const res = await api.applyUpdate();
-                    setTopUpdateMessage(res.message || `Update ${res.tag_name} ready.`);
-                    if (res.installed) {
-                      setUpdateBadgeCount(0);
-                    }
-                  } catch (err) {
-                    setTopUpdateMessage('');
-                    setTopUpdateError((err as Error).message || 'Update failed');
-                  } finally {
-                    setApplyingTopUpdate(false);
-                  }
-                }}
+                disabled={applyingTopUpdate || Boolean(updateProgress?.active)}
+                onClick={() => void startBackgroundUpdate()}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-emerald-500 disabled:opacity-50"
               >
                 <Download className="h-3.5 w-3.5" />
-                <span>{applyingTopUpdate ? 'Downloading & Installing...' : 'Install & Relaunch'}</span>
+                <span>
+                  {updateProgress?.active
+                    ? updateProgress.phase === 'downloading' && updateProgress.percent >= 0
+                      ? `Downloading ${updateProgress.percent}%...`
+                      : updateProgress.phase === 'relaunching'
+                      ? 'Relaunching...'
+                      : 'Installing...'
+                    : applyingTopUpdate
+                    ? 'Starting...'
+                    : 'Install & Relaunch'}
+                </span>
               </button>
             </div>
           </div>
@@ -9007,6 +9281,9 @@ export default function App() {
       {showAboutModal && (
         <AboutModal
           version="0.9.9"
+          updateProgress={updateProgress}
+          onStartUpdate={startBackgroundUpdate}
+          onCancelUpdate={cancelBackgroundUpdate}
           onUpdateBadgeChange={(hasUpd) => setUpdateBadgeCount(hasUpd ? 1 : 0)}
           onClose={() => setShowAboutModal(false)}
         />

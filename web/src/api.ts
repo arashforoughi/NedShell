@@ -1,3 +1,24 @@
+export interface UpdateProgress {
+  active: boolean;
+  phase: 'idle' | 'checking' | 'downloading' | 'installing' | 'relaunching' | 'completed' | 'error';
+  tag_name: string;
+  latest_version: string;
+  asset_name: string;
+  html_url: string;
+  pkg_kind: string;
+  downloaded_bytes: number;
+  total_bytes: number;
+  percent: number;
+  speed_bps: number;
+  eta_seconds: number;
+  installed: boolean;
+  relaunching: boolean;
+  download_path?: string;
+  message: string;
+  error?: string;
+  updated_at: string;
+}
+
 interface NedShellDesktopBridge {
   getWindowFullscreen: () => Promise<{ supported: boolean; fullscreen: boolean }>;
   toggleWindowFullscreen: () => Promise<{ supported: boolean; fullscreen: boolean }>;
@@ -1006,17 +1027,27 @@ export const api = {
       asset_name?: string;
     }>('/api/update/check'),
 
+  getUpdateProgress: () => request<UpdateProgress>('/api/update/progress'),
+  cancelUpdate: () =>
+    request<{ ok: boolean; progress: UpdateProgress }>('/api/update/cancel', {
+      method: 'POST',
+    }),
   applyUpdate: () =>
     request<{
       ok: boolean;
+      started?: boolean;
+      already_running?: boolean;
+      progress?: UpdateProgress;
       installed?: boolean;
       relaunching?: boolean;
-      tag_name: string;
-      html_url: string;
+      tag_name?: string;
+      html_url?: string;
       asset_name?: string;
       download_path?: string;
       message?: string;
-    }>('/api/update/apply', { method: 'POST' }),
+    }>('/api/update/apply', {
+      method: 'POST',
+    }),
 
   getRdpStatus: () => request<RdpStatus>('/api/rdp/status'),
 

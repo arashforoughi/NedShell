@@ -5,6 +5,10 @@ export type ShortcutActionId =
   | 'closeTab'
   | 'commandPalette'
   | 'toggleSidebar'
+  | 'splitCols'
+  | 'splitRows'
+  | 'splitGrid'
+  | 'splitSingle'
   | 'toggleFullscreen'
   | 'toggleBroadcast'
   | 'shortcutsModal'
@@ -84,6 +88,38 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
     meta: false,
     code: 'KeyT',
     label: 'Ctrl + Shift + T',
+  },
+  splitCols: {
+    ctrl: true,
+    shift: true,
+    alt: false,
+    meta: false,
+    code: 'Backslash',
+    label: 'Ctrl + Shift + \\',
+  },
+  splitRows: {
+    ctrl: true,
+    shift: true,
+    alt: false,
+    meta: false,
+    code: 'KeyE',
+    label: 'Ctrl + Shift + E',
+  },
+  splitGrid: {
+    ctrl: true,
+    shift: true,
+    alt: false,
+    meta: false,
+    code: 'KeyG',
+    label: 'Ctrl + Shift + G',
+  },
+  splitSingle: {
+    ctrl: true,
+    shift: true,
+    alt: false,
+    meta: false,
+    code: 'KeyX',
+    label: 'Ctrl + Shift + X',
   },
   toggleSidebar: {
     ctrl: true,
@@ -243,6 +279,30 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     category: 'Workspace',
     title: 'Toggle Sidebar',
     description: 'Show or collapse the Session Manager sidebar',
+  },
+  {
+    id: 'splitCols',
+    category: 'Workspace',
+    title: 'Split Side-by-Side (Columns)',
+    description: 'Toggle vertical split pane layout for open tabs',
+  },
+  {
+    id: 'splitRows',
+    category: 'Workspace',
+    title: 'Split Top / Bottom (Rows)',
+    description: 'Toggle horizontal stacked split pane layout for open tabs',
+  },
+  {
+    id: 'splitGrid',
+    category: 'Workspace',
+    title: 'Grid Split (Multi-Pane)',
+    description: 'Toggle 2x2 grid pane layout across open tabs',
+  },
+  {
+    id: 'splitSingle',
+    category: 'Workspace',
+    title: 'Single Pane (Unsplit)',
+    description: 'Collapse split view back to the focused pane',
   },
   {
     id: 'toggleFullscreen',

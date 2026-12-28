@@ -156,10 +156,18 @@ u nedshell - "NedShell Service" /var/lib/nedshell /sbin/nologin
 SYSEOF
   chmod 0644 "${payload_dir}/usr/lib/sysusers.d/nedshell.conf"
 
+  local icon_src=""
   if [ -f web/public/icon-512.png ]; then
-    cp web/public/icon-512.png "${payload_dir}/usr/share/icons/hicolor/512x512/apps/nedshell.png"
+    icon_src="web/public/icon-512.png"
   elif [ -f web/public/logo.png ]; then
-    cp web/public/logo.png "${payload_dir}/usr/share/icons/hicolor/512x512/apps/nedshell.png"
+    icon_src="web/public/logo.png"
+  fi
+  if [ -n "${icon_src}" ]; then
+    mkdir -p "${payload_dir}/usr/share/pixmaps"
+    cp "${icon_src}" "${payload_dir}/usr/share/icons/hicolor/512x512/apps/nedshell.png"
+    chmod 0644 "${payload_dir}/usr/share/icons/hicolor/512x512/apps/nedshell.png"
+    cp "${icon_src}" "${payload_dir}/usr/share/pixmaps/nedshell.png"
+    chmod 0644 "${payload_dir}/usr/share/pixmaps/nedshell.png"
   fi
 
   local desktop_exec="xdg-open http://127.0.0.1:8080"
@@ -174,12 +182,18 @@ SYSEOF
   if [ -n "${desktop_dir}" ] && [ -d "${desktop_dir}" ]; then
     mkdir -p "${payload_dir}/opt"
     cp -a "${desktop_dir}" "${payload_dir}/opt/nedshell-desktop"
+    if [ -n "${icon_src}" ]; then
+      mkdir -p "${payload_dir}/opt/nedshell-desktop/resources"
+      cp "${icon_src}" "${payload_dir}/opt/nedshell-desktop/resources/nedshell.png"
+      chmod 0644 "${payload_dir}/opt/nedshell-desktop/resources/nedshell.png"
+    fi
     chmod -R a+rX "${payload_dir}/opt/nedshell-desktop"
     chmod 0755 "${payload_dir}/opt/nedshell-desktop" "${payload_dir}/opt/nedshell-desktop/NedShell"
     cat << 'WRAPEOF' > "${payload_dir}/usr/bin/nedshell-desktop"
 #!/bin/sh
 export NEDSHELL_SERVER_BIN="/usr/bin/nedshell"
-exec /opt/nedshell-desktop/NedShell "$@"
+export CHROME_DESKTOP="nedshell.desktop"
+exec /opt/nedshell-desktop/NedShell --class=nedshell "$@"
 WRAPEOF
     chmod 0755 "${payload_dir}/usr/bin/nedshell-desktop"
     desktop_exec="/usr/bin/nedshell-desktop"
@@ -246,6 +260,7 @@ mkdir -p %{buildroot}/usr/lib/sysusers.d
 mkdir -p %{buildroot}/etc/nedshell
 mkdir -p %{buildroot}/usr/share/applications
 mkdir -p %{buildroot}/usr/share/icons/hicolor/512x512/apps
+mkdir -p %{buildroot}/usr/share/pixmaps
 mkdir -p %{buildroot}/var/lib/nedshell
 
 install -m 0755 /work/payload/usr/bin/nedshell %{buildroot}/usr/bin/nedshell
@@ -255,6 +270,7 @@ install -m 0644 /work/payload/usr/lib/sysusers.d/nedshell.conf %{buildroot}/usr/
 install -m 0640 /work/payload/etc/nedshell/nedshell.env %{buildroot}/etc/nedshell/nedshell.env
 install -m 0644 /work/payload/usr/share/applications/nedshell.desktop %{buildroot}/usr/share/applications/nedshell.desktop
 install -m 0644 /work/payload/usr/share/icons/hicolor/512x512/apps/nedshell.png %{buildroot}/usr/share/icons/hicolor/512x512/apps/nedshell.png
+install -m 0644 /work/payload/usr/share/pixmaps/nedshell.png %{buildroot}/usr/share/pixmaps/nedshell.png
 
 %pre
 if command -v systemd-sysusers >/dev/null 2>&1; then
@@ -287,6 +303,7 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     systemctl try-restart nedshell.service >/dev/null 2>&1 || true
   fi
 fi
+touch --no-create /usr/share/icons/hicolor >/dev/null 2>&1 || true
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
 fi
@@ -304,6 +321,7 @@ fi
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   systemctl daemon-reload >/dev/null 2>&1 || true
 fi
+touch --no-create /usr/share/icons/hicolor >/dev/null 2>&1 || true
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
 fi
@@ -320,6 +338,7 @@ ${rpm_desktop_file}
 %config(noreplace) %attr(0640,root,nedshell) /etc/nedshell/nedshell.env
 %attr(0644,root,root) /usr/share/applications/nedshell.desktop
 %attr(0644,root,root) /usr/share/icons/hicolor/512x512/apps/nedshell.png
+%attr(0644,root,root) /usr/share/pixmaps/nedshell.png
 %dir %attr(0750,nedshell,nedshell) /var/lib/nedshell
 SPECEOF
 
