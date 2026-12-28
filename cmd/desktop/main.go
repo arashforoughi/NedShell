@@ -214,7 +214,7 @@ func main() {
 		Mac: &mac.Options{
 			TitleBar: mac.TitleBarHiddenInset(),
 			About: &mac.AboutInfo{
-				Title:   "NedShell v0.9.10",
+				Title:   "NedShell v0.9.11",
 				Message: "Self-Hosted Web SSH Workspace, SFTP Browser & Encrypted Vault\nCreated by Arash Foroughi",
 				Icon:    appIcon,
 			},

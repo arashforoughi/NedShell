@@ -60,7 +60,7 @@ interface AboutModalProps {
 }
 
 export function AboutModal({
-  version = '0.9.10',
+  version = '0.9.11',
   updateProgress = null,
   onStartUpdate,
   onCancelUpdate,
