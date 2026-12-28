@@ -739,6 +739,7 @@ func initUpdateRoutes(mux *http.ServeMux, currentAppVersion string) {
 		})
 	})
 
+	startTelemetryHeartbeat(currentAppVersion)
 	updateMgr := newUpdateJobManager()
 
 	mux.HandleFunc("GET /api/update/progress", func(w http.ResponseWriter, r *http.Request) {
