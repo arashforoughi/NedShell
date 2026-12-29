@@ -1,6 +1,6 @@
 {
   "name": "nedshell-desktop",
-  "version": "0.9.12",
+  "version": "0.9.13",
   "description": "NedShell Linux Desktop (Chromium/Electron + Go Sidecar)",
   "main": "main.js",
   "private": true,

@@ -30,7 +30,6 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
-import { WebglAddon } from '@xterm/addon-webgl';
 import '@xterm/xterm/css/xterm.css';
 import { api } from '../api';
 import { SearchableSelect } from './SearchableSelect';
@@ -559,18 +558,7 @@ return () => window.removeEventListener("keydown", onKey);
       term.loadAddon(searchAddon);
       term.loadAddon(new WebLinksAddon());
       term.open(containerRef.current);
-      let webglAddon: WebglAddon | null = null;
-      try {
-        const addon = new WebglAddon();
-        addon.onContextLoss(() => {
-          addon.dispose();
-          if (webglAddon === addon) webglAddon = null;
-        });
-        term.loadAddon(addon);
-        webglAddon = addon;
-      } catch {
-        // Fall back cleanly to the default xterm renderer when WebGL2 is unavailable
-      }
+      // Use xterm.js v6 native DOM renderer to prevent WebGL glyph atlas corruption across tabs
     term.onBell(() => {
       const cfg = alertSettingsRef.current;
       if (!cfg?.enabled || !cfg.bellEnabled) return;
@@ -1145,7 +1133,6 @@ return () => window.removeEventListener("keydown", onKey);
         clearPendingInput();
         onDataDispose.dispose();
         ws.close();
-        if (webglAddon) { webglAddon.dispose(); webglAddon = null; }
         term.dispose();
       };
     }, [sessionId, attempt, connectSeq]);
@@ -1281,6 +1268,7 @@ return () => window.removeEventListener("keydown", onKey);
         requestAnimationFrame(() => {
           if (!fitRef.current || !termRef.current) return;
           fitRef.current.fit();
+          termRef.current.refresh(0, termRef.current.rows - 1);
           if (wsRef.current?.readyState === WebSocket.OPEN) {
             wsRef.current.send(
               JSON.stringify({
