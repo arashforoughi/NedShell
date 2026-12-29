@@ -9293,7 +9293,7 @@ export default function App() {
 
       {showAboutModal && (
         <AboutModal
-          version="0.9.11"
+          version="0.9.12"
           updateProgress={updateProgress}
           onStartUpdate={startBackgroundUpdate}
           onCancelUpdate={cancelBackgroundUpdate}
