@@ -471,7 +471,15 @@ export function matchesShortcut(
   e: Pick<KeyboardEvent, 'ctrlKey' | 'shiftKey' | 'altKey' | 'metaKey' | 'code'>,
   binding: ShortcutBinding
 ): boolean {
-  if (e.code !== binding.code) return false;
+  const codesMatch =
+    e.code === binding.code ||
+    (binding.code === 'Equal' && e.code === 'NumpadAdd') ||
+    (binding.code === 'NumpadAdd' && e.code === 'Equal') ||
+    (binding.code === 'Minus' && e.code === 'NumpadSubtract') ||
+    (binding.code === 'NumpadSubtract' && e.code === 'Minus') ||
+    (binding.code === 'Digit0' && e.code === 'Numpad0') ||
+    (binding.code === 'Numpad0' && e.code === 'Digit0');
+  if (!codesMatch) return false;
   if (e.shiftKey !== binding.shift) return false;
   if (e.altKey !== binding.alt) return false;
 

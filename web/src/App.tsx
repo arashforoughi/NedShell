@@ -2031,10 +2031,11 @@ export default function App() {
         matchesShortcut(e, shortcuts.appZoomOut) ||
         ((e.ctrlKey || e.metaKey) &&
           !e.altKey &&
-          (e.key === '_' ||
+          (e.shiftKey || homeVisibleForZoom) &&
+          (e.code === 'Minus' ||
             e.code === 'NumpadSubtract' ||
-            (e.shiftKey && e.code === 'Minus') ||
-            (homeVisibleForZoom && (e.code === 'Minus' || e.key === '-'))))
+            e.key === '_' ||
+            (homeVisibleForZoom && e.key === '-')))
       ) {
         e.preventDefault();
         e.stopPropagation();
@@ -6195,12 +6196,24 @@ export default function App() {
                   )}
                 </div>
                 <div className="relative z-10 min-w-0 pr-0.5">
-                  <div className="flex items-baseline gap-0.5 leading-none transition-all duration-200 group-hover:brightness-110">
-                    <span className="text-2xl font-extrabold tracking-tight text-white">Ned</span>
-                    <span className="bg-gradient-to-r from-cyan-400 via-sky-400 to-indigo-400 bg-clip-text text-2xl font-extrabold tracking-tight text-transparent">
-                      Shell
-                    </span>
-                  </div>
+                  {sidebarWidth >= 276 && (
+                    <div className="flex min-w-0 items-baseline gap-0.5 truncate leading-none transition-all duration-200 group-hover:brightness-110">
+                      <span
+                        className={`${
+                          sidebarWidth < 304 ? 'text-xl' : 'text-2xl'
+                        } font-extrabold tracking-tight text-white`}
+                      >
+                        Ned
+                      </span>
+                      <span
+                        className={`bg-gradient-to-r from-cyan-400 via-sky-400 to-indigo-400 bg-clip-text ${
+                          sidebarWidth < 304 ? 'text-xl' : 'text-2xl'
+                        } font-extrabold tracking-tight text-transparent`}
+                      >
+                        Shell
+                      </span>
+                    </div>
+                  )}
                 </div>
               </button>
 
