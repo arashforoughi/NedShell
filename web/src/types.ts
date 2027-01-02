@@ -277,3 +277,45 @@ export interface TmuxSessionsResponse {
   error?: string;
 }
 
+
+export interface VpnProfile {
+  id: string;
+  name: string;
+  session_id: string;
+  subnets: string[];
+  exclude_ips?: string[];
+  dns: boolean;
+  compression: boolean;
+  extra_args?: string;
+}
+
+export interface VpnLogEntry {
+  ts: string;
+  level: 'info' | 'ok' | 'warn' | 'error';
+  message: string;
+}
+
+export interface VpnStatus {
+  platform: string;
+  supported: boolean;
+  installed: boolean;
+  binary_path?: string;
+  in_container: boolean;
+  current_user?: string;
+  passwordless_sudo: boolean;
+  install_hint?: string;
+  sudoers_hint?: string;
+  state: 'stopped' | 'connecting' | 'connected' | 'error';
+  active_profile_id?: string;
+  active_profile_name?: string;
+  active_session_id?: string;
+  resolved_route?: string;
+  subnets?: string[];
+  exclude_ips?: string[];
+  dns: boolean;
+  compression: boolean;
+  command_preview?: string;
+  started_at?: string;
+  error?: string;
+  logs: VpnLogEntry[];
+}

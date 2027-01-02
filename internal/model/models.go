@@ -51,6 +51,17 @@ type TunnelRule struct {
 	AutoReconnect bool   `json:"auto_reconnect,omitempty"`
 }
 
+type VPNProfile struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	SessionID   string   `json:"session_id"`
+	Subnets     []string `json:"subnets"`
+	ExcludeIPs  []string `json:"exclude_ips,omitempty"`
+	DNS         bool     `json:"dns"`
+	Compression bool     `json:"compression"`
+	ExtraArgs   string   `json:"extra_args,omitempty"`
+}
+
 type SSHConfigSettings struct {
 	Hidden       bool   `json:"hidden,omitempty"`
 	CredentialID string `json:"credential_id,omitempty"`
@@ -61,6 +72,7 @@ type SessionsFile struct {
 	Sessions []Session    `json:"sessions"`
 	Snippets []Snippet    `json:"snippets,omitempty"`
 	Tunnels           []TunnelRule      `json:"tunnels,omitempty"`
+	VPNProfiles       []VPNProfile      `json:"vpn_profiles,omitempty"`
 	SSHConfigSettings SSHConfigSettings `json:"ssh_config_settings,omitempty"`
 }
 

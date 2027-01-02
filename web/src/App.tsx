@@ -75,6 +75,7 @@ import {
   ScrollText,
   Search,
   Server,
+  Shield,
   ShieldCheck,
   Square,
   Star,
@@ -179,6 +180,9 @@ const VncTab = lazyNamed(
 const TunnelsDrawer = lazyNamed(() =>
   import('./components/TunnelsDrawer').then((m) => ({ default: m.TunnelsDrawer }))
 );
+const VpnDrawer = lazyNamed(() =>
+  import('./components/VpnDrawer').then((m) => ({ default: m.VpnDrawer }))
+);
 const TopologyMapModal = lazyNamed(() =>
   import('./components/TopologyMapModal').then((m) => ({ default: m.TopologyMapModal }))
 );
@@ -194,7 +198,8 @@ import {
   saveTerminalSettings,
   type TerminalSettings,
 } from './terminalConfig';
-import type { CredentialMeta, Folder as FolderItem, OpenTab, Session, Snippet, TunnelItem, VaultStatus } from './types';
+import type { CredentialMeta, Folder as FolderItem, OpenTab, Session, Snippet, TunnelItem, VaultStatus, VpnProfile, VpnStatus,
+} from './types';
 
 const COLLAPSED_FOLDERS_KEY = 'nedshell_collapsed_folders';
 const RECENT_SESSIONS_KEY = 'nedshell_recent_sessions';
@@ -346,6 +351,7 @@ type ToolbarItemId =
   | 'snippets'
   | 'sftp'
   | 'tunnels'
+  | 'vpn'
   | 'topology'
   | 'broadcast'
   | 'recording'
@@ -1068,7 +1074,7 @@ export default function App() {
     }
   }, []);
 
-  const [recentFolderNames, setRecentFolderNames] = useState<string[]>(() => {
+  const [, setRecentFolderNames] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem(RECENT_FOLDERS_KEY);
       const parsed = raw ? JSON.parse(raw) : [];
@@ -1186,7 +1192,94 @@ export default function App() {
   const tabMenuRef = useRef<HTMLDivElement | null>(null);
   const alertToastTimerRef = useRef<number | null>(null);
 
-  const [rightDrawer, setRightDrawer] = useState<'none' | 'sftp' | 'snippets' | 'tunnels' | 'audit'>('none');
+  const [rightDrawer, setRightDrawer] = useState<'none' | 'sftp' | 'snippets' | 'tunnels' | 'vpn' | 'audit'>('none');
+  const [vpnStatus, setVpnStatus] = useState<VpnStatus | null>(null);
+  const [vpnProfiles, setVpnProfiles] = useState<VpnProfile[]>([]);
+  const [homeVpnBusyId, setHomeVpnBusyId] = useState<string | null>(null);
+  const [homeVpnPromptProfile, setHomeVpnPromptProfile] = useState<VpnProfile | null>(null);
+  const [homeVpnSudoPassword, setHomeVpnSudoPassword] = useState('');
+  const [homeVpnError, setHomeVpnError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (rightDrawer === 'vpn') return;
+    if (vpnStatus?.state !== 'connecting' && vpnStatus?.state !== 'connected') return;
+    const intervalMs = vpnStatus.state === 'connecting' ? 1200 : 4000;
+    const timer = window.setInterval(() => {
+      void Promise.all([api.getVpnStatus(), api.getVpnProfiles()])
+      .then(([vs, vp]) => {
+        setVpnStatus(vs);
+        setVpnProfiles(vp || []);
+      })
+      .catch(() => {});
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [rightDrawer, vpnStatus?.state]);
+
+  const formatVpnChain = useCallback(
+    (sessId: string): string => {
+      const byId = new Map(sessions.map((s) => [s.id, s]));
+      const done = new Set<string>();
+      const inStack = new Set<string>();
+      const parts: string[] = [];
+      const visit = (id: string) => {
+        if (done.has(id) || inStack.has(id)) return;
+        inStack.add(id);
+        const s = byId.get(id);
+        if (s) {
+          for (const jid of s.jump_host_ids ?? []) visit(jid);
+          parts.push(s.name || s.host);
+        }
+        inStack.delete(id);
+        done.add(id);
+      };
+      visit(sessId);
+      return parts.join(' → ');
+    },
+    [sessions]
+  );
+
+  const handleHomeVpnStart = async (profile: VpnProfile, sudoPassword: string) => {
+    setHomeVpnBusyId(profile.id);
+    setHomeVpnError(null);
+    try {
+      const st = await api.startVpn({
+        profile_id: profile.id,
+        sudo_password: sudoPassword,
+      });
+      setVpnStatus(st);
+      setHomeVpnPromptProfile(null);
+      setHomeVpnSudoPassword('');
+    } catch (err) {
+      setHomeVpnError(err instanceof Error ? err.message : 'Failed to start VPN');
+    } finally {
+      setHomeVpnBusyId(null);
+    }
+  };
+
+  const handleHomeVpnToggle = async (profile: VpnProfile) => {
+    setHomeVpnError(null);
+    const isThisActive =
+      (vpnStatus?.state === 'connected' || vpnStatus?.state === 'connecting') &&
+      vpnStatus?.active_profile_id === profile.id;
+    if (isThisActive) {
+      setHomeVpnBusyId(profile.id);
+      try {
+        const st = await api.stopVpn();
+        setVpnStatus(st);
+      } catch (err) {
+        setHomeVpnError(err instanceof Error ? err.message : 'Failed to stop VPN');
+      } finally {
+        setHomeVpnBusyId(null);
+      }
+      return;
+    }
+    if (vpnStatus?.passwordless_sudo) {
+      await handleHomeVpnStart(profile, '');
+    } else {
+      setHomeVpnSudoPassword('');
+      setHomeVpnPromptProfile(profile);
+    }
+  };
   const [broadcastMode, setBroadcastMode] = useState(false);
   const [mutedBroadcastTabIds, setMutedBroadcastTabIds] = useState<string[]>([]);
 
@@ -2323,6 +2416,7 @@ export default function App() {
     setSshConfigSettings(sessRes.ssh_config_settings || {});
     setSnippets(snipRes || []);
     setTunnels(tunRes || []);
+    void api.getVpnStatus().then((vs) => setVpnStatus(vs)).catch(() => {});
     if (st.unlocked) {
       const creds = await api.getCredentials();
       setCredentials(creds || []);
@@ -3784,39 +3878,6 @@ export default function App() {
       .filter((s): s is Session => Boolean(s));
   }, [recentSessionIds, sessions]);
 
-  const rawRecentFolderEntries = useMemo(() => {
-    const allEntries = Object.entries(groupedSessions);
-    const byName = new Map(allEntries);
-    const picked: Array<[string, Session[]]> = [];
-    const seen = new Set<string>();
-
-    for (const name of recentFolderNames) {
-      const items = byName.get(name);
-      if (items && !seen.has(name)) {
-        seen.add(name);
-        picked.push([name, items]);
-        if (picked.length >= 3) return picked;
-      }
-    }
-    for (const [name, items] of allEntries) {
-      if (!seen.has(name)) {
-        seen.add(name);
-        picked.push([name, items]);
-        if (picked.length >= 3) break;
-      }
-    }
-    return picked;
-  }, [groupedSessions, recentFolderNames]);
-
-  const recentFolderEntries = useMemo(() => {
-    const idx = rawRecentFolderEntries.findIndex(
-      ([name]) => name.trim().toLowerCase() === '~/.ssh/config'
-    );
-    if (idx <= 0) return rawRecentFolderEntries;
-    const copy = [...rawRecentFolderEntries];
-    const [sshCfg] = copy.splice(idx, 1);
-    return [sshCfg, ...copy];
-  }, [rawRecentFolderEntries]);
 
 
   const unassignedTabs = useMemo(
@@ -3955,6 +4016,30 @@ export default function App() {
             setShowToolsMenu(false);
           },
         },
+        ...(vpnStatus?.platform !== 'windows'
+          ? [
+              {
+                id: 'vpn' as const,
+                label: 'SSH VPN (sshuttle)',
+                subtitle: 'System-wide or split-tunnel VPN over SSH & jump chains',
+                icon: <Shield className="h-4 w-4 text-emerald-400" />,
+                active:
+                  rightDrawer === 'vpn' ||
+                  vpnStatus?.state === 'connected' ||
+                  vpnStatus?.state === 'connecting',
+                badge:
+                  vpnStatus?.state === 'connected'
+                    ? 'Connected'
+                    : vpnStatus?.state === 'connecting'
+                    ? 'Connecting'
+                    : undefined,
+                onTrigger: () => {
+                  setRightDrawer((d) => (d === 'vpn' ? 'none' : 'vpn'));
+                  setShowToolsMenu(false);
+                },
+              },
+            ]
+          : []),
         {
           id: 'topology',
           label: 'Bastion & Tunnel Topology Map',
@@ -5124,6 +5209,46 @@ export default function App() {
                   </span>
                 </button>
               </div>
+            )}
+
+            {vpnStatus?.platform !== 'windows' && (
+              <button
+                data-drawer-toggle="true"
+                type="button"
+                onClick={() => {
+                  setTabContextMenu(null);
+                  setShowToolsMenu(false);
+                  setRightDrawer((d) => (d === 'vpn' ? 'none' : 'vpn'));
+                }}
+                className={`relative flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition-colors ${
+                  vpnStatus?.state === 'connected'
+                    ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                    : vpnStatus?.state === 'connecting'
+                    ? 'border-amber-500/60 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
+                    : rightDrawer === 'vpn'
+                    ? 'border-indigo-500 bg-indigo-600/25 text-white'
+                    : 'border-slate-700 bg-slate-800/70 text-slate-300 hover:border-indigo-500/50 hover:text-white'
+                }`}
+                title={
+                  vpnStatus?.state === 'connected'
+                    ? `VPN Connected: ${vpnStatus.active_profile_name || 'sshuttle'}`
+                    : 'SSH VPN (sshuttle)'
+                }
+                aria-label="SSH VPN"
+              >
+                {vpnStatus?.state === 'connected' ? (
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+                ) : (
+                  <Shield className="h-3.5 w-3.5" />
+                )}
+                <span>VPN</span>
+                {vpnStatus?.state === 'connected' && (
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                )}
+                {vpnStatus?.state === 'connecting' && (
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
+                )}
+              </button>
             )}
 
             <button
@@ -8026,88 +8151,6 @@ export default function App() {
                     </section>
                   )}
 
-                  {/* Folder Cards Section */}
-                  {recentFolderEntries.length > 0 && (
-                    <section className="space-y-3.5">
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-2.5">
-                          <FolderOpen className="h-4 w-4 text-indigo-400" />
-                          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-200">
-                            Recent Folders &amp; Clusters
-                          </h2>
-                          <span className="rounded-full bg-slate-800 px-2.5 py-0.5 font-mono text-xs text-slate-300">
-                            {recentFolderEntries.length}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="nedshell-home-grid-folder">
-                        {recentFolderEntries.map(([folderName, items]) => {
-                          const style = resolveFolderPalette(folderName, folderColors);
-                          return (
-                            <div
-                              key={`home-folder-${folderName}`}
-                              className={`flex flex-col justify-between gap-3.5 rounded-xl border p-4 transition-all ${style.headerBg}`}
-                            >
-                              <div className="flex items-center justify-between gap-2.5">
-                                <div className="flex items-center gap-2.5 min-w-0">
-                                  <span
-                                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${style.iconWrap}`}
-                                  >
-                                    <FolderOpen className={`h-4 w-4 ${style.iconOpen}`} />
-                                  </span>
-                                  <span className="truncate text-sm font-bold uppercase tracking-wider text-white">
-                                    {folderName}
-                                  </span>
-                                </div>
-                                <span
-                                  className={`shrink-0 rounded-md border px-2 py-0.5 font-mono text-xs font-semibold ${style.badge}`}
-                                >
-                                  {items.length}
-                                </span>
-                              </div>
-
-                              {items.length > 0 ? (
-                                <div className="flex flex-wrap gap-1.5">
-                                  {items.slice(0, 5).map((s) => (
-                                    <button
-                                      key={`home-folder-item-${s.id}`}
-                                      type="button"
-                                      onClick={() => openSessionTab(s)}
-                                      className="max-w-full truncate rounded-lg border border-slate-700/80 bg-slate-950/75 px-2.5 py-1 text-xs font-medium text-slate-200 transition-colors hover:border-indigo-400/60 hover:bg-slate-900 hover:text-white"
-                                      title={`Connect to ${s.name}`}
-                                    >
-                                      {s.name}
-                                    </button>
-                                  ))}
-                                  {items.length > 5 && (
-                                    <span className="rounded-lg px-2 py-1 text-xs text-slate-400">
-                                      +{items.length - 5} more
-                                    </span>
-                                  )}
-                                </div>
-                              ) : (
-                                <p className="text-xs text-slate-400">Empty folder</p>
-                              )}
-
-                              {folderName.toUpperCase() === '~/.SSH/CONFIG' && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    openHostTerminal(false, 'sudo vim ~/.ssh/config', '~/.ssh/config (vim)');
-                                  }}
-                                  className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-amber-500/35 bg-amber-500/12 px-3 py-2 font-mono text-xs font-semibold text-amber-200 transition-colors hover:border-amber-400/60 hover:bg-amber-500/20 hover:text-white"
-                                >
-                                  <span>sudo vim ~/.ssh/config</span>
-                                </button>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </section>
-                  )}
-
                   {/* SSH Tunnels Section */}
                   {tunnels.length > 0 && (
                     <section className="space-y-3.5">
@@ -8206,6 +8249,227 @@ export default function App() {
                             );
                           })}
                       </div>
+                    </section>
+                  )}
+
+                  {/* SSH VPN (sshuttle) Section */}
+                  {vpnStatus?.platform !== 'windows' && (
+                    <section className="space-y-3.5">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5">
+                          {vpnStatus?.state === 'connected' ? (
+                            <ShieldCheck className="h-4 w-4 text-emerald-400" />
+                          ) : (
+                            <Shield className="h-4 w-4 text-emerald-400" />
+                          )}
+                          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-200">
+                            SSH VPN (sshuttle)
+                          </h2>
+                          {vpnStatus?.state === 'connected' ? (
+                            <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 font-mono text-xs text-emerald-300">
+                              Connected · {vpnStatus.active_profile_name || 'VPN'}
+                            </span>
+                          ) : vpnStatus?.state === 'connecting' ? (
+                            <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 font-mono text-xs text-amber-300">
+                              Connecting...
+                            </span>
+                          ) : (
+                            <span className="rounded-full bg-slate-800 px-2.5 py-0.5 font-mono text-xs text-slate-300">
+                              {vpnProfiles.length} {vpnProfiles.length === 1 ? 'profile' : 'profiles'}
+                            </span>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setRightDrawer('vpn')}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/70 px-2.5 py-1 text-xs font-medium text-slate-300 transition-colors hover:border-indigo-500/60 hover:text-white"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>Manage / Logs</span>
+                        </button>
+                      </div>
+
+                      {(homeVpnError || (vpnStatus?.state === 'error' && vpnStatus.error)) && (
+                        <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+                          <span className="truncate">{homeVpnError || vpnStatus?.error}</span>
+                          <button
+                            type="button"
+                            onClick={() => setRightDrawer('vpn')}
+                            className="shrink-0 rounded-md border border-rose-400/40 bg-rose-500/15 px-2 py-1 text-[11px] font-medium text-rose-100 hover:bg-rose-500/25"
+                          >
+                            View Log
+                          </button>
+                        </div>
+                      )}
+
+                      {homeVpnPromptProfile && (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleHomeVpnStart(homeVpnPromptProfile, homeVpnSudoPassword);
+                          }}
+                          className="flex flex-wrap items-center gap-2.5 rounded-xl border border-indigo-500/45 bg-slate-900/90 px-3.5 py-3"
+                        >
+                          <div className="flex items-center gap-2 text-xs text-slate-200">
+                            <KeyRound className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
+                            <span>
+                              Local sudo password for{' '}
+                              <strong className="text-white">{homeVpnPromptProfile.name}</strong>:
+                            </span>
+                          </div>
+                          <input
+                            type="password"
+                            autoFocus
+                            value={homeVpnSudoPassword}
+                            onChange={(e) => setHomeVpnSudoPassword(e.target.value)}
+                            placeholder="Laptop password (never saved)"
+                            className="min-w-[220px] flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                          />
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setHomeVpnPromptProfile(null);
+                                setHomeVpnSudoPassword('');
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+                            >
+                              <X className="h-3 w-3" />
+                              Cancel
+                            </button>
+                            <button
+                              type="submit"
+                              disabled={homeVpnBusyId !== null}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                            >
+                              <Play className="h-3 w-3" />
+                              Connect
+                            </button>
+                          </div>
+                        </form>
+                      )}
+
+                      {vpnProfiles.length > 0 ? (
+                        <div className="nedshell-home-grid-tunnel">
+                          {[...vpnProfiles]
+                            .sort((a, b) => {
+                              const aActive =
+                                (vpnStatus?.state === 'connected' || vpnStatus?.state === 'connecting') &&
+                                vpnStatus?.active_profile_id === a.id;
+                              const bActive =
+                                (vpnStatus?.state === 'connected' || vpnStatus?.state === 'connecting') &&
+                                vpnStatus?.active_profile_id === b.id;
+                              if (aActive !== bActive) return aActive ? -1 : 1;
+                              return a.name.localeCompare(b.name);
+                            })
+                            .map((prof) => {
+                              const isThisConnected =
+                                vpnStatus?.state === 'connected' && vpnStatus?.active_profile_id === prof.id;
+                              const isThisConnecting =
+                                (vpnStatus?.state === 'connecting' && vpnStatus?.active_profile_id === prof.id) ||
+                                (homeVpnBusyId === prof.id && !isThisConnected);
+                              const isFull =
+                                prof.subnets.length === 1 &&
+                                (prof.subnets[0] === '0/0' || prof.subnets[0] === '0.0.0.0/0');
+                              const chainText = formatVpnChain(prof.session_id) || 'Missing session';
+
+                              return (
+                                <div
+                                  key={`home-vpn-${prof.id}`}
+                                  className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-3 transition-colors ${
+                                    isThisConnected
+                                      ? 'border-emerald-500/45 bg-emerald-500/10'
+                                      : isThisConnecting
+                                      ? 'border-amber-500/45 bg-amber-500/10'
+                                      : 'border-slate-800/90 bg-slate-900/60'
+                                  }`}
+                                >
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-2">
+                                      <span
+                                        className={`h-2.5 w-2.5 shrink-0 rounded-full ${
+                                          isThisConnecting
+                                            ? 'bg-amber-400 animate-ping'
+                                            : isThisConnected
+                                            ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)]'
+                                            : 'bg-slate-600'
+                                        }`}
+                                      />
+                                      <span className="truncate text-sm font-semibold text-slate-100">
+                                        {prof.name}
+                                      </span>
+                                      <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-xs text-emerald-300">
+                                        {isFull ? '0/0' : `${prof.subnets.length} CIDR`}
+                                      </span>
+                                      {prof.dns && (
+                                        <span className="shrink-0 rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300">
+                                          DNS
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p
+                                      className="mt-1 truncate font-mono text-xs text-slate-400"
+                                      title={chainText}
+                                    >
+                                      {chainText}
+                                    </p>
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      homeVpnBusyId !== null ||
+                                      !vpnStatus?.supported ||
+                                      !vpnStatus?.installed
+                                    }
+                                    onClick={() => void handleHomeVpnToggle(prof)}
+                                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-40 ${
+                                      isThisConnecting
+                                        ? 'border-amber-500/40 bg-amber-500/15 text-amber-200 cursor-wait'
+                                        : isThisConnected
+                                        ? 'border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
+                                        : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                                    }`}
+                                  >
+                                    {isThisConnecting ? (
+                                      <>
+                                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                                        <span>Connecting...</span>
+                                      </>
+                                    ) : isThisConnected ? (
+                                      <>
+                                        <Square className="h-3 w-3" />
+                                        <span>Stop</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Play className="h-3 w-3" />
+                                        <span>Start</span>
+                                      </>
+                                    )}
+                                  </button>
+                                </div>
+                              );
+                            })}
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-between gap-3 rounded-xl border border-dashed border-slate-800 bg-slate-900/40 px-4 py-3">
+                          <p className="text-xs text-slate-400">
+                            {vpnStatus && !vpnStatus.installed
+                              ? `Install sshuttle (${vpnStatus.install_hint}) to enable one-click SSH VPN profiles.`
+                              : 'No VPN profiles yet. Create a profile from any SSH server or multi-hop jump chain.'}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setRightDrawer('vpn')}
+                            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            <span>New Profile</span>
+                          </button>
+                        </div>
+                      )}
                     </section>
                   )}
                 </div>
@@ -8511,6 +8775,16 @@ export default function App() {
 
           {rightDrawer === 'audit' && (
             <AuditLogDrawer onClose={() => setRightDrawer('none')} />
+          )}
+
+          {rightDrawer === 'vpn' && (
+            <VpnDrawer
+              sessions={sessions}
+              status={vpnStatus}
+              onStatusChange={setVpnStatus}
+              onProfilesChange={setVpnProfiles}
+              onClose={() => setRightDrawer('none')}
+            />
           )}
 
           {rightDrawer === 'tunnels' && (
@@ -9293,7 +9567,7 @@ export default function App() {
 
       {showAboutModal && (
         <AboutModal
-          version="0.9.14"
+          version="0.9.15"
           updateProgress={updateProgress}
           onStartUpdate={startBackgroundUpdate}
           onCancelUpdate={cancelBackgroundUpdate}

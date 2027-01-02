@@ -644,6 +644,49 @@ func (s *Store) DeleteTunnel(id string) error {
 	return s.saveSessionsLocked()
 }
 
+func (s *Store) GetVPNProfiles() []model.VPNProfile {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.sessions.VPNProfiles == nil {
+		return []model.VPNProfile{}
+	}
+	out := make([]model.VPNProfile, len(s.sessions.VPNProfiles))
+	copy(out, s.sessions.VPNProfiles)
+	return out
+}
+
+func (s *Store) UpsertVPNProfile(profile model.VPNProfile) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	updated := false
+	for i, existing := range s.sessions.VPNProfiles {
+		if existing.ID == profile.ID {
+			s.sessions.VPNProfiles[i] = profile
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		s.sessions.VPNProfiles = append(s.sessions.VPNProfiles, profile)
+	}
+	return s.saveSessionsLocked()
+}
+
+func (s *Store) DeleteVPNProfile(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	filtered := make([]model.VPNProfile, 0, len(s.sessions.VPNProfiles))
+	for _, p := range s.sessions.VPNProfiles {
+		if p.ID != id {
+			filtered = append(filtered, p)
+		}
+	}
+	s.sessions.VPNProfiles = filtered
+	return s.saveSessionsLocked()
+}
+
 func localSSHKeyCredentials() []model.Credential {
 	discovered := ssh.DiscoverLocalSSHPrivateKeys()
 	if len(discovered) == 0 {

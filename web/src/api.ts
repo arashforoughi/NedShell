@@ -67,6 +67,8 @@ import type {
   SSHConfigPreview,
   SyncConfigPayload,
   SyncStatusResponse,
+  VpnProfile,
+  VpnStatus,
 } from './types';
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -1062,6 +1064,41 @@ export const api = {
         body: JSON.stringify(client ? { client } : {}),
       }
     ),
+
+  getVpnStatus: () => request<VpnStatus>('/api/vpn/status', { cache: 'no-store' }),
+
+  getVpnProfiles: () => request<VpnProfile[]>('/api/vpn/profiles', { cache: 'no-store' }),
+
+  saveVpnProfile: (profile: Omit<VpnProfile, 'id'> & { id?: string }) =>
+    request<VpnProfile>('/api/vpn/profiles', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(profile),
+    }),
+
+  deleteVpnProfile: (id: string) =>
+    request<{ deleted: string }>(`/api/vpn/profiles/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  startVpn: (payload: {
+    profile_id?: string;
+    profile_name?: string;
+    session_id?: string;
+    subnets?: string[];
+    exclude_ips?: string[];
+    dns?: boolean;
+    compression?: boolean;
+    extra_args?: string;
+    sudo_password?: string;
+  }) =>
+    request<VpnStatus>('/api/vpn/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  stopVpn: () => request<VpnStatus>('/api/vpn/stop', { method: 'POST' }),
 
   getRdpFile: (sessionId: string) =>
     request<{ filename: string; content: string }>(

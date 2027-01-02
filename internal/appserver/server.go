@@ -132,6 +132,7 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 
 	tunnelBind := os.Getenv("TUNNEL_BIND_ADDR") // Defaults to 0.0.0.0 inside container
 	tunnelMgr := ssh.NewTunnelManager(tunnelBind, knownHosts.Verify)
+	vpnMgr := ssh.NewVPNManager()
 
 	telemetryMgr := ssh.NewTelemetryManager(knownHosts.Verify)
 
@@ -139,6 +140,7 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 		termRegistry.CloseAll()
 		sftpMgr.CloseAll()
 		tunnelMgr.StopAll()
+		vpnMgr.Stop()
 		telemetryMgr.CloseAll()
 	}
 
@@ -841,6 +843,145 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 	})
 
 	// --- SSH Port Forwarding (-L) & SOCKS5 (-D) Tunnels ---
+	// --- Local sshuttle VPN (Linux & macOS) ---
+	mux.HandleFunc("GET /api/vpn/status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, vpnMgr.Status())
+	})
+
+	mux.HandleFunc("GET /api/vpn/profiles", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, store.GetVPNProfiles())
+	})
+
+	mux.HandleFunc("POST /api/vpn/profiles", func(w http.ResponseWriter, r *http.Request) {
+		var p model.VPNProfile
+		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		p.Name = strings.TrimSpace(p.Name)
+		p.SessionID = strings.TrimSpace(p.SessionID)
+		if p.Name == "" || p.SessionID == "" {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("name and session_id are required"))
+			return
+		}
+		if p.ID == "" {
+			p.ID = fmt.Sprintf("vpn_%d", time.Now().UnixNano())
+		}
+		if len(p.Subnets) == 0 {
+			p.Subnets = []string{"0/0"}
+		}
+		if err := store.UpsertVPNProfile(p); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		auditLog.Record("vpn", "vpn.profile_save", p.Name, strings.Join(p.Subnets, ","), "ok")
+		autoPush("chore(vpn): save profile " + p.Name)
+		writeJSON(w, http.StatusOK, p)
+	})
+
+	mux.HandleFunc("DELETE /api/vpn/profiles/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if st := vpnMgr.Status(); st.ActiveProfileID == id && (st.State == "connected" || st.State == "connecting") {
+			vpnMgr.Stop()
+		}
+		if err := store.DeleteVPNProfile(id); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		auditLog.Record("vpn", "vpn.profile_delete", id, "", "ok")
+		autoPush("chore(vpn): delete profile " + id)
+		writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
+	})
+
+	mux.HandleFunc("POST /api/vpn/start", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ProfileID    string   `json:"profile_id"`
+			ProfileName  string   `json:"profile_name"`
+			SessionID    string   `json:"session_id"`
+			Subnets      []string `json:"subnets"`
+			ExcludeIPs   []string `json:"exclude_ips"`
+			DNS          *bool    `json:"dns"`
+			Compression  *bool    `json:"compression"`
+			ExtraArgs    string   `json:"extra_args"`
+			SudoPassword string   `json:"sudo_password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+
+		opts := ssh.VPNStartOptions{
+			ProfileID:    strings.TrimSpace(req.ProfileID),
+			ProfileName:  strings.TrimSpace(req.ProfileName),
+			SessionID:    strings.TrimSpace(req.SessionID),
+			Subnets:      req.Subnets,
+			ExcludeIPs:   req.ExcludeIPs,
+			DNS:          true,
+			Compression:  true,
+			ExtraArgs:    strings.TrimSpace(req.ExtraArgs),
+			SudoPassword: req.SudoPassword,
+		}
+
+		if opts.ProfileID != "" {
+			var found *model.VPNProfile
+			for _, p := range store.GetVPNProfiles() {
+				if p.ID == opts.ProfileID {
+					cp := p
+					found = &cp
+					break
+				}
+			}
+			if found == nil {
+				writeErr(w, http.StatusNotFound, fmt.Errorf("VPN profile not found"))
+				return
+			}
+			opts.ProfileName = found.Name
+			opts.SessionID = found.SessionID
+			opts.Subnets = found.Subnets
+			opts.ExcludeIPs = found.ExcludeIPs
+			opts.DNS = found.DNS
+			opts.Compression = found.Compression
+			opts.ExtraArgs = found.ExtraArgs
+		}
+		if req.DNS != nil {
+			opts.DNS = *req.DNS
+		}
+		if req.Compression != nil {
+			opts.Compression = *req.Compression
+		}
+		if opts.SessionID == "" {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("session_id or profile_id is required"))
+			return
+		}
+
+		hops, err := store.ResolveHops(opts.SessionID)
+		if err != nil {
+			status := http.StatusBadRequest
+			if errors.Is(err, vault.ErrVaultLocked) {
+				status = http.StatusLocked
+			}
+			writeErr(w, status, err)
+			return
+		}
+		if opts.ProfileName == "" && len(hops) > 0 {
+			opts.ProfileName = hops[len(hops)-1].Name
+		}
+		if err := vpnMgr.Start(opts, hops); err != nil {
+			auditLog.Record("vpn", "vpn.start", opts.ProfileName, err.Error(), "error")
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		auditLog.Record("vpn", "vpn.start", opts.ProfileName, fmt.Sprintf("hops=%d subnets=%s", len(hops), strings.Join(opts.Subnets, ",")), "ok")
+		writeJSON(w, http.StatusOK, vpnMgr.Status())
+	})
+
+	mux.HandleFunc("POST /api/vpn/stop", func(w http.ResponseWriter, r *http.Request) {
+		st := vpnMgr.Status()
+		vpnMgr.Stop()
+		auditLog.Record("vpn", "vpn.stop", st.ActiveProfileName, "", "ok")
+		writeJSON(w, http.StatusOK, vpnMgr.Status())
+	})
+
 	mux.HandleFunc("GET /api/tunnels", func(w http.ResponseWriter, r *http.Request) {
 		rules := store.GetTunnels()
 		type tunnelResponse struct {
@@ -1786,7 +1927,7 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 
 	// --- Activity & Connection Audit Log ---
 
-	const currentAppVersion = "0.9.14"
+	const currentAppVersion = "0.9.15"
 	initPreferenceRoutes(mux, prefsStore)
 	initRecordingRoutes(mux, recStore, prefsStore)
 	initUpdateRoutes(mux, currentAppVersion)
