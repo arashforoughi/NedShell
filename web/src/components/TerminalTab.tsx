@@ -203,6 +203,10 @@ export const TerminalTab = memo(forwardRef<TerminalTabHandle, TerminalTabProps>(
   const lastAlertAtRef = useRef(0);
   const [connectSeq, setConnectSeq] = useState(0);
   const [disconnectedMsg, setDisconnectedMsg] = useState<string | null>(null);
+  const [connLogs, setConnLogs] = useState<Array<{ ts: string; level: 'info' | 'ok' | 'warn' | 'error'; message: string }>>([]);
+  const [connError, setConnError] = useState<string | null>(null);
+  const [showConnLogs, setShowConnLogs] = useState(false);
+  const [copiedConnLogs, setCopiedConnLogs] = useState(false);
   const [needsVaultChange, setNeedsVaultChange] = useState(false);
   const [selectedVaultId, setSelectedVaultId] = useState(currentCredentialId);
   const [savingVaultChange, setSavingVaultChange] = useState(false);
@@ -214,6 +218,9 @@ export const TerminalTab = memo(forwardRef<TerminalTabHandle, TerminalTabProps>(
 
   const triggerReconnect = useCallback(() => {
     setDisconnectedMsg(null);
+    setConnError(null);
+    setConnLogs([]);
+    setShowConnLogs(false);
     setConnectSeq((n) => n + 1);
   }, []);
 
@@ -833,6 +840,11 @@ return () => window.removeEventListener("keydown", onKey);
           : sessionId === '__local__'
           ? '/api/ws/local'
           : `/api/ws/ssh/${encodeURIComponent(sessionId)}`;
+      setConnLogs([]);
+      setConnError(null);
+      setShowConnLogs(false);
+      let lastConnError: string | null = null;
+      let shellReady = false;
       const ws = new WebSocket(`${proto}//${window.location.host}${wsPath}`);
       ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
@@ -855,6 +867,43 @@ return () => window.removeEventListener("keydown", onKey);
 
       ws.onmessage = (event) => {
       if (typeof event.data === "string") {
+        if (event.data.startsWith("{")) {
+          try {
+            const ctrl = JSON.parse(event.data) as {
+              type?: string;
+              ts?: string;
+              level?: 'info' | 'ok' | 'warn' | 'error';
+              message?: string;
+            };
+            if (ctrl.type === 'conn_log') {
+              setConnLogs((prev) => [
+                ...prev.slice(-199),
+                {
+                  ts: ctrl.ts || new Date().toLocaleTimeString(),
+                  level: ctrl.level || 'info',
+                  message: ctrl.message || '',
+                },
+              ]);
+              return;
+            }
+            if (ctrl.type === 'conn_error') {
+              const errMsg = ctrl.message || 'SSH connection failed';
+              lastConnError = errMsg;
+              setConnError(errMsg);
+              setShowConnLogs(true);
+              if (/unable to authenticate|permission denied|no authentication|credential|parse private key/i.test(errMsg)) {
+                setNeedsVaultChange(true);
+              }
+              return;
+            }
+            if (ctrl.type === 'conn_ready') {
+              shellReady = true;
+              return;
+            }
+          } catch {
+            // Non-JSON text payload; continue to pattern alert matching
+          }
+        }
         const cfg = alertSettingsRef.current;
         if (
           cfg?.enabled &&
@@ -1040,13 +1089,32 @@ return () => window.removeEventListener("keydown", onKey);
 
       sendInputRef.current = sendTerminalInput;
 
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         clearPendingInput();
         if (sendInputRef.current === sendTerminalInput) {
           sendInputRef.current = null;
         }
-      setDisconnectedMsg(sessionId === '__host__' ? 'Localhost terminal disconnected' : sessionId === '__local__' ? 'Local terminal exited' : 'SSH session disconnected');
-        term.write(sessionId === '__local__' || sessionId === '__host__' ? '\r\n\x1b[33m[Local session exited]\x1b[0m\r\n' : '\r\n\x1b[33m[SSH connection closed]\x1b[0m\r\n');
+        const isLocal = sessionId === '__local__' || sessionId === '__host__';
+        if (!isLocal && !shellReady && !lastConnError) {
+          const fallback = `WebSocket closed before shell started (code ${ev.code}${ev.reason ? `: ${ev.reason}` : ''})`;
+          lastConnError = fallback;
+          setConnError(fallback);
+          setShowConnLogs(true);
+          setConnLogs((prev) => [
+            ...prev.slice(-199),
+            { ts: new Date().toLocaleTimeString(), level: 'error', message: fallback },
+          ]);
+        }
+        setDisconnectedMsg(
+          sessionId === '__host__'
+            ? 'Localhost terminal disconnected'
+            : sessionId === '__local__'
+            ? 'Local terminal exited'
+            : lastConnError
+            ? 'SSH connection failed'
+            : 'SSH session disconnected'
+        );
+        term.write(isLocal ? '\r\n\x1b[33m[Local session exited]\x1b[0m\r\n' : '\r\n\x1b[33m[SSH connection closed]\x1b[0m\r\n');
         setConnected(false);
         setDisconnected(true);
       };
@@ -1746,12 +1814,15 @@ return () => window.removeEventListener("keydown", onKey);
 
       {disconnectedMsg && (
         <div className="absolute inset-x-0 bottom-10 z-30 flex justify-center px-4 pointer-events-none">
-          <div className="pointer-events-auto flex flex-wrap items-center gap-3 rounded-xl border border-amber-500/40 bg-slate-900/95 px-4 py-3 shadow-2xl shadow-black/80 backdrop-blur-md max-w-2xl">
-            <span className="h-2 w-2 shrink-0 rounded-full bg-amber-400 animate-pulse" />
-            <div className="text-xs min-w-0">
+          <div className={`pointer-events-auto flex flex-col gap-2.5 rounded-xl border ${connError ? 'border-rose-500/45' : 'border-amber-500/40'} bg-slate-900/95 px-4 py-3 shadow-2xl shadow-black/80 backdrop-blur-md w-full max-w-3xl`}>
+            <div className="flex flex-wrap items-center gap-3">
+            <span className={`h-2 w-2 shrink-0 rounded-full ${connError ? 'bg-rose-400' : 'bg-amber-400'} animate-pulse`} />
+            <div className="text-xs min-w-0 flex-1">
               <div className="font-semibold text-white">{disconnectedMsg}</div>
-              <div className="text-[11px] text-slate-400">
-                {needsVaultChange
+              <div className={`text-[11px] break-words ${connError ? 'text-rose-300/90' : 'text-slate-400'}`}>
+                {connError
+                  ? connError
+                  : needsVaultChange
                   ? 'Select a different Vault key/password below and reconnect:'
                   : `${sessionLabel || 'Remote host'} closed the connection`}
               </div>
@@ -1812,6 +1883,59 @@ return () => window.removeEventListener("keydown", onKey);
                 Enter
               </kbd>
             </button>
+            </div>
+
+            {connLogs.length > 0 && (
+              <div className="border-t border-slate-800 pt-2">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowConnLogs((v) => !v)}
+                    className="text-[11px] font-medium text-slate-300 hover:text-white flex items-center gap-1.5"
+                  >
+                    <span>{showConnLogs ? '▾' : '▸'}</span>
+                    <span>Connection Log ({connLogs.length})</span>
+                  </button>
+                  {showConnLogs && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const text = connLogs.map((l) => `[${l.ts}] [${l.level.toUpperCase()}] ${l.message}`).join('\n');
+                        navigator.clipboard?.writeText(text).then(() => {
+                          setCopiedConnLogs(true);
+                          window.setTimeout(() => setCopiedConnLogs(false), 1800);
+                        }).catch(() => {});
+                      }}
+                      className="rounded border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[10px] text-slate-300 hover:bg-slate-700 hover:text-white"
+                    >
+                      {copiedConnLogs ? 'Copied' : 'Copy Log'}
+                    </button>
+                  )}
+                </div>
+                {showConnLogs && (
+                  <div className="mt-2 max-h-48 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950/90 p-2.5 font-mono text-[11px] leading-relaxed select-text">
+                    {connLogs.map((entry, idx) => (
+                      <div key={idx} className="flex gap-2">
+                        <span className="text-slate-500 shrink-0">{entry.ts}</span>
+                        <span
+                          className={
+                            entry.level === 'error'
+                              ? 'text-rose-400 break-all'
+                              : entry.level === 'warn'
+                              ? 'text-amber-300 break-all'
+                              : entry.level === 'ok'
+                              ? 'text-emerald-400 break-all'
+                              : 'text-slate-300 break-all'
+                          }
+                        >
+                          {entry.message}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}

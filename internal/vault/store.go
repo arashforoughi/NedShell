@@ -1009,15 +1009,20 @@ func (s *Store) ResolveHops(sessionID string) ([]ssh.Hop, error) {
 		sessMap[sess.ID] = sess
 	}
 
-	visited := make(map[string]bool)
+	inStack := make(map[string]bool)
+	done := make(map[string]bool)
 	var hops []ssh.Hop
 
 	var visit func(id string) error
 	visit = func(id string) error {
-		if visited[id] {
+		if done[id] {
+			return nil
+		}
+		if inStack[id] {
 			return fmt.Errorf("circular jump_host_ids detected at %s", id)
 		}
-		visited[id] = true
+		inStack[id] = true
+		defer delete(inStack, id)
 
 		localIdentityFile := ""
 		sess, ok := sessMap[id]
@@ -1042,6 +1047,7 @@ func (s *Store) ResolveHops(sessionID string) ([]ssh.Hop, error) {
 			return err
 		}
 		hops = append(hops, hop)
+		done[id] = true
 		return nil
 	}
 
@@ -1065,15 +1071,20 @@ func (s *Store) ResolveHopsPassive(sessionID string) ([]ssh.Hop, error) {
 		sessMap[sess.ID] = sess
 	}
 
-	visited := make(map[string]bool)
+	inStack := make(map[string]bool)
+	done := make(map[string]bool)
 	var hops []ssh.Hop
 
 	var visit func(id string) error
 	visit = func(id string) error {
-		if visited[id] {
+		if done[id] {
+			return nil
+		}
+		if inStack[id] {
 			return fmt.Errorf("circular jump_host_ids detected at %s", id)
 		}
-		visited[id] = true
+		inStack[id] = true
+		defer delete(inStack, id)
 
 		localIdentityFile := ""
 		sess, ok := sessMap[id]
@@ -1098,6 +1109,7 @@ func (s *Store) ResolveHopsPassive(sessionID string) ([]ssh.Hop, error) {
 			return err
 		}
 		hops = append(hops, hop)
+		done[id] = true
 		return nil
 	}
 
@@ -1203,15 +1215,20 @@ func (s *Store) ResolveRemoteDesktopTarget(sessionID string) (RemoteDesktopTarge
 		password = cred.Password
 	}
 
-	visited := map[string]bool{sessionID: true}
+	inStack := map[string]bool{sessionID: true}
+	done := make(map[string]bool)
 	var jumpHops []ssh.Hop
 
 	var visitJump func(id string) error
 	visitJump = func(id string) error {
-		if visited[id] {
+		if done[id] {
+			return nil
+		}
+		if inStack[id] {
 			return fmt.Errorf("circular jump_host_ids detected at %s", id)
 		}
-		visited[id] = true
+		inStack[id] = true
+		defer delete(inStack, id)
 
 		js, ok := sessMap[id]
 		if !ok {
@@ -1244,6 +1261,7 @@ func (s *Store) ResolveRemoteDesktopTarget(sessionID string) (RemoteDesktopTarge
 			PrivateKey: []byte(cred.PrivateKey),
 			Passphrase: []byte(cred.Passphrase),
 		})
+		done[id] = true
 		return nil
 	}
 

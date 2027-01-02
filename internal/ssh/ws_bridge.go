@@ -3,6 +3,7 @@ package ssh
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -19,6 +20,13 @@ type controlMsg struct {
 	Type string `json:"type"`
 	Cols int    `json:"cols"`
 	Rows int    `json:"rows"`
+}
+
+type wsEventMsg struct {
+	Type    string `json:"type"`
+	TS      string `json:"ts,omitempty"`
+	Level   string `json:"level,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
 // TerminalRegistry tracks active WebSocket SSH sessions so they can be closed when the vault locks.
@@ -93,6 +101,54 @@ func buildOriginPatterns(r *http.Request, allowedOrigins []string) []string {
 	return patterns
 }
 
+func writeWSEvent(ctx context.Context, mu *sync.Mutex, wsConn *websocket.Conn, ev wsEventMsg) {
+	b, err := json.Marshal(ev)
+	if err != nil {
+		return
+	}
+	wctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	mu.Lock()
+	_ = wsConn.Write(wctx, websocket.MessageText, b)
+	mu.Unlock()
+}
+
+// ServeTerminalWSError upgrades the WebSocket and reports a pre-dial error (e.g. ResolveHops failure)
+// so the frontend can display the exact failure reason and connection log instead of a silent HTTP 400.
+func ServeTerminalWSError(
+	w http.ResponseWriter,
+	r *http.Request,
+	allowedOrigins []string,
+	err error,
+) {
+	wsConn, acceptErr := websocket.Accept(w, r, &websocket.AcceptOptions{
+		OriginPatterns: buildOriginPatterns(r, allowedOrigins),
+	})
+	if acceptErr != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	defer wsConn.CloseNow()
+
+	ctx := r.Context()
+	var writeMu sync.Mutex
+	msg := err.Error()
+	now := time.Now().Format("15:04:05")
+
+	writeWSEvent(ctx, &writeMu, wsConn, wsEventMsg{
+		Type:    "conn_log",
+		TS:      now,
+		Level:   "error",
+		Message: "Failed to resolve SSH route: " + msg,
+	})
+	writeWSEvent(ctx, &writeMu, wsConn, wsEventMsg{
+		Type:    "conn_error",
+		Message: msg,
+	})
+	_ = wsConn.Write(ctx, websocket.MessageBinary, []byte("\r\n\x1b[31mConnection setup failed: "+msg+"\x1b[0m\r\n"))
+	_ = wsConn.Close(websocket.StatusNormalClosure, "setup failed")
+}
+
 func ServeTerminalWS(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -119,9 +175,29 @@ func ServeTerminalWS(
 		defer registry.unregister(regID)
 	}
 
-	client, cleanup, err := DialChain(hops, hostKeyCallback)
+	var writeMu sync.Mutex
+	emitLog := func(level, message string) {
+		writeWSEvent(ctx, &writeMu, wsConn, wsEventMsg{
+			Type:    "conn_log",
+			TS:      time.Now().Format("15:04:05"),
+			Level:   level,
+			Message: message,
+		})
+	}
+	failAndClose := func(summary string) {
+		writeWSEvent(ctx, &writeMu, wsConn, wsEventMsg{
+			Type:    "conn_error",
+			Message: summary,
+		})
+		wctx, wcancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer wcancel()
+		_ = wsConn.Write(wctx, websocket.MessageBinary, []byte("\r\n\x1b[31mConnection failed: "+summary+"\x1b[0m\r\n"))
+		_ = wsConn.Close(websocket.StatusNormalClosure, "connection failed")
+	}
+
+	client, cleanup, err := DialChainWithLog(ctx, hops, hostKeyCallback, emitLog)
 	if err != nil {
-		_ = wsConn.Write(ctx, websocket.MessageBinary, []byte("\r\n\x1b[31mConnection failed: "+err.Error()+"\x1b[0m\r\n"))
+		failAndClose(err.Error())
 		return
 	}
 	defer cleanup()
@@ -131,8 +207,11 @@ func ServeTerminalWS(
 		cleanup()
 	}()
 
+	emitLog("info", "Opening SSH session channel on target host...")
 	session, err := client.NewSession()
 	if err != nil {
+		emitLog("error", "Failed to open SSH session channel: "+err.Error())
+		failAndClose("open SSH session: " + err.Error())
 		return
 	}
 	defer session.Close()
@@ -144,25 +223,34 @@ func ServeTerminalWS(
 	}
 
 	if err := session.RequestPty("xterm-256color", 24, 80, modes); err != nil {
+		emitLog("error", "Failed to allocate PTY (xterm-256color): "+err.Error())
+		failAndClose("request PTY: " + err.Error())
 		return
 	}
 
 	stdin, err := session.StdinPipe()
 	if err != nil {
+		emitLog("error", "Failed to attach stdin pipe: "+err.Error())
+		failAndClose("stdin pipe: " + err.Error())
 		return
 	}
 	stdout, err := session.StdoutPipe()
 	if err != nil {
+		emitLog("error", "Failed to attach stdout pipe: "+err.Error())
+		failAndClose("stdout pipe: " + err.Error())
 		return
 	}
 	stderr, err := session.StderrPipe()
 	if err != nil {
+		emitLog("error", "Failed to attach stderr pipe: "+err.Error())
+		failAndClose("stderr pipe: " + err.Error())
 		return
 	}
 
 	if len(hops) > 0 && hops[len(hops)-1].AgentForward {
 		targetHop := hops[len(hops)-1]
 		keyring := agent.NewKeyring()
+		loadedKeys := 0
 		for _, ak := range targetHop.AgentKeys {
 			if len(ak.PrivateKey) == 0 {
 				continue
@@ -179,16 +267,26 @@ func ServeTerminalWS(
 					PrivateKey: rawKey,
 					Comment:    ak.Name,
 				})
+				loadedKeys++
 			}
 		}
 		if fwdErr := agent.ForwardToAgent(client, keyring); fwdErr == nil {
-			_ = agent.RequestAgentForwarding(session)
+			if reqErr := agent.RequestAgentForwarding(session); reqErr == nil {
+				emitLog("info", fmt.Sprintf("SSH agent forwarding enabled (%d vault key(s))", loadedKeys))
+			} else {
+				emitLog("warn", "Agent forwarding request declined by remote host: "+reqErr.Error())
+			}
 		}
 	}
 
 	if err := session.Shell(); err != nil {
+		emitLog("error", "Failed to start interactive shell: "+err.Error())
+		failAndClose("start shell: " + err.Error())
 		return
 	}
+
+	emitLog("ok", "Interactive shell started")
+	writeWSEvent(ctx, &writeMu, wsConn, wsEventMsg{Type: "conn_ready"})
 
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
@@ -203,6 +301,11 @@ func ServeTerminalWS(
 				if err != nil {
 					missed++
 					if missed >= 3 {
+						emitLog("error", "Keepalive timeout: remote host unresponsive after 3 probes")
+						writeWSEvent(ctx, &writeMu, wsConn, wsEventMsg{
+							Type:    "conn_error",
+							Message: "Keepalive timeout: remote host unresponsive",
+						})
 						_ = wsConn.Write(ctx, websocket.MessageBinary, []byte("\r\n\x1b[31m[Keepalive timeout: remote host unresponsive]\x1b[0m\r\n"))
 						cancel()
 						return
@@ -258,6 +361,11 @@ func ServeTerminalWS(
 		}
 	}()
 
-	_ = session.Wait()
+	waitErr := session.Wait()
+	if waitErr != nil {
+		emitLog("warn", "Remote shell exited: "+waitErr.Error())
+	} else {
+		emitLog("info", "Remote shell closed cleanly")
+	}
 	_ = wsConn.Close(websocket.StatusNormalClosure, "session ended")
 }

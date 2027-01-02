@@ -1209,9 +1209,11 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 
 	// --- Interactive WebSocket SSH Terminal ---
 	mux.HandleFunc("GET /api/ws/ssh/{id}", func(w http.ResponseWriter, r *http.Request) {
-		hops, err := store.ResolveHops(r.PathValue("id"))
+		sessID := r.PathValue("id")
+		hops, err := store.ResolveHops(sessID)
 		if err != nil {
-			writeErr(w, http.StatusBadRequest, err)
+			auditLog.Record("ssh", "session.connect_error", sessID, err.Error(), "error")
+			ssh.ServeTerminalWSError(w, r, allowedOrigins, err)
 			return
 		}
 		targetHop := hops[len(hops)-1]
@@ -1784,7 +1786,7 @@ func Start(cfg Config, uiFS fs.FS) (*Instance, error) {
 
 	// --- Activity & Connection Audit Log ---
 
-	const currentAppVersion = "0.9.13"
+	const currentAppVersion = "0.9.14"
 	initPreferenceRoutes(mux, prefsStore)
 	initRecordingRoutes(mux, recStore, prefsStore)
 	initUpdateRoutes(mux, currentAppVersion)
